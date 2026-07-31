@@ -11,5 +11,9 @@ export const envValidationSchema = Joi.object({
   JWT_EXPIRATION: Joi.string().default('15m'),
   JWT_REFRESH_SECRET: Joi.string().required(),
   JWT_REFRESH_EXPIRATION: Joi.string().default('7d'),
+  SMS_PROVIDER: Joi.string().default('mock'),
+  FAST2SMS_API_KEY: Joi.string().optional().allow(''),
+  GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),
+  APPLE_CLIENT_ID: Joi.string().optional().allow(''),
   CORS_ORIGIN: Joi.string().default('*'),
 });

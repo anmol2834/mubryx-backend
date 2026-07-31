@@ -15,5 +15,13 @@ export default registerAs('app', () => ({
     refreshSecret: process.env.JWT_REFRESH_SECRET,
     refreshExpiration: process.env.JWT_REFRESH_EXPIRATION,
   },
+  sms: {
+    provider: process.env.SMS_PROVIDER || 'mock',
+    fast2smsApiKey: process.env.FAST2SMS_API_KEY,
+  },
+  oauth: {
+    googleClientId: process.env.GOOGLE_CLIENT_ID,
+    appleClientId: process.env.APPLE_CLIENT_ID,
+  },
   corsOrigin: process.env.CORS_ORIGIN,
 }));

@@ -12,6 +12,7 @@ import { envValidationSchema } from '@core/config/env.validation';
 import appConfig from '@core/config/app.config';
 import { HealthModule } from '@modules/health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { SmsModule } from '@core/sms/sms.module';
 
 import { UsersModule } from '@modules/users/users.module';
 import { AuthModule } from '@modules/auth/auth.module';
@@ -64,6 +65,7 @@ import { APP_GUARD } from '@nestjs/core';
     }),
     HealthModule,
     PrismaModule,
+    SmsModule,
     UsersModule,
     AuthModule,
   ],

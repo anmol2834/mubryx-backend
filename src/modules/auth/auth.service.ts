@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
+import { SmsService } from '../../core/sms/sms.service';
 import * as argon2 from 'argon2';
 import { CreateUserDto } from '../users/dto/create-user.dto';
 import { SendOtpDto } from './dto/send-otp.dto';
@@ -19,6 +20,7 @@ export class AuthService {
     private prisma: PrismaService,
     private jwtService: JwtService,
     private configService: ConfigService,
+    private smsService: SmsService,
   ) {}
 
   async validateUser(identifier: string, pass: string): Promise<any> {
@@ -71,7 +73,11 @@ export class AuthService {
       },
     });
 
-    this.logger.log(`[SMS OTP] Sent OTP code '${code}' to phone '${phone}' (expires in 5 mins)`);
+    // Send SMS via SmsService (dev console mode or Fast2SMS API)
+    await this.smsService.sendSms(
+      phone,
+      `Your Mubryx verification code is ${code}. Valid for 5 minutes. Do not share it with anyone.`
+    );
 
     return {
       message: 'OTP sent successfully',
