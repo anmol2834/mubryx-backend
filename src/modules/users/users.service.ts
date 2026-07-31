@@ -30,13 +30,15 @@ export class UsersService {
       ? await argon2.hash(createUserDto.password)
       : null;
 
+    const dataToCreate: any = {
+      fullName: createUserDto.fullName,
+    };
+    if (createUserDto.phone) dataToCreate.phone = createUserDto.phone;
+    if (createUserDto.email) dataToCreate.email = createUserDto.email;
+    if (hashedPassword) dataToCreate.password = hashedPassword;
+
     const user = await this.prisma.user.create({
-      data: {
-        fullName: createUserDto.fullName,
-        phone: createUserDto.phone || null,
-        email: createUserDto.email || null,
-        password: hashedPassword,
-      },
+      data: dataToCreate,
     });
 
     return this.sanitizeUser(user);
@@ -44,25 +46,25 @@ export class UsersService {
 
   async findByEmail(email: string) {
     return this.prisma.user.findUnique({
-      where: { email },
+      where: { email } as any,
     });
   }
 
   async findByPhone(phone: string) {
     return this.prisma.user.findUnique({
-      where: { phone },
+      where: { phone } as any,
     });
   }
 
   async findByGoogleId(googleId: string) {
     return this.prisma.user.findUnique({
-      where: { googleId },
+      where: { googleId } as any,
     });
   }
 
   async findByAppleId(appleId: string) {
     return this.prisma.user.findUnique({
-      where: { appleId },
+      where: { appleId } as any,
     });
   }
 
@@ -91,28 +93,30 @@ export class UsersService {
       const existingUser = await this.findByEmail(email);
       if (existingUser) {
         // Link OAuth provider to existing user
+        const updateData: any = { isEmailVerified: true };
+        if (googleId) updateData.googleId = googleId;
+        if (appleId) updateData.appleId = appleId;
+        if (avatar && !(existingUser as any).avatar) updateData.avatar = avatar;
+
         return this.prisma.user.update({
           where: { id: existingUser.id },
-          data: {
-            ...(googleId ? { googleId } : {}),
-            ...(appleId ? { appleId } : {}),
-            ...(avatar && !existingUser.avatar ? { avatar } : {}),
-            isEmailVerified: true,
-          },
+          data: updateData,
         });
       }
     }
 
     // Create new OAuth user
+    const dataToCreate: any = {
+      fullName: fullName || 'User',
+      isEmailVerified: !!email,
+    };
+    if (email) dataToCreate.email = email;
+    if (googleId) dataToCreate.googleId = googleId;
+    if (appleId) dataToCreate.appleId = appleId;
+    if (avatar) dataToCreate.avatar = avatar;
+
     return this.prisma.user.create({
-      data: {
-        fullName: fullName || 'User',
-        email: email || null,
-        googleId: googleId || null,
-        appleId: appleId || null,
-        avatar: avatar || null,
-        isEmailVerified: !!email,
-      },
+      data: dataToCreate,
     });
   }
 
@@ -137,14 +141,14 @@ export class UsersService {
   async updateRefreshToken(userId: string, hashedRefreshToken: string | null) {
     await this.prisma.user.update({
       where: { id: userId },
-      data: { hashedRefreshToken },
+      data: { hashedRefreshToken } as any,
     });
   }
 
   async setPhoneVerified(userId: string, isPhoneVerified = true) {
-    return this.prisma.user.update({
+    await this.prisma.user.update({
       where: { id: userId },
-      data: { isPhoneVerified },
+      data: { isPhoneVerified } as any,
     });
   }
 
