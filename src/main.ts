@@ -2,17 +2,25 @@ import { NestFactory, HttpAdapterHost } from '@nestjs/core';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { ExpressAdapter } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import { Logger } from 'nestjs-pino';
+import express from 'express';
 
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from '@core/filters/all-exceptions.filter';
 import { TransformInterceptor } from '@core/interceptors/transform.interceptor';
 
+const server = express();
+
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(
+    AppModule,
+    new ExpressAdapter(server),
+    { bufferLogs: true }
+  );
 
   // Use Pino for logging
   const logger = app.get(Logger);
@@ -24,7 +32,7 @@ async function bootstrap() {
   // Security middlewares
   app.use(helmet());
   app.enableCors({
-    origin: true, // Configured for dev; restrict in prod
+    origin: true,
     credentials: true,
   });
 
@@ -68,10 +76,16 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('api-docs', app, document);
 
-  const configService = app.get(ConfigService);
-  const port = configService.get<number>('app.port', 3000);
+  await app.init();
 
-  await app.listen(port);
-  logger.log(`Application successfully started on port ${port}`, 'Bootstrap');
+  if (!process.env.VERCEL) {
+    const configService = app.get(ConfigService);
+    const port = configService.get<number>('app.port', 3000);
+    await app.listen(port);
+    logger.log(`Application successfully started on port ${port}`, 'Bootstrap');
+  }
 }
+
 bootstrap();
+
+export default server;
