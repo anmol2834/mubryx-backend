@@ -54,6 +54,68 @@ export class UsersService {
     });
   }
 
+  async findByGoogleId(googleId: string) {
+    return this.prisma.user.findUnique({
+      where: { googleId },
+    });
+  }
+
+  async findByAppleId(appleId: string) {
+    return this.prisma.user.findUnique({
+      where: { appleId },
+    });
+  }
+
+  async createOrLinkOAuthUser(params: {
+    email?: string;
+    fullName?: string;
+    googleId?: string;
+    appleId?: string;
+    avatar?: string;
+  }) {
+    const { email, fullName, googleId, appleId, avatar } = params;
+
+    // First lookup by OAuth provider ID
+    if (googleId) {
+      const existingUser = await this.findByGoogleId(googleId);
+      if (existingUser) return existingUser;
+    }
+
+    if (appleId) {
+      const existingUser = await this.findByAppleId(appleId);
+      if (existingUser) return existingUser;
+    }
+
+    // Second lookup by email if available
+    if (email) {
+      const existingUser = await this.findByEmail(email);
+      if (existingUser) {
+        // Link OAuth provider to existing user
+        return this.prisma.user.update({
+          where: { id: existingUser.id },
+          data: {
+            ...(googleId ? { googleId } : {}),
+            ...(appleId ? { appleId } : {}),
+            ...(avatar && !existingUser.avatar ? { avatar } : {}),
+            isEmailVerified: true,
+          },
+        });
+      }
+    }
+
+    // Create new OAuth user
+    return this.prisma.user.create({
+      data: {
+        fullName: fullName || 'User',
+        email: email || null,
+        googleId: googleId || null,
+        appleId: appleId || null,
+        avatar: avatar || null,
+        isEmailVerified: !!email,
+      },
+    });
+  }
+
   async findByPhoneOrEmail(identifier: string) {
     const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier);
     if (isEmail) {

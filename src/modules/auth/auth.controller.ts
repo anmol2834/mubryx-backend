@@ -7,6 +7,8 @@ import { JwtRefreshAuthGuard } from './guards/jwt-refresh-auth.guard';
 import { CreateUserDto } from '../users/dto/create-user.dto';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
+import { GoogleAuthDto } from './dto/google-auth.dto';
+import { AppleAuthDto } from './dto/apple-auth.dto';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
 
@@ -39,6 +41,24 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'OTP verified successfully and tokens issued' })
   async verifyOtp(@Body() verifyOtpDto: VerifyOtpDto) {
     return this.authService.verifyOtp(verifyOtpDto);
+  }
+
+  @Public()
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Sign in or sign up with Google OAuth ID token' })
+  @ApiResponse({ status: 200, description: 'Authenticated via Google successfully' })
+  async googleLogin(@Body() googleAuthDto: GoogleAuthDto) {
+    return this.authService.googleLogin(googleAuthDto);
+  }
+
+  @Public()
+  @Post('apple')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Sign in or sign up with Apple Sign-In identity token' })
+  @ApiResponse({ status: 200, description: 'Authenticated via Apple successfully' })
+  async appleLogin(@Body() appleAuthDto: AppleAuthDto) {
+    return this.authService.appleLogin(appleAuthDto);
   }
 
   @Public()

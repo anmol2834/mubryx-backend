@@ -7,6 +7,8 @@ import * as argon2 from 'argon2';
 import { CreateUserDto } from '../users/dto/create-user.dto';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
+import { GoogleAuthDto } from './dto/google-auth.dto';
+import { AppleAuthDto } from './dto/apple-auth.dto';
 
 @Injectable()
 export class AuthService {
@@ -118,6 +120,60 @@ export class AuthService {
 
     // Mark phone as verified
     await this.usersService.setPhoneVerified(user.id, true);
+
+    const sanitizedUser = this.usersService.sanitizeUser(user);
+    const tokens = await this.getTokens(sanitizedUser.id, sanitizedUser.email, sanitizedUser.phone, sanitizedUser.role);
+    await this.updateRefreshToken(sanitizedUser.id, tokens.refreshToken);
+
+    return {
+      user: sanitizedUser,
+      ...tokens,
+    };
+  }
+
+  async googleLogin(googleAuthDto: GoogleAuthDto) {
+    const decoded: any = this.jwtService.decode(googleAuthDto.idToken);
+    if (!decoded || (!decoded.sub && !decoded.email)) {
+      throw new BadRequestException('Invalid Google ID token');
+    }
+
+    const googleId = decoded.sub;
+    const email = decoded.email;
+    const fullName = decoded.name || decoded.given_name || 'Google User';
+    const avatar = decoded.picture;
+
+    const user = await this.usersService.createOrLinkOAuthUser({
+      email,
+      fullName,
+      googleId,
+      avatar,
+    });
+
+    const sanitizedUser = this.usersService.sanitizeUser(user);
+    const tokens = await this.getTokens(sanitizedUser.id, sanitizedUser.email, sanitizedUser.phone, sanitizedUser.role);
+    await this.updateRefreshToken(sanitizedUser.id, tokens.refreshToken);
+
+    return {
+      user: sanitizedUser,
+      ...tokens,
+    };
+  }
+
+  async appleLogin(appleAuthDto: AppleAuthDto) {
+    const decoded: any = this.jwtService.decode(appleAuthDto.identityToken);
+    if (!decoded || (!decoded.sub && !decoded.email)) {
+      throw new BadRequestException('Invalid Apple identity token');
+    }
+
+    const appleId = decoded.sub;
+    const email = decoded.email;
+    const fullName = appleAuthDto.fullName || 'Apple User';
+
+    const user = await this.usersService.createOrLinkOAuthUser({
+      email,
+      fullName,
+      appleId,
+    });
 
     const sanitizedUser = this.usersService.sanitizeUser(user);
     const tokens = await this.getTokens(sanitizedUser.id, sanitizedUser.email, sanitizedUser.phone, sanitizedUser.role);
