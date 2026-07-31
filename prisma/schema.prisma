@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model User {
+  id                 String   @id @default(uuid())
+  fullName           String?
+  phone              String?  @unique
+  email              String?  @unique
+  password           String?
+  hashedRefreshToken String?
+  role               Role     @default(USER)
+  isPhoneVerified    Boolean  @default(false)
+  isEmailVerified    Boolean  @default(false)
+  googleId           String?  @unique
+  appleId            String?  @unique
+  avatar             String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  otps               Otp[]
+}
+
+model Otp {
+  id        String   @id @default(uuid())
+  phone     String
+  code      String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+

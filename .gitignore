@@ -38,3 +38,5 @@ lerna-debug.log*
 
 # Neon Configuration
 .neon
+
+/generated/prisma

@@ -15,4 +15,5 @@ export default registerAs('app', () => ({
     refreshSecret: process.env.JWT_REFRESH_SECRET,
     refreshExpiration: process.env.JWT_REFRESH_EXPIRATION,
   },
+  corsOrigin: process.env.CORS_ORIGIN,
 }));

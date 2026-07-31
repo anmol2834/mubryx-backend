@@ -11,6 +11,12 @@ import { AppService } from './app.service';
 import { envValidationSchema } from '@core/config/env.validation';
 import appConfig from '@core/config/app.config';
 import { HealthModule } from '@modules/health/health.module';
+import { PrismaModule } from './prisma/prisma.module';
+
+import { UsersModule } from '@modules/users/users.module';
+import { AuthModule } from '@modules/auth/auth.module';
+import { JwtAuthGuard } from '@modules/auth/guards/jwt-auth.guard';
+import { APP_GUARD } from '@nestjs/core';
 
 @Module({
   imports: [
@@ -57,8 +63,17 @@ import { HealthModule } from '@modules/health/health.module';
       delimiter: '.',
     }),
     HealthModule,
+    PrismaModule,
+    UsersModule,
+    AuthModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_GUARD,
+      useClass: JwtAuthGuard,
+    },
+  ],
 })
 export class AppModule {}
