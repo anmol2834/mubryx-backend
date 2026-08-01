@@ -18,6 +18,12 @@ export default registerAs('app', () => ({
   sms: {
     provider: process.env.SMS_PROVIDER || 'mock',
     fast2smsApiKey: process.env.FAST2SMS_API_KEY,
+    smartpingApiKey: process.env.SMARTPING_API_KEY,
+    smartpingUsername: process.env.SMARTPING_USERNAME,
+    smartpingSenderId: process.env.SMARTPING_SENDER_ID,
+    smartpingEntityId: process.env.SMARTPING_ENTITY_ID,
+    smartpingTemplateId: process.env.SMARTPING_TEMPLATE_ID,
+    smartpingApiUrl: process.env.SMARTPING_API_URL || 'https://smartping.live/api/v1/sms/send',
   },
   oauth: {
     googleClientId: process.env.GOOGLE_CLIENT_ID,

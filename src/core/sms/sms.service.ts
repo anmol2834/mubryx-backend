@@ -39,6 +39,54 @@ export class SmsService {
       }
     }
 
+    if (provider === 'smartping') {
+      const smartpingApiKey = this.configService.get<string>('app.sms.smartpingApiKey');
+      const username = this.configService.get<string>('app.sms.smartpingUsername', '9327701171');
+      const senderId = this.configService.get<string>('app.sms.smartpingSenderId');
+      const entityId = this.configService.get<string>('app.sms.smartpingEntityId');
+      const templateId = this.configService.get<string>('app.sms.smartpingTemplateId');
+      const apiUrl = this.configService.get<string>(
+        'app.sms.smartpingApiUrl',
+        'https://smartping.live/api/v1/sms/send',
+      );
+
+      if (smartpingApiKey && senderId && entityId && templateId) {
+        try {
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${smartpingApiKey}`,
+            },
+            body: JSON.stringify({
+              username: username,
+              password: smartpingApiKey,
+              api_key: smartpingApiKey,
+              mobile: phone,
+              numbers: phone,
+              sender_id: senderId,
+              sender: senderId,
+              entity_id: entityId,
+              template_id: templateId,
+              message: message,
+            }),
+          });
+
+          const data = await response.json();
+          if (response.ok && data.status !== 'error' && data.type !== 'error') {
+            this.logger.log(`[Smartping STPL] Successfully delivered SMS to ${phone}`);
+            return true;
+          } else {
+            this.logger.error(`[Smartping STPL Error] ${JSON.stringify(data)}`);
+          }
+        } catch (err) {
+          this.logger.error(`[Smartping STPL Connection Error]`, err);
+        }
+      } else {
+        this.logger.warn(`[Smartping STPL Warning] Missing SMARTPING_API_KEY in .env configuration`);
+      }
+    }
+
     // Zero-Cost Default: Development / Console Logger
     this.logger.log(`========================================`);
     this.logger.log(`[FREE SMS GATEWAY - DEV MODE]`);
