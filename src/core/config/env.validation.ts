@@ -16,5 +16,8 @@ export const envValidationSchema = Joi.object({
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),
   GOOGLE_CLIENT_SECRET: Joi.string().optional().allow(''),
   APPLE_CLIENT_ID: Joi.string().optional().allow(''),
+  APPLE_TEAM_ID: Joi.string().optional().allow(''),
+  APPLE_KEY_ID: Joi.string().optional().allow(''),
+  APPLE_PRIVATE_KEY: Joi.string().optional().allow(''),
   CORS_ORIGIN: Joi.string().default('*'),
 });

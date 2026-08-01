@@ -23,6 +23,9 @@ export default registerAs('app', () => ({
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     appleClientId: process.env.APPLE_CLIENT_ID,
+    appleTeamId: process.env.APPLE_TEAM_ID,
+    appleKeyId: process.env.APPLE_KEY_ID,
+    applePrivateKey: process.env.APPLE_PRIVATE_KEY,
   },
   corsOrigin: process.env.CORS_ORIGIN,
 }));
