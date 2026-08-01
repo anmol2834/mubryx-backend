@@ -17,7 +17,9 @@ export default registerAs('app', () => ({
   },
   sms: {
     provider: process.env.SMS_PROVIDER || 'mock',
-    fast2smsApiKey: process.env.FAST2SMS_API_KEY,
+    msg91AuthKey: process.env.MSG91_AUTH_KEY,
+    msg91SenderId: process.env.MSG91_SENDER_ID,
+    msg91TemplateId: process.env.MSG91_TEMPLATE_ID,
     smartpingApiKey: process.env.SMARTPING_API_KEY,
     smartpingUsername: process.env.SMARTPING_USERNAME,
     smartpingSenderId: process.env.SMARTPING_SENDER_ID,
