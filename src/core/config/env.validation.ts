@@ -14,6 +14,7 @@ export const envValidationSchema = Joi.object({
   SMS_PROVIDER: Joi.string().default('mock'),
   FAST2SMS_API_KEY: Joi.string().optional().allow(''),
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),
+  GOOGLE_CLIENT_SECRET: Joi.string().optional().allow(''),
   APPLE_CLIENT_ID: Joi.string().optional().allow(''),
   CORS_ORIGIN: Joi.string().default('*'),
 });

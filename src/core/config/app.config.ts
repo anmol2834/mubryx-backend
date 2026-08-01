@@ -21,6 +21,7 @@ export default registerAs('app', () => ({
   },
   oauth: {
     googleClientId: process.env.GOOGLE_CLIENT_ID,
+    googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     appleClientId: process.env.APPLE_CLIENT_ID,
   },
   corsOrigin: process.env.CORS_ORIGIN,
