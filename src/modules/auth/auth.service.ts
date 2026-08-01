@@ -73,11 +73,15 @@ export class AuthService {
       },
     });
 
-    // Send SMS via SmsService (dev console mode or Fast2SMS API)
-    await this.smsService.sendSms(
+    // Send SMS via SmsService (dev console mode or STPL Messaging API)
+    const smsSent = await this.smsService.sendSms(
       phone,
       `Your Mubryx verification code is ${code}. Valid for 5 minutes. Do not share it with anyone.`
     );
+
+    if (!smsSent) {
+      throw new BadRequestException('Failed to deliver SMS. Please check STPL SMS gateway configuration in .env.');
+    }
 
     return {
       message: 'OTP sent successfully',
