@@ -16,6 +16,11 @@ import { SmsModule } from '@core/sms/sms.module';
 
 import { UsersModule } from '@modules/users/users.module';
 import { AuthModule } from '@modules/auth/auth.module';
+import { ServicesModule } from './modules/services/services.module';
+import { AddressesModule } from './modules/addresses/addresses.module';
+import { CouponsModule } from './modules/coupons/coupons.module';
+import { BookingsModule } from './modules/bookings/bookings.module';
+import { ReviewsModule } from './modules/reviews/reviews.module';
 import { JwtAuthGuard } from '@modules/auth/guards/jwt-auth.guard';
 import { APP_GUARD } from '@nestjs/core';
 
@@ -68,6 +73,11 @@ import { APP_GUARD } from '@nestjs/core';
     SmsModule,
     UsersModule,
     AuthModule,
+    ServicesModule,
+    AddressesModule,
+    CouponsModule,
+    BookingsModule,
+    ReviewsModule,
   ],
   controllers: [AppController],
   providers: [
