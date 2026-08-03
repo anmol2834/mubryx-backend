@@ -11,6 +11,32 @@ enum Role {
   ADMIN
 }
 
+enum BookingStatus {
+  PENDING
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ScheduleMode {
+  NOW
+  SCHEDULED
+}
+
+enum PaymentMethod {
+  CASH
+  ONLINE
+  UPI
+  CARD
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
 model User {
   id                 String   @id @default(uuid())
   fullName           String?
@@ -27,6 +53,9 @@ model User {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   otps               Otp[]
+  addresses          Address[]
+  bookings           Booking[]
+  reviews            Review[]
 }
 
 model Otp {
@@ -39,4 +68,122 @@ model Otp {
   userId    String?
   user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
+
+model Category {
+  id          String    @id @default(uuid())
+  name        String
+  slug        String    @unique
+  icon        String?
+  image       String?
+  description String?
+  services    Service[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Service {
+  id            String        @id @default(uuid())
+  categoryId    String
+  category      Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  title         String
+  description   String
+  price         Float
+  discountPrice Float?
+  rating        Float         @default(4.8)
+  reviewCount   Int           @default(0)
+  duration      String        @default("45 mins")
+  image         String?
+  features      String[]      @default([])
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  bookingItems  BookingItem[]
+  reviews       Review[]
+}
+
+model Address {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label      String    @default("Home") // Home, Work, Other
+  street     String
+  landmark   String?
+  city       String
+  state      String    @default("Delhi")
+  postalCode String
+  latitude   Float?
+  longitude  Float?
+  isDefault  Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  bookings   Booking[]
+}
+
+model Coupon {
+  id             String    @id @default(uuid())
+  code           String    @unique
+  description    String?
+  discountPercent Float?   // e.g. 20 for 20% off
+  flatDiscount   Float?    // e.g. 100 for ₹100 off
+  minAmount      Float     @default(0)
+  maxDiscount    Float?
+  expiresAt      DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  bookings       Booking[]
+}
+
+model Booking {
+  id               String        @id @default(uuid())
+  bookingNumber    String        @unique
+  userId           String
+  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addressId        String?
+  address          Address?      @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  status           BookingStatus @default(PENDING)
+  scheduleMode     ScheduleMode  @default(NOW)
+  scheduledDate    String?
+  scheduledTime    String?
+  paymentMethod    PaymentMethod @default(CASH)
+  paymentStatus    PaymentStatus @default(PENDING)
+  subtotal         Float
+  discount         Float         @default(0)
+  tax              Float         @default(0)
+  total            Float
+  notes            String?
+  couponId         String?
+  coupon           Coupon?       @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  technicianName   String?
+  technicianPhone  String?
+  technicianAvatar String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  items            BookingItem[]
+  review           Review?
+}
+
+model BookingItem {
+  id        String   @id @default(uuid())
+  bookingId String
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  serviceId String?
+  service   Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  title     String
+  price     Float
+  quantity  Int      @default(1)
+}
+
+model Review {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceId String
+  service   Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  bookingId String?  @unique
+  booking   Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+}
+
 

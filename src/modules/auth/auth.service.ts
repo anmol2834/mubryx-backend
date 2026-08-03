@@ -141,8 +141,12 @@ export class AuthService {
     };
   }
 
-  async googleLogin(googleAuthDto: GoogleAuthDto) {
-    const decoded: any = this.jwtService.decode(googleAuthDto.idToken);
+  async googleLogin(googleAuthDto: any) {
+    const token = googleAuthDto.idToken || googleAuthDto.token || googleAuthDto.accessToken;
+    if (!token) {
+      throw new BadRequestException('Google token is required');
+    }
+    const decoded: any = this.jwtService.decode(token);
     if (!decoded || (!decoded.sub && !decoded.email)) {
       throw new BadRequestException('Invalid Google ID token');
     }

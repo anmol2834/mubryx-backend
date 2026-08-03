@@ -6,11 +6,24 @@ import { AuthService } from '../auth.service';
 @Injectable()
 export class LocalStrategy extends PassportStrategy(Strategy) {
   constructor(private authService: AuthService) {
-    super({ usernameField: 'identifier' });
+    super({
+      usernameField: 'identifier',
+      passwordField: 'password',
+      passReqToCallback: true,
+    });
   }
 
-  async validate(identifier: string, password: string): Promise<any> {
-    const user = await this.authService.validateUser(identifier, password);
+  async validate(req: any, identifier: string, password: string): Promise<any> {
+    const loginIdentifier =
+      req.body?.identifier ||
+      req.body?.username ||
+      req.body?.phone ||
+      req.body?.email ||
+      identifier;
+
+    const loginPassword = req.body?.password || password;
+
+    const user = await this.authService.validateUser(loginIdentifier, loginPassword);
     if (!user) {
       throw new UnauthorizedException('Invalid credentials');
     }
