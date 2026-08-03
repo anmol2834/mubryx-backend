@@ -1,4 +1,5 @@
-import { Injectable, UnauthorizedException, ForbiddenException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ForbiddenException, BadRequestException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { randomInt } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -55,9 +56,18 @@ export class AuthService {
   async sendOtp(sendOtpDto: SendOtpDto) {
     const { phone } = sendOtpDto;
 
-    // Generate static/testable OTP in dev or random 6-digit number
-    const code = process.env.NODE_ENV === 'test' ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate secure 6-digit random OTP
+    const code = process.env.NODE_ENV === 'test' ? '123456' : randomInt(100000, 999999).toString();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
+
+    // Dispatch real SMS via STPL SmsService
+    const smsSent = await this.smsService.sendOtp(phone, code);
+
+    if (!smsSent) {
+      throw new InternalServerErrorException(
+        'Failed to deliver SMS OTP via STPL gateway. Please check phone number or try again later.'
+      );
+    }
 
     // Deactivate previous unused OTPs for this phone
     await this.prisma.otp.updateMany({
@@ -73,17 +83,9 @@ export class AuthService {
       },
     });
 
-    // Send SMS via SmsService (dev console mode or Fast2SMS API)
-    await this.smsService.sendSms(
-      phone,
-      `Your Mubryx verification code is ${code}. Valid for 5 minutes. Do not share it with anyone.`
-    );
-
     return {
-      message: 'OTP sent successfully',
+      message: 'OTP sent successfully via STPL SMS gateway',
       phone,
-      // For development convenience, include OTP in response if not in production
-      ...(process.env.NODE_ENV !== 'production' ? { devOtp: code } : {}),
     };
   }
 
