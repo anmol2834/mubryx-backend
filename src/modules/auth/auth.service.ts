@@ -152,13 +152,17 @@ export class AuthService {
     }
 
     let user = await this.usersService.findByPhone(phone);
+    const providedName = (fullName && fullName.trim() !== '' && fullName.trim() !== 'User') ? fullName.trim() : null;
 
     if (!user) {
       // Create user if not existing
       user = await this.usersService.create({
-        fullName: fullName || 'User',
+        fullName: providedName as any,
         phone: mobile10Digit,
       });
+    } else if (providedName && user.fullName !== providedName) {
+      // Update existing user name if provided and changed
+      user = await this.usersService.update(user.id, { fullName: providedName });
     }
 
     if (!user) {

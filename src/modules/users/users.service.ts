@@ -30,9 +30,10 @@ export class UsersService {
       ? await argon2.hash(createUserDto.password)
       : null;
 
-    const dataToCreate: any = {
-      fullName: createUserDto.fullName,
-    };
+    const dataToCreate: any = {};
+    if (createUserDto.fullName !== undefined) {
+      dataToCreate.fullName = createUserDto.fullName;
+    }
     if (createUserDto.phone) dataToCreate.phone = createUserDto.phone;
     if (createUserDto.email) dataToCreate.email = createUserDto.email;
     if (hashedPassword) dataToCreate.password = hashedPassword;
@@ -42,6 +43,14 @@ export class UsersService {
     });
 
     return this.sanitizeUser(user);
+  }
+
+  async update(id: string, updateData: any) {
+    const user = await this.prisma.user.update({
+      where: { id },
+      data: updateData,
+    });
+    return user;
   }
 
   async findByEmail(email: string) {
@@ -106,6 +115,9 @@ export class UsersService {
         if (googleId) updateData.googleId = googleId;
         if (appleId) updateData.appleId = appleId;
         if (avatar && !(existingUser as any).avatar) updateData.avatar = avatar;
+        if (fullName && (existingUser.fullName === 'User' || existingUser.fullName === 'Google User' || existingUser.fullName === 'Apple User' || !existingUser.fullName)) {
+          updateData.fullName = fullName;
+        }
 
         return this.prisma.user.update({
           where: { id: existingUser.id },
@@ -116,7 +128,7 @@ export class UsersService {
 
     // Create new OAuth user
     const dataToCreate: any = {
-      fullName: fullName || 'User',
+      fullName: fullName || null,
       isEmailVerified: !!email,
     };
     if (email) dataToCreate.email = email;
