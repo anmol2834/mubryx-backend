@@ -44,7 +44,7 @@ export class SmsService {
 
     // 1. Direct DLT SMS Gateway Route (with STPL DLT Template ID & Header)
     try {
-      const gatewayUrl = `https://control.msg91.com/api/v5/otp?template_id=${templateId}&country=91&mobile=${mobile10Digit}&otp=${code}&otp_expiry=5&sender=${senderId}`;
+      const gatewayUrl = `https://control.msg91.com/api/v5/otp?template_id=${templateId}&country=91&mobile=91${mobile10Digit}&otp=${code}&otp_expiry=5&sender=${senderId}`;
       const response = await fetch(gatewayUrl, {
         method: 'POST',
         headers: {
@@ -61,7 +61,7 @@ export class SmsService {
       const data = await response.json();
       if (response.ok && (data.type === 'success' || data.status === 'success')) {
         this.logger.log(
-          `[STPL DLT Gateway] Successfully dispatched OTP to +91 ${mobile10Digit}. Request ID: ${data.request_id || data.message}`,
+          `[STPL DLT Gateway] Successfully dispatched OTP ${code} to +91 ${mobile10Digit}. Request ID: ${data.request_id || data.message}`,
         );
         return true;
       } else {

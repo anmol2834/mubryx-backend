@@ -51,8 +51,17 @@ export class UsersService {
   }
 
   async findByPhone(phone: string) {
-    return this.prisma.user.findUnique({
-      where: { phone } as any,
+    if (!phone) return null;
+    const cleanDigits = phone.replace(/\D/g, '');
+    const mobile10Digit = cleanDigits.slice(-10);
+    const phoneVariations = Array.from(
+      new Set([phone.trim(), mobile10Digit, `+91${mobile10Digit}`, `91${mobile10Digit}`, `+91 ${mobile10Digit}`])
+    );
+
+    return this.prisma.user.findFirst({
+      where: {
+        phone: { in: phoneVariations },
+      },
     });
   }
 
