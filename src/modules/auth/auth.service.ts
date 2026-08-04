@@ -62,11 +62,16 @@ export class AuthService {
 
     // Dispatch real SMS via STPL SmsService
     const smsSent = await this.smsService.sendOtp(phone, code);
+    const isDevMode = process.env.NODE_ENV !== 'production';
 
-    if (!smsSent) {
+    if (!smsSent && !isDevMode) {
       throw new InternalServerErrorException(
         'Failed to deliver SMS OTP via STPL gateway. Please check phone number or try again later.'
       );
+    }
+
+    if (!smsSent) {
+      this.logger.warn(`[Dev SMS Fallback] SMS delivery skipped/failed in dev mode. OTP for +91 ${phone} is: ${code}`);
     }
 
     // Deactivate previous unused OTPs for this phone
@@ -84,8 +89,11 @@ export class AuthService {
     });
 
     return {
-      message: 'OTP sent successfully via STPL SMS gateway',
+      message: smsSent
+        ? 'OTP sent successfully via STPL SMS gateway'
+        : 'OTP generated in dev mode',
       phone,
+      ...(isDevMode || !smsSent ? { devOtp: code } : {}),
     };
   }
 
