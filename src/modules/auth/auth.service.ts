@@ -1,4 +1,5 @@
-import { Injectable, UnauthorizedException, ForbiddenException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ForbiddenException, BadRequestException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { randomInt } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -55,9 +56,23 @@ export class AuthService {
   async sendOtp(sendOtpDto: SendOtpDto) {
     const { phone } = sendOtpDto;
 
-    // Generate static/testable OTP in dev or random 6-digit number
-    const code = process.env.NODE_ENV === 'test' ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate secure 6-digit random OTP
+    const code = process.env.NODE_ENV === 'test' ? '123456' : randomInt(100000, 999999).toString();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
+
+    // Dispatch real SMS via STPL SmsService
+    const smsSent = await this.smsService.sendOtp(phone, code);
+    const isDevMode = process.env.NODE_ENV !== 'production';
+
+    if (!smsSent && !isDevMode) {
+      throw new InternalServerErrorException(
+        'Failed to deliver SMS OTP via STPL gateway. Please check phone number or try again later.'
+      );
+    }
+
+    if (!smsSent) {
+      this.logger.warn(`[Dev SMS Fallback] SMS delivery skipped/failed in dev mode. OTP for +91 ${phone} is: ${code}`);
+    }
 
     // Deactivate previous unused OTPs for this phone
     await this.prisma.otp.updateMany({
@@ -73,21 +88,13 @@ export class AuthService {
       },
     });
 
-    // Send SMS via SmsService (dev console mode or STPL Messaging API)
-    const smsSent = await this.smsService.sendSms(
-      phone,
-      `Your Mubryx verification code is ${code}. Valid for 5 minutes. Do not share it with anyone.`
-    );
-
-    if (!smsSent) {
-      throw new BadRequestException('Failed to deliver SMS. Please check STPL SMS gateway configuration in .env.');
-    }
 
     return {
-      message: 'OTP sent successfully',
+      message: smsSent
+        ? 'OTP sent successfully via STPL SMS gateway'
+        : 'OTP generated in dev mode',
       phone,
-      // For development convenience, include OTP in response if not in production
-      ...(process.env.NODE_ENV !== 'production' ? { devOtp: code } : {}),
+      ...(isDevMode || !smsSent ? { devOtp: code } : {}),
     };
   }
 
