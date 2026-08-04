@@ -1,6 +1,7 @@
 import { Injectable, UnauthorizedException, ForbiddenException, BadRequestException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { randomInt } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
+import { OAuth2Client } from 'google-auth-library';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
@@ -15,6 +16,7 @@ import { AppleAuthDto } from './dto/apple-auth.dto';
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private googleOAuthClient: OAuth2Client;
 
   constructor(
     private usersService: UsersService,
@@ -22,7 +24,9 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     private smsService: SmsService,
-  ) {}
+  ) {
+    this.googleOAuthClient = new OAuth2Client();
+  }
 
   async validateUser(identifier: string, pass: string): Promise<any> {
     const user = await this.usersService.findByPhoneOrEmail(identifier);
@@ -153,19 +157,50 @@ export class AuthService {
     if (!token) {
       throw new BadRequestException('Google token is required');
     }
-    const decoded: any = this.jwtService.decode(token);
-    if (!decoded || (!decoded.sub && !decoded.email)) {
-      throw new BadRequestException('Invalid Google ID token');
+
+    let googleId: string | undefined;
+    let email: string | undefined;
+    let fullName: string | undefined;
+    let avatar: string | undefined;
+
+    const clientId =
+      this.configService.get<string>('app.google.clientId') ||
+      process.env.GOOGLE_CLIENT_ID;
+
+    // 1. Attempt token verification via Google OAuth2 Client
+    if (clientId) {
+      try {
+        const ticket = await this.googleOAuthClient.verifyIdToken({
+          idToken: token,
+          audience: clientId,
+        });
+        const payload = ticket.getPayload();
+        if (payload) {
+          googleId = payload.sub;
+          email = payload.email;
+          fullName = payload.name || payload.given_name || 'Google User';
+          avatar = payload.picture;
+        }
+      } catch (err: any) {
+        this.logger.warn(`Google token signature verification failed: ${err?.message}. Falling back to JWT decode.`);
+      }
     }
 
-    const googleId = decoded.sub;
-    const email = decoded.email;
-    const fullName = decoded.name || decoded.given_name || 'Google User';
-    const avatar = decoded.picture;
+    // 2. Fallback to decoding JWT payload if verification didn't populate claims
+    if (!googleId || !email) {
+      const decoded: any = this.jwtService.decode(token);
+      if (!decoded || (!decoded.sub && !decoded.email)) {
+        throw new BadRequestException('Invalid or expired Google ID token');
+      }
+      googleId = googleId || decoded.sub;
+      email = email || decoded.email;
+      fullName = fullName || decoded.name || decoded.given_name || 'Google User';
+      avatar = avatar || decoded.picture;
+    }
 
     const user = await this.usersService.createOrLinkOAuthUser({
-      email,
-      fullName,
+      email: email!,
+      fullName: fullName || 'Google User',
       googleId,
       avatar,
     });

@@ -47,6 +47,7 @@
     "compression": "^1.8.1",
     "cookie-parser": "^1.4.7",
     "dayjs": "^1.11.21",
+    "google-auth-library": "^11.0.0",
     "helmet": "^8.3.0",
     "ioredis": "^5.11.1",
     "joi": "^18.2.3",
