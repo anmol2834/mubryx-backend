@@ -37,25 +37,37 @@ enum PaymentStatus {
   FAILED
 }
 
+enum CartStatus {
+  ACTIVE
+  CHECKOUT_STARTED
+  PAYMENT_PENDING
+  CHECKED_OUT
+  ABANDONED
+  EXPIRED
+  MERGED
+}
+
 model User {
-  id                 String   @id @default(uuid())
+  id                 String              @id @default(uuid())
   fullName           String?
-  phone              String?  @unique
-  email              String?  @unique
+  phone              String?             @unique
+  email              String?             @unique
   password           String?
   hashedRefreshToken String?
-  role               Role     @default(USER)
-  isPhoneVerified    Boolean  @default(false)
-  isEmailVerified    Boolean  @default(false)
-  googleId           String?  @unique
-  appleId            String?  @unique
+  role               Role                @default(USER)
+  isPhoneVerified    Boolean             @default(false)
+  isEmailVerified    Boolean             @default(false)
+  googleId           String?             @unique
+  appleId            String?             @unique
   avatar             String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
   otps               Otp[]
   addresses          Address[]
   bookings           Booking[]
   reviews            Review[]
+  carts              Cart[]
+  idempotencyRecords IdempotencyRecord[]
 }
 
 model Otp {
@@ -97,6 +109,7 @@ model Service {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   bookingItems  BookingItem[]
+  cartItems     CartItem[]
   reviews       Review[]
 }
 
@@ -119,58 +132,133 @@ model Address {
 }
 
 model Coupon {
-  id             String    @id @default(uuid())
-  code           String    @unique
-  description    String?
-  discountPercent Float?   // e.g. 20 for 20% off
-  flatDiscount   Float?    // e.g. 100 for ₹100 off
-  minAmount      Float     @default(0)
-  maxDiscount    Float?
-  expiresAt      DateTime?
-  isActive       Boolean   @default(true)
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  bookings       Booking[]
+  id              String          @id @default(uuid())
+  code            String          @unique
+  description     String?
+  discountPercent Float?          // e.g. 20 for 20% off
+  flatDiscount    Float?          // e.g. 100 for ₹100 off
+  minAmount       Float           @default(0)
+  maxDiscount     Float?
+  expiresAt       DateTime?
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  bookings        Booking[]
+  cartPromotions  CartPromotion[]
+}
+
+model Cart {
+  id             String          @id @default(uuid())
+  userId         String
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status         CartStatus      @default(ACTIVE)
+  version        Int             @default(1)
+  lastActivityAt DateTime        @default(now())
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  items          CartItem[]
+  promotions     CartPromotion[]
+
+  @@index([userId, status])
+}
+
+model CartItem {
+  id           String           @id @default(uuid())
+  cartId       String
+  cart         Cart             @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  serviceId    String
+  service      Service          @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  quantity     Int              @default(1)
+  specialNotes String?
+  options      CartItemOption[]
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  @@index([cartId])
+}
+
+model CartItemOption {
+  id              String   @id @default(uuid())
+  cartItemId      String
+  cartItem        CartItem @relation(fields: [cartItemId], references: [id], onDelete: Cascade)
+  optionKey       String   // e.g. "package", "unit", "variant"
+  optionValue     String   // e.g. "Premium Foam Wash", "Split AC 2 Ton"
+  additionalPrice Float    @default(0)
+}
+
+enum PromotionType {
+  COUPON
+  REFERRAL
+  WALLET
+}
+
+model CartPromotion {
+  id             String        @id @default(uuid())
+  cartId         String
+  cart           Cart          @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  promotionType  PromotionType @default(COUPON)
+  couponId       String?
+  coupon         Coupon?       @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  discountAmount Float         @default(0)
+  createdAt      DateTime      @default(now())
+}
+
+model IdempotencyRecord {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookingId String
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId, key])
 }
 
 model Booking {
-  id               String        @id @default(uuid())
-  bookingNumber    String        @unique
-  userId           String
-  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  addressId        String?
-  address          Address?      @relation(fields: [addressId], references: [id], onDelete: SetNull)
-  status           BookingStatus @default(PENDING)
-  scheduleMode     ScheduleMode  @default(NOW)
-  scheduledDate    String?
-  scheduledTime    String?
-  paymentMethod    PaymentMethod @default(CASH)
-  paymentStatus    PaymentStatus @default(PENDING)
-  subtotal         Float
-  discount         Float         @default(0)
-  tax              Float         @default(0)
-  total            Float
-  notes            String?
-  couponId         String?
-  coupon           Coupon?       @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  technicianName   String?
-  technicianPhone  String?
-  technicianAvatar String?
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
-  items            BookingItem[]
-  review           Review?
+  id                 String              @id @default(uuid())
+  bookingNumber      String              @unique
+  userId             String
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addressId          String?
+  address            Address?            @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  status             BookingStatus       @default(PENDING)
+  scheduleMode       ScheduleMode        @default(NOW)
+  scheduledDate      String?
+  scheduledTime      String?
+  paymentMethod      PaymentMethod       @default(CASH)
+  paymentStatus      PaymentStatus       @default(PENDING)
+  subtotal           Float
+  discount           Float               @default(0)
+  tax                Float               @default(0)
+  total              Float
+  notes              String?
+  couponId           String?
+  coupon             Coupon?             @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  technicianName     String?
+  technicianPhone    String?
+  technicianAvatar   String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  items              BookingItem[]
+  review             Review?
+  idempotencyRecords IdempotencyRecord[]
 }
 
 model BookingItem {
-  id        String   @id @default(uuid())
-  bookingId String
-  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  serviceId String?
-  service   Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
-  title     String
-  price     Float
-  quantity  Int      @default(1)
+  id              String   @id @default(uuid())
+  bookingId       String
+  booking         Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  serviceId       String?
+  service         Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  title           String
+  description     String?
+  image           String?
+  duration        String?
+  optionsSnapshot Json?    // Immutable snapshot of options at time of purchase
+  unitPrice       Float
+  price           Float
+  quantity        Int      @default(1)
 }
 
 model Review {
@@ -185,5 +273,3 @@ model Review {
   comment   String?
   createdAt DateTime @default(now())
 }
-
-
