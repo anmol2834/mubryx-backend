@@ -159,11 +159,18 @@ export class CartService {
     }
 
     // Verify service exists
-    const service = await this.prisma.service.findFirst({
-      where: { id: dto.serviceId, isActive: true },
+    const service = await this.prisma.service.findUnique({
+      where: { id: dto.serviceId },
     });
+
+    console.log("Found service:", service);
+
     if (!service) {
       throw new NotFoundException('Service not found');
+    }
+
+    if (!service.isActive) {
+      throw new BadRequestException('Service inactive');
     }
 
     const optionHash = this.hashOptions(dto.options);
