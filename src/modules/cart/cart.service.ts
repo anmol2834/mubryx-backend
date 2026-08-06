@@ -146,6 +146,9 @@ export class CartService {
   }
 
   async addItem(userId: string, dto: AddCartItemDto) {
+    console.log("Incoming DTO", dto);
+    console.log("serviceId =", dto.serviceId);
+
     const cart = await this.getOrCreateActiveCart(userId);
 
     // Verify optimistic concurrency version if specified
