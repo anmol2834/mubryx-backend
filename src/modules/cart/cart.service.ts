@@ -4,6 +4,7 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PricingService } from '../pricing/pricing.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
@@ -130,6 +131,20 @@ export class CartService {
     };
   }
 
+  private hashOptions(options?: { optionKey: string; optionValue: string }[]): string {
+    if (!options || options.length === 0) return '';
+    const canonical = [...options]
+      .map(o => ({
+        optionKey: o.optionKey,
+        optionValue: o.optionValue,
+      }))
+      .sort((a, b) => a.optionKey.localeCompare(b.optionKey));
+
+    return createHash('sha256')
+      .update(JSON.stringify(canonical))
+      .digest('hex');
+  }
+
   async addItem(userId: string, dto: AddCartItemDto) {
     const cart = await this.getOrCreateActiveCart(userId);
 
@@ -141,27 +156,42 @@ export class CartService {
     }
 
     // Verify service exists
-    const service = await this.prisma.service.findUnique({
-      where: { id: dto.serviceId },
+    const service = await this.prisma.service.findFirst({
+      where: { id: dto.serviceId, isActive: true },
     });
     if (!service) {
       throw new NotFoundException('Service not found');
     }
 
+    const optionHash = this.hashOptions(dto.options);
+
     // Add item to cart
     await this.prisma.$transaction(async (tx) => {
-      const newItem = await tx.cartItem.create({
-        data: {
+      await tx.cartItem.upsert({
+        where: {
+          cartId_serviceId_optionHash: {
+            cartId: cart.id,
+            serviceId: dto.serviceId,
+            optionHash,
+          }
+        },
+        update: {
+          quantity: {
+            increment: dto.quantity || 1,
+          },
+        },
+        create: {
           cartId: cart.id,
           serviceId: dto.serviceId,
           quantity: dto.quantity || 1,
           specialNotes: dto.specialNotes || null,
+          optionHash,
           options: dto.options
             ? {
                 create: dto.options.map((opt) => ({
                   optionKey: opt.optionKey,
                   optionValue: opt.optionValue,
-                  additionalPrice: 0, // Server-controlled: 0% client price trust
+                  additionalPrice: 0,
                 })),
               }
             : undefined,
@@ -176,8 +206,6 @@ export class CartService {
           lastActivityAt: new Date(),
         },
       });
-
-      return newItem;
     });
 
     return this.getCartSummary(userId);

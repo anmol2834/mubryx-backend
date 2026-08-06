@@ -47,6 +47,12 @@ enum CartStatus {
   MERGED
 }
 
+enum CheckoutStatus {
+  IN_PROGRESS
+  EXPIRED
+  COMPLETED
+}
+
 model User {
   id                 String              @id @default(uuid())
   fullName           String?
@@ -67,6 +73,7 @@ model User {
   bookings           Booking[]
   reviews            Review[]
   carts              Cart[]
+  checkoutSessions   CheckoutSession[]
   idempotencyRecords IdempotencyRecord[]
 }
 
@@ -106,6 +113,7 @@ model Service {
   duration      String        @default("45 mins")
   image         String?
   features      String[]      @default([])
+  isActive      Boolean       @default(true)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   bookingItems  BookingItem[]
@@ -129,6 +137,7 @@ model Address {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   bookings   Booking[]
+  checkoutSessions CheckoutSession[]
 }
 
 model Coupon {
@@ -158,6 +167,7 @@ model Cart {
   updatedAt      DateTime        @updatedAt
   items          CartItem[]
   promotions     CartPromotion[]
+  checkoutSessions CheckoutSession[]
 
   @@index([userId, status])
 }
@@ -170,10 +180,12 @@ model CartItem {
   service      Service          @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   quantity     Int              @default(1)
   specialNotes String?
+  optionHash   String           @default("") @db.Char(64)
   options      CartItemOption[]
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 
+  @@unique([cartId, serviceId, optionHash])
   @@index([cartId])
 }
 
@@ -272,4 +284,32 @@ model Review {
   rating    Int
   comment   String?
   createdAt DateTime @default(now())
+}
+
+model CheckoutSession {
+  id               String         @id @default(uuid())
+  userId           String
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cartId           String
+  cart             Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  
+  addressId        String?
+  address          Address?       @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  
+  scheduledDate    String?        
+  scheduledTime    String?
+
+  subtotal         Float
+  discount         Float
+  tax              Float
+  platformFee      Float
+  total            Float
+
+  status           CheckoutStatus @default(IN_PROGRESS)
+  expiresAt        DateTime       
+
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([cartId, status])
 }

@@ -1,70 +1,27 @@
 import {
   Injectable,
   BadRequestException,
-  ConflictException,
+  NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CartService } from '../cart/cart.service';
-import { AvailabilityService } from '../availability/availability.service';
 import { PricingService } from '../pricing/pricing.service';
 import { PromotionsService } from '../promotions/promotions.service';
-import { CheckoutDto } from './dto/checkout.dto';
-import { CartStatus, BookingStatus, PaymentStatus } from '@prisma/client';
+import { CheckoutStatus } from '@prisma/client';
 
 @Injectable()
 export class CheckoutService {
   constructor(
     private prisma: PrismaService,
     private cartService: CartService,
-    private availabilityService: AvailabilityService,
     private pricingService: PricingService,
     private promotionsService: PromotionsService,
   ) {}
 
-  async processCheckout(userId: string, dto: CheckoutDto) {
-    // 0. Clean infrastructure idempotency lookup via dedicated table
-    if (dto.idempotencyKey) {
-      const existingRecord = await this.prisma.idempotencyRecord.findUnique({
-        where: { key: dto.idempotencyKey },
-        include: {
-          booking: {
-            include: { items: true, address: true },
-          },
-        },
-      });
-
-      if (existingRecord) {
-        return {
-          message: 'Checkout completed successfully (idempotent cached response)',
-          booking: existingRecord.booking,
-        };
-      }
-    }
-
-    // 1. Fetch active cart
-    const cart = await this.cartService.getOrCreateActiveCart(userId);
-
-    if (!cart.items || cart.items.length === 0) {
-      throw new BadRequestException('Cart is empty. Add services before checking out.');
-    }
-
-    if (dto.expectedCartVersion && dto.expectedCartVersion !== cart.version) {
-      throw new ConflictException(
-        `Cart modified prior to checkout. Expected v${dto.expectedCartVersion}, current v${cart.version}`,
-      );
-    }
-
-    // 2. Validate availability across selected services
-    const serviceIds = cart.items.map((item) => item.serviceId);
-    await this.availabilityService.validateAvailability({
-      addressId: dto.addressId,
-      scheduleMode: dto.scheduleMode,
-      scheduledDate: dto.scheduledDate,
-      scheduledTime: dto.scheduledTime,
-      serviceIds,
-    });
-
-    // 3. Re-evaluate pricing & coupon promotion
+  /**
+   * Pipeline Step 6 & 7: Price Recalculation & Snapshot
+   */
+  private async recalculateAndSnapshot(cart: any) {
     const pricingItems = cart.items.map((item) => {
       const optionsPrice = item.options.reduce(
         (sum, opt) => sum + (opt.additionalPrice || 0),
@@ -88,6 +45,7 @@ export class CheckoutService {
         (s, i) => s + (i.unitPrice + (i.optionsAdditionalPrice || 0)) * i.quantity,
         0,
       );
+      // Pipeline Step 5: Coupon Revalidation
       verifiedCoupon = await this.promotionsService.validateCouponCode(
         couponPromotion.coupon.code,
         rawSubtotal,
@@ -99,89 +57,151 @@ export class CheckoutService {
       verifiedCoupon,
     );
 
-    // 4. Generate unique booking number
-    const bookingNumber = `MBX-${Math.floor(100000 + Math.random() * 900000)}`;
+    return financials;
+  }
 
-    // 5. Execute atomic transaction (Create Booking + Items, close Cart)
-    const booking = await this.prisma.$transaction(async (tx) => {
-      // Create Booking record
-      const createdBooking = await tx.booking.create({
+  async initializeSession(userId: string) {
+    // Pipeline Step 1: Cart Validation
+    const cart = await this.cartService.getOrCreateActiveCart(userId);
+
+    if (!cart.items || cart.items.length === 0) {
+      throw new BadRequestException('Cart is empty. Add services before checking out.');
+    }
+
+    // Pipeline Step 2: Catalog Integrity (Are services still active?)
+    const inactiveItems = cart.items.filter(item => !item.service.isActive);
+    if (inactiveItems.length > 0) {
+      throw new BadRequestException('Some services in your cart are no longer available. Please remove them to proceed.');
+    }
+
+    // Check if an IN_PROGRESS session already exists
+    let session = await this.prisma.checkoutSession.findFirst({
+      where: { cartId: cart.id, status: CheckoutStatus.IN_PROGRESS },
+    });
+
+    // If session is expired by time (e.g., > 30 minutes old), mark it expired
+    if (session && session.expiresAt < new Date()) {
+      await this.prisma.checkoutSession.update({
+        where: { id: session.id },
+        data: { status: CheckoutStatus.EXPIRED }
+      });
+      session = null; // Force creation of a new one
+    }
+
+    // Recalculate Prices securely
+    const financials = await this.recalculateAndSnapshot(cart);
+
+    if (session) {
+      // Update existing session with fresh prices
+      session = await this.prisma.checkoutSession.update({
+        where: { id: session.id },
         data: {
-          bookingNumber,
-          userId,
-          addressId: dto.addressId || null,
-          status: BookingStatus.ASSIGNED,
-          scheduleMode: dto.scheduleMode || 'NOW',
-          scheduledDate: dto.scheduledDate || null,
-          scheduledTime: dto.scheduledTime || null,
-          paymentMethod: dto.paymentMethod || 'CASH',
-          paymentStatus: PaymentStatus.PENDING,
           subtotal: financials.subtotal,
           discount: financials.discount,
           tax: financials.tax,
+          platformFee: financials.platformFee,
           total: financials.total,
-          notes: dto.idempotencyKey
-            ? `${dto.notes || ''} [IDEM:${dto.idempotencyKey}]`.trim()
-            : dto.notes || null,
-          couponId: verifiedCoupon ? verifiedCoupon.id : null,
-          technicianName: 'Rajesh Kumar',
-          technicianPhone: '+91 98765 43210',
-          technicianAvatar:
-            'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?auto=format&fit=crop&w=300&q=80',
-          items: {
-            create: cart.items.map((item) => {
-              const optionsPrice = item.options.reduce(
-                (sum, opt) => sum + (opt.additionalPrice || 0),
-                0,
-              );
-              const effectiveUnitPrice = item.service.price + optionsPrice;
-
-              return {
-                serviceId: item.serviceId,
-                title: item.service.title,
-                description: item.service.description,
-                image: item.service.image,
-                duration: item.service.duration,
-                unitPrice: item.service.price,
-                price: effectiveUnitPrice,
-                quantity: item.quantity,
-                optionsSnapshot: item.options.length > 0 ? (item.options as any) : null,
-              };
-            }),
-          },
-        },
-        include: {
-          items: true,
-          address: true,
-        },
+          expiresAt: new Date(Date.now() + 30 * 60 * 1000), // Refresh TTL to 30 mins
+        }
       });
+      return session;
+    }
 
-      // Update Cart status to CHECKED_OUT (Archive, never delete)
-      await tx.cart.update({
-        where: { id: cart.id },
-        data: {
-          status: CartStatus.CHECKED_OUT,
-          lastActivityAt: new Date(),
-        },
-      });
-
-      // Record idempotency key mapping if provided
-      if (dto.idempotencyKey) {
-        await tx.idempotencyRecord.create({
-          data: {
-            key: dto.idempotencyKey,
-            userId,
-            bookingId: createdBooking.id,
-          },
-        });
+    // Create new session
+    session = await this.prisma.checkoutSession.create({
+      data: {
+        userId,
+        cartId: cart.id,
+        subtotal: financials.subtotal,
+        discount: financials.discount,
+        tax: financials.tax,
+        platformFee: financials.platformFee,
+        total: financials.total,
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000), // 30 minutes TTL
       }
-
-      return createdBooking;
     });
 
+    return session;
+  }
+
+  async getSession(userId: string, sessionId: string) {
+    const session = await this.prisma.checkoutSession.findUnique({
+      where: { id: sessionId },
+      include: { cart: { include: { items: { include: { service: true, options: true } }, promotions: { include: { coupon: true } } } } }
+    });
+
+    if (!session || session.userId !== userId) {
+      throw new NotFoundException('Checkout session not found');
+    }
+
+    if (session.status !== CheckoutStatus.IN_PROGRESS || session.expiresAt < new Date()) {
+      throw new BadRequestException('This checkout session has expired. Please restart checkout.');
+    }
+
+    // Auto-refresh prices just in case
+    const financials = await this.recalculateAndSnapshot(session.cart);
+    
+    return this.prisma.checkoutSession.update({
+      where: { id: session.id },
+      data: {
+        subtotal: financials.subtotal,
+        discount: financials.discount,
+        tax: financials.tax,
+        platformFee: financials.platformFee,
+        total: financials.total,
+      }
+    });
+  }
+
+  async attachAddress(userId: string, sessionId: string, addressId: string) {
+    const session = await this.getSession(userId, sessionId); // Ensures it's valid and active
+
+    // Pipeline Step 4: Address Check
+    const address = await this.prisma.address.findUnique({
+      where: { id: addressId }
+    });
+
+    if (!address || address.userId !== userId) {
+      throw new BadRequestException('Invalid address selected.');
+    }
+
+    return this.prisma.checkoutSession.update({
+      where: { id: session.id },
+      data: { addressId }
+    });
+  }
+
+  async attachSchedule(userId: string, sessionId: string, scheduledDate: string, scheduledTime: string) {
+    const session = await this.getSession(userId, sessionId);
+
+    // Pipeline Step 5: Slot Check (Basic check for now, could integrate AvailabilityService later)
+    const selectedDate = new Date(scheduledDate);
+    if (isNaN(selectedDate.getTime()) || selectedDate < new Date(new Date().setHours(0,0,0,0))) {
+      throw new BadRequestException('Scheduled date must be today or in the future.');
+    }
+
+    return this.prisma.checkoutSession.update({
+      where: { id: session.id },
+      data: { scheduledDate, scheduledTime }
+    });
+  }
+
+  async validateSession(userId: string, sessionId: string) {
+    const session = await this.getSession(userId, sessionId);
+
+    if (!session.addressId) {
+      throw new BadRequestException('Please select an address before proceeding.');
+    }
+
+    if (!session.scheduledDate || !session.scheduledTime) {
+      throw new BadRequestException('Please select a time slot before proceeding.');
+    }
+
     return {
-      message: 'Checkout completed successfully',
-      booking,
+      valid: true,
+      totalToPay: session.total,
+      sessionId: session.id,
+      cartId: session.cartId
     };
   }
 }
