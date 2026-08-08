@@ -204,4 +204,74 @@ export class CheckoutService {
       cartId: session.cartId
     };
   }
+
+  async directCheckout(userId: string, payload: any) {
+    const cart = await this.cartService.getOrCreateActiveCart(userId);
+
+    if (!cart.items || cart.items.length === 0) {
+      throw new BadRequestException('Cart is empty. Add services before checking out.');
+    }
+
+    const inactiveItems = cart.items.filter(item => !item.service.isActive);
+    if (inactiveItems.length > 0) {
+      throw new BadRequestException('Some services in your cart are no longer available. Please remove them to proceed.');
+    }
+
+    const financials = await this.recalculateAndSnapshot(cart);
+
+    const bookingNumber = `MBX-${Math.floor(100000 + Math.random() * 900000)}`;
+
+    const couponPromotion = cart.promotions.find(
+      (p) => p.promotionType === 'COUPON' && p.couponId,
+    );
+
+    const booking = await this.prisma.booking.create({
+      data: {
+        bookingNumber,
+        userId,
+        addressId: payload.addressId || null,
+        scheduleMode: payload.scheduleMode || 'NOW',
+        scheduledDate: payload.scheduledDate || null,
+        scheduledTime: payload.scheduledTime || null,
+        paymentMethod: payload.paymentMethod || 'CASH',
+        paymentStatus: 'PENDING',
+        subtotal: financials.subtotal,
+        discount: financials.discount,
+        tax: financials.tax,
+        total: financials.total,
+        notes: payload.notes || null,
+        couponId: couponPromotion?.couponId || null,
+        status: 'ASSIGNED',
+        technicianName: 'Rajesh Kumar',
+        technicianPhone: '+91 98765 43210',
+        technicianAvatar: 'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?auto=format&fit=crop&w=300&q=80',
+        items: {
+          create: cart.items.map((item) => {
+            const optionsPrice = item.options.reduce(
+              (sum, opt) => sum + (opt.additionalPrice || 0),
+              0,
+            );
+            return {
+              serviceId: item.serviceId,
+              title: item.service.title,
+              unitPrice: item.service.price,
+              price: item.service.price + optionsPrice,
+              quantity: item.quantity || 1,
+            };
+          }),
+        },
+      },
+      include: {
+        items: true,
+        address: true,
+      },
+    });
+
+    await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: { status: 'CHECKED_OUT' }
+    });
+
+    return { message: 'Booking confirmed', booking };
+  }
 }

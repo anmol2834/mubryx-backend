@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { CheckoutController } from './checkout.controller';
+import { CheckoutController, CheckoutDirectController } from './checkout.controller';
 import { CheckoutService } from './checkout.service';
 import { CartModule } from '../cart/cart.module';
 import { AvailabilityModule } from '../availability/availability.module';
@@ -15,7 +15,7 @@ import { PrismaModule } from '../../prisma/prisma.module';
     PricingModule,
     PromotionsModule,
   ],
-  controllers: [CheckoutController],
+  controllers: [CheckoutController, CheckoutDirectController],
   providers: [CheckoutService],
   exports: [CheckoutService],
 })

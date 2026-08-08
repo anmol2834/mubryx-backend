@@ -5,6 +5,21 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AttachAddressDto, AttachScheduleDto } from './dto/checkout-session.dto';
 
+@ApiTags('Checkout Direct')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller('checkout')
+export class CheckoutDirectController {
+  constructor(private readonly checkoutService: CheckoutService) {}
+
+  @Post()
+  @ApiOperation({ summary: 'One-click checkout from active cart' })
+  @ApiCreatedResponse({ description: 'Returns the newly created booking' })
+  async directCheckout(@CurrentUser() user: any, @Body() payload: any) {
+    return this.checkoutService.directCheckout(user.id, payload);
+  }
+}
+
 @ApiTags('Checkout Pipeline')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
