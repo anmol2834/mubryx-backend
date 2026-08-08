@@ -26,6 +26,8 @@ import { AvailabilityModule } from './modules/availability/availability.module';
 import { PromotionsModule } from './modules/promotions/promotions.module';
 import { CartModule } from './modules/cart/cart.module';
 import { CheckoutModule } from './modules/checkout/checkout.module';
+import { TechniciansModule } from './modules/technicians/technicians.module';
+import { StorageModule } from '@core/storage/storage.module';
 import { JwtAuthGuard } from '@modules/auth/guards/jwt-auth.guard';
 import { APP_GUARD } from '@nestjs/core';
 
@@ -76,6 +78,7 @@ import { APP_GUARD } from '@nestjs/core';
     HealthModule,
     PrismaModule,
     SmsModule,
+    StorageModule,
     UsersModule,
     AuthModule,
     ServicesModule,
@@ -88,6 +91,7 @@ import { APP_GUARD } from '@nestjs/core';
     PromotionsModule,
     CartModule,
     CheckoutModule,
+    TechniciansModule,
   ],
   controllers: [AppController],
   providers: [
