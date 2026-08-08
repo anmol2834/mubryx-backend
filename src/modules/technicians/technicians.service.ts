@@ -164,7 +164,7 @@ export class TechniciansService {
         await prisma.technicianExperience.createMany({
           data: dto.history.map(h => ({
             technicianId: profile.id,
-            totalExperience: dto.totalExperience,
+            totalExperience: dto.totalExperience || 'Less than 1 Year',
             companyName: h.companyName,
             role: h.role,
             startDate: h.startDate,

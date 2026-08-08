@@ -9,6 +9,7 @@ datasource db {
 enum Role {
   USER
   ADMIN
+  TECHNICIAN
 }
 
 enum BookingStatus {
@@ -81,6 +82,7 @@ model User {
   carts              Cart[]
   checkoutSessions   CheckoutSession[]
   idempotencyRecords IdempotencyRecord[]
+  technicianProfile  TechnicianProfile?
 }
 
 model Otp {
@@ -109,6 +111,7 @@ model Category {
   services    Service[]
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
+  technicianProfiles TechnicianProfile[] @relation("TechnicianSkills")
 }
 
 model Service {
@@ -332,4 +335,72 @@ model CheckoutSession {
   updatedAt        DateTime       @updatedAt
 
   @@index([cartId, status])
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum DocumentType {
+  AADHAAR
+  PAN
+  DRIVING_LICENSE
+  PASSPORT
+  VOTER_ID
+  OTHER
+}
+
+enum OnboardingStatus {
+  DRAFT
+  SUBMITTED
+  VERIFIED
+  REJECTED
+}
+
+model TechnicianProfile {
+  id               String                 @id @default(uuid())
+  userId           String                 @unique
+  user             User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName         String?
+  dateOfBirth      String?
+  gender           Gender?
+  currentCity      String?
+  pinCode          String?
+  onboardingStatus OnboardingStatus       @default(DRAFT)
+  submittedAt      DateTime?
+  profilePhoto     String?
+  documents        TechnicianDocument[]
+  experiences      TechnicianExperience[]
+  skills           Category[]             @relation("TechnicianSkills")
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+}
+
+model TechnicianDocument {
+  id           String            @id @default(uuid())
+  technicianId String
+  technician   TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  type         DocumentType
+  objectKey    String
+  mimeType     String
+  fileSize     Int
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+}
+
+model TechnicianExperience {
+  id               String            @id @default(uuid())
+  technicianId     String
+  technician       TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  totalExperience  String
+  companyName      String
+  role             String
+  startDate        String
+  endDate          String
+  city             String?
+  responsibilities String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
 }
