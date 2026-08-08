@@ -9,6 +9,7 @@ datasource db {
 enum Role {
   USER
   ADMIN
+  TECHNICIAN
 }
 
 enum BookingStatus {
@@ -38,24 +39,25 @@ enum PaymentStatus {
 }
 
 model User {
-  id                 String   @id @default(uuid())
+  id                 String             @id @default(uuid())
   fullName           String?
-  phone              String?  @unique
-  email              String?  @unique
+  phone              String?            @unique
+  email              String?            @unique
   password           String?
   hashedRefreshToken String?
-  role               Role     @default(USER)
-  isPhoneVerified    Boolean  @default(false)
-  isEmailVerified    Boolean  @default(false)
-  googleId           String?  @unique
-  appleId            String?  @unique
+  role               Role               @default(USER)
+  isPhoneVerified    Boolean            @default(false)
+  isEmailVerified    Boolean            @default(false)
+  googleId           String?            @unique
+  appleId            String?            @unique
   avatar             String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
   otps               Otp[]
   addresses          Address[]
   bookings           Booking[]
   reviews            Review[]
+  technicianProfile  TechnicianProfile?
 }
 
 model Otp {
@@ -70,34 +72,36 @@ model Otp {
 }
 
 model Category {
-  id          String    @id @default(uuid())
-  name        String
-  slug        String    @unique
-  icon        String?
-  image       String?
-  description String?
-  services    Service[]
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id               String              @id @default(uuid())
+  name             String
+  slug             String              @unique
+  icon             String?             @db.Text
+  image            String?
+  description      String?
+  services         Service[]
+  technicianSkills TechnicianProfile[] @relation("TechnicianSkills")
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
 }
 
 model Service {
-  id            String        @id @default(uuid())
-  categoryId    String
-  category      Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  title         String
-  description   String
-  price         Float
-  discountPrice Float?
-  rating        Float         @default(4.8)
-  reviewCount   Int           @default(0)
-  duration      String        @default("45 mins")
-  image         String?
-  features      String[]      @default([])
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  bookingItems  BookingItem[]
-  reviews       Review[]
+  id               String              @id @default(uuid())
+  categoryId       String
+  category         Category            @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  title            String
+  description      String
+  price            Float
+  discountPrice    Float?
+  rating           Float               @default(4.8)
+  reviewCount      Int                 @default(0)
+  duration         String              @default("45 mins")
+  image            String?
+  icon             String?             @db.Text
+  features         String[]            @default([])
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  bookingItems     BookingItem[]
+  reviews          Review[]
 }
 
 model Address {
@@ -119,18 +123,18 @@ model Address {
 }
 
 model Coupon {
-  id             String    @id @default(uuid())
-  code           String    @unique
-  description    String?
-  discountPercent Float?   // e.g. 20 for 20% off
-  flatDiscount   Float?    // e.g. 100 for ₹100 off
-  minAmount      Float     @default(0)
-  maxDiscount    Float?
-  expiresAt      DateTime?
-  isActive       Boolean   @default(true)
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  bookings       Booking[]
+  id              String    @id @default(uuid())
+  code            String    @unique
+  description     String?
+  discountPercent Float? // e.g. 20 for 20% off
+  flatDiscount    Float? // e.g. 100 for ₹100 off
+  minAmount       Float     @default(0)
+  maxDiscount     Float?
+  expiresAt       DateTime?
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  bookings        Booking[]
 }
 
 model Booking {
@@ -186,4 +190,77 @@ model Review {
   createdAt DateTime @default(now())
 }
 
+enum OnboardingStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+  DEACTIVATED
+}
 
+enum DocumentType {
+  AADHAAR
+  PAN
+  DRIVING_LICENSE
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+model TechnicianProfile {
+  id               String                 @id @default(uuid())
+  userId           String                 @unique
+  user             User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName         String?
+  dateOfBirth      String?
+  gender           Gender?
+  currentCity      String?
+  pinCode          String?
+  profilePhoto     String?
+  onboardingStatus OnboardingStatus       @default(DRAFT)
+  submittedAt      DateTime?
+  approvedAt       DateTime?
+  rejectedAt       DateTime?
+  rejectionReason  String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  documents        TechnicianDocument[]
+  experiences      TechnicianExperience[]
+  skills           Category[]             @relation("TechnicianSkills")
+}
+
+model TechnicianDocument {
+  id                 String            @id @default(uuid())
+  technicianId       String
+  technician         TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  type               DocumentType
+  storageProvider    String            @default("WASABI")
+  bucket             String?
+  objectKey          String
+  mimeType           String?
+  fileSize           Int?
+  verificationStatus String            @default("PENDING")
+  uploadedAt         DateTime          @default(now())
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+}
+
+model TechnicianExperience {
+  id               String            @id @default(uuid())
+  technicianId     String
+  technician       TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  companyName      String
+  role             String
+  startDate        String
+  endDate          String
+  city             String?
+  responsibilities String?
+  totalExperience  String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+}

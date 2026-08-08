@@ -56,7 +56,8 @@ export class AuthService {
     const { phone } = sendOtpDto;
 
     // Generate static/testable OTP in dev or random 6-digit number
-    const code = process.env.NODE_ENV === 'test' ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
+    // FIXED TO '0000' AS PER REQUEST
+    const code = '0000';
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
 
     // Deactivate previous unused OTPs for this phone
@@ -121,6 +122,7 @@ export class AuthService {
       user = await this.usersService.create({
         fullName: fullName || 'User',
         phone,
+        role: verifyOtpDto.role,
       });
     }
 

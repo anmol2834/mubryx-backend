@@ -36,6 +36,7 @@ export class UsersService {
     if (createUserDto.phone) dataToCreate.phone = createUserDto.phone;
     if (createUserDto.email) dataToCreate.email = createUserDto.email;
     if (hashedPassword) dataToCreate.password = hashedPassword;
+    if (createUserDto.role) dataToCreate.role = createUserDto.role;
 
     const user = await this.prisma.user.create({
       data: dataToCreate,

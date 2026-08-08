@@ -13,6 +13,7 @@ import appConfig from '@core/config/app.config';
 import { HealthModule } from '@modules/health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SmsModule } from '@core/sms/sms.module';
+import { StorageModule } from '@core/storage/storage.module';
 
 import { UsersModule } from '@modules/users/users.module';
 import { AuthModule } from '@modules/auth/auth.module';
@@ -23,6 +24,7 @@ import { BookingsModule } from './modules/bookings/bookings.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { JwtAuthGuard } from '@modules/auth/guards/jwt-auth.guard';
 import { APP_GUARD } from '@nestjs/core';
+import { TechniciansModule } from './modules/technicians/technicians.module';
 
 @Module({
   imports: [
@@ -78,6 +80,8 @@ import { APP_GUARD } from '@nestjs/core';
     CouponsModule,
     BookingsModule,
     ReviewsModule,
+    TechniciansModule,
+    StorageModule,
   ],
   controllers: [AppController],
   providers: [
