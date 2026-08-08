@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, CategoryPlacement } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 const adapter = new PrismaPg({
@@ -8,123 +8,162 @@ const adapter = new PrismaPg({
 const prisma: any = new PrismaClient({ adapter });
 
 async function main() {
-  console.log('Seeding Mubryx Database...');
+  console.log('Seeding Mubryx Database with UI-driven data...');
 
-  // Create Categories
-  const acCategory = await prisma.category.upsert({
-    where: { slug: 'ac-repair' },
-    update: {},
-    create: {
-      name: 'AC Repair & Service',
-      slug: 'ac-repair',
-      icon: 'wind',
-      image: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=600&q=80',
-      description: 'Expert AC repair, servicing, and installation by verified technicians.',
+  // --- QUICK SERVICES ---
+  const quickServicesData = [
+    { id: '11111111-1111-4000-8000-000000000001', slug: 'ac-repair', name: 'AC Service', icon: 'ac', iconBg: '#EEF6FF', iconColor: '#1565C0', displayOrder: 1 },
+    { id: '11111111-1111-4000-8000-000000000002', slug: 'washing-machine', name: 'Washing Machine', icon: 'washing', iconBg: '#F0FAF0', iconColor: '#2E7D32', displayOrder: 2 },
+    { id: '11111111-1111-4000-8000-000000000003', slug: 'refrigerator', name: 'Refrigerator', icon: 'fridge', iconBg: '#EDFAFA', iconColor: '#00838F', displayOrder: 3 },
+    { id: '11111111-1111-4000-8000-000000000004', slug: 'microwave', name: 'Microwave', icon: 'microwave', iconBg: '#FFF7EE', iconColor: '#E65100', displayOrder: 4 },
+    { id: '11111111-1111-4000-8000-000000000005', slug: 'water-purifier', name: 'Water Purifier', icon: 'water', iconBg: '#F0F1FB', iconColor: '#3949AB', displayOrder: 5 },
+    { id: '11111111-1111-4000-8000-000000000006', slug: 'television', name: 'Television', icon: 'tv', iconBg: '#FEF0F5', iconColor: '#C2185B', displayOrder: 6 },
+    { id: '11111111-1111-4000-8000-000000000007', slug: 'electrical', name: 'Electrician', icon: 'zap', iconBg: '#FEFDE8', iconColor: '#F9A825', displayOrder: 7 },
+    { id: '11111111-1111-4000-8000-000000000008', slug: 'plumbing', name: 'Plumbing', icon: 'wrench', iconBg: '#F8F0FC', iconColor: '#7B1FA2', displayOrder: 8 },
+    { id: '11111111-1111-4000-8000-000000000009', slug: 'water-dispenser', name: 'Water Dispenser', icon: 'dispenser', iconBg: '#EDFAF7', iconColor: '#00695C', displayOrder: 9 },
+    { id: '11111111-1111-4000-8000-000000000010', slug: 'air-cooler', name: 'Air Cooler', icon: 'fan', iconBg: '#EDF7FF', iconColor: '#0277BD', displayOrder: 10 },
+  ];
+
+  const quickCategories: Record<string, any> = {};
+  for (const qs of quickServicesData) {
+    quickCategories[qs.slug] = await prisma.category.upsert({
+      where: { slug: qs.slug },
+      update: {
+        placement: CategoryPlacement.QUICK_SERVICE,
+        icon: qs.icon,
+        iconBg: qs.iconBg,
+        iconColor: qs.iconColor,
+        displayOrder: qs.displayOrder,
+      },
+      create: {
+        id: qs.id,
+        name: qs.name,
+        slug: qs.slug,
+        icon: qs.icon,
+        iconBg: qs.iconBg,
+        iconColor: qs.iconColor,
+        displayOrder: qs.displayOrder,
+        placement: CategoryPlacement.QUICK_SERVICE,
+      }
+    });
+  }
+
+  // --- APPLIANCES ---
+  const appliancesData = [
+    { slug: 'ac-repair', name: 'AC Repair', color: '#E3F2FD', image: 'ac-service.webp', displayOrder: 1 },
+    { slug: 'refrigerator', name: 'Refrigerator', color: '#E0F7FA', image: 'fridge-service.webp', displayOrder: 2 },
+    { slug: 'washing-machine', name: 'Washing Machine', color: '#E8F5E9', image: 'washing-machine-service.webp', displayOrder: 3 },
+    { slug: 'microwave', name: 'Microwave', color: '#FFF3E0', image: 'microwave-service.webp', displayOrder: 4 },
+    { slug: 'water-purifier', name: 'Water Purifier', color: '#E8EAF6', image: 'water-purifier-service.webp', displayOrder: 5 },
+    { slug: 'television', name: 'Television', color: '#FCE4EC', image: 'tv-service.webp', displayOrder: 6 },
+  ];
+
+  for (const app of appliancesData) {
+    await prisma.category.upsert({
+      where: { slug: app.slug },
+      update: {
+        bgColor: app.color,
+        image: app.image,
+      },
+      create: {
+        name: app.name,
+        slug: app.slug,
+        bgColor: app.color,
+        image: app.image,
+        placement: CategoryPlacement.APPLIANCE,
+        displayOrder: app.displayOrder,
+      }
+    });
+  }
+
+  // --- POPULAR PROBLEMS (SERVICES) ---
+  const popularProblemsData = [
+    {
+      id: '33333333-3333-4000-8000-000000000001',
+      categoryId: quickCategories['ac-repair'].id,
+      title: 'AC Not Cooling',
+      description: 'Gas refill, filter clean & full checkup',
+      price: 499,
+      discountPrice: 499, // keeping it same for simplicity
+      rating: 4.9,
+      reviewCount: 1250,
+      isPopular: true,
+      tag: 'Most Booked',
+      tagColor: '#1565C0',
+      tagBg: '#E3F2FD',
+      iconColor: '#1565C0',
+      iconBg: '#EEF6FF',
+      svgType: 'thermometer',
     },
-  });
-
-  const plumbingCategory = await prisma.category.upsert({
-    where: { slug: 'plumbing' },
-    update: {},
-    create: {
-      name: 'Plumbing Services',
-      slug: 'plumbing',
-      icon: 'droplet',
-      image: 'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?auto=format&fit=crop&w=600&q=80',
-      description: 'Quick resolution for tap leaks, pipe repairs, and drain blockages.',
+    {
+      id: '33333333-3333-4000-8000-000000000002',
+      categoryId: quickCategories['washing-machine'].id,
+      title: 'Washing Machine Leak',
+      description: 'Seal replacement & drum inspection',
+      price: 399,
+      discountPrice: 399,
+      rating: 4.8,
+      reviewCount: 890,
+      isPopular: true,
+      tag: 'Quick Fix',
+      tagColor: '#00695C',
+      tagBg: '#E0F2F1',
+      iconColor: '#00695C',
+      iconBg: '#EDFAF7',
+      svgType: 'droplets',
     },
-  });
-
-  const electricalCategory = await prisma.category.upsert({
-    where: { slug: 'electrical' },
-    update: {},
-    create: {
-      name: 'Electrical Repairs',
-      slug: 'electrical',
-      icon: 'zap',
-      image: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?auto=format&fit=crop&w=600&q=80',
-      description: 'Wiring, switch replacements, fan installation, and safety checks.',
+    {
+      id: '33333333-3333-4000-8000-000000000003',
+      categoryId: quickCategories['refrigerator'].id,
+      title: 'Fridge Not Cooling',
+      description: 'Compressor check & gas recharge',
+      price: 549,
+      discountPrice: 549,
+      rating: 4.9,
+      reviewCount: 1040,
+      isPopular: true,
+      tag: 'Expert Care',
+      tagColor: '#6A1B9A',
+      tagBg: '#F3E5F5',
+      iconColor: '#6A1B9A',
+      iconBg: '#F8F0FC',
+      svgType: 'snowflake',
     },
-  });
-
-  const cleaningCategory = await prisma.category.upsert({
-    where: { slug: 'home-cleaning' },
-    update: {},
-    create: {
-      name: 'Home Cleaning',
-      slug: 'home-cleaning',
-      icon: 'sparkles',
-      image: 'https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=600&q=80',
-      description: 'Deep home cleaning, sofa sanitization, and bathroom scrubbing.',
+    {
+      id: '33333333-3333-4000-8000-000000000004',
+      categoryId: quickCategories['microwave'].id,
+      title: 'Microwave Not Heating',
+      description: 'Magnetron & capacitor inspection',
+      price: 299,
+      discountPrice: 299,
+      rating: 4.7,
+      reviewCount: 450,
+      isPopular: true,
+      tag: 'Same Day',
+      tagColor: '#E65100',
+      tagBg: '#FFF3E0',
+      iconColor: '#E65100',
+      iconBg: '#FFF7EE',
+      svgType: 'flame',
     },
-  });
+  ];
 
-  // Create Services
-  await prisma.service.createMany({
-    data: [
-      {
-        categoryId: acCategory.id,
-        title: 'Split AC Deep Foam Jet Service',
-        description: 'Comprehensive foam jet cleaning of indoor and outdoor unit coils for enhanced cooling efficiency.',
-        price: 599,
-        discountPrice: 499,
-        rating: 4.9,
-        reviewCount: 1240,
-        duration: '45 mins',
-        image: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=600&q=80',
-        features: ['Intense pressure foam wash', 'Filter & drain tray cleaning', 'Gas level check included'],
-      },
-      {
-        categoryId: acCategory.id,
-        title: 'AC Gas Refill / Top Up',
-        description: 'Complete leak check and R32 / R410 refrigerant gas charging with 30 days cooling warranty.',
-        price: 2499,
-        discountPrice: 2199,
-        rating: 4.8,
-        reviewCount: 850,
-        duration: '60 mins',
-        image: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=600&q=80',
-        features: ['Leak identification & soldering', 'Precision vacuuming', '30-day warranty'],
-      },
-      {
-        categoryId: plumbingCategory.id,
-        title: 'Tap & Mixer Fitting / Repair',
-        description: 'Fix dripping taps, replace washer cartridges, or install brand new bath fittings cleanly.',
-        price: 249,
-        discountPrice: 199,
-        rating: 4.7,
-        reviewCount: 620,
-        duration: '30 mins',
-        image: 'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?auto=format&fit=crop&w=600&q=80',
-        features: ['Spare parts replacement', 'No mess guarantee', 'Water flow testing'],
-      },
-      {
-        categoryId: electricalCategory.id,
-        title: 'Ceiling Fan Installation & Repair',
-        description: 'Assembly, heavy bracket hook mounting, wiring connection, and speed regulator repair.',
-        price: 299,
-        discountPrice: 249,
-        rating: 4.85,
-        reviewCount: 940,
-        duration: '40 mins',
-        image: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?auto=format&fit=crop&w=600&q=80',
-        features: ['Secure hook installation', 'Capacitor testing', 'Regulator verification'],
-      },
-      {
-        categoryId: cleaningCategory.id,
-        title: 'Full House Deep Cleaning (2 BHK)',
-        description: 'Thorough mechanized scrubbing, cobweb removal, window glass polishing, and floor sanitization.',
-        price: 3499,
-        discountPrice: 2999,
-        rating: 4.9,
-        reviewCount: 2100,
-        duration: '4 hours',
-        image: 'https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=600&q=80',
-        features: ['Single-disc floor scrubbing', 'Bathroom & kitchen degreasing', 'Eco-friendly chemicals'],
-      },
-    ],
-    skipDuplicates: true,
-  });
+  for (const prob of popularProblemsData) {
+    const existing = await prisma.service.findFirst({
+      where: { id: prob.id }
+    });
+
+    if (existing) {
+      await prisma.service.update({
+        where: { id: existing.id },
+        data: prob,
+      });
+    } else {
+      await prisma.service.create({
+        data: prob,
+      });
+    }
+  }
 
   // Create Coupons
   await prisma.coupon.upsert({

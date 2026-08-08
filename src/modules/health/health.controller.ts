@@ -16,7 +16,7 @@ export class HealthController {
   @HealthCheck()
   async check() {
     const result = await this.health.check([
-      () => this.prismaHealth.pingCheck('database', this.prismaService),
+      () => this.prismaHealth.pingCheck('database', this.prismaService, { timeout: 5000 }),
     ]);
 
     return {

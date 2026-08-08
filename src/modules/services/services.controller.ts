@@ -16,15 +16,24 @@ export class ServicesController {
   }
 
   @Public()
+  @Get('categories/:id')
+  @ApiOperation({ summary: 'Get category details by ID' })
+  async getCategoryById(@Param('id') id: string) {
+    return this.servicesService.getCategoryById(id);
+  }
+
+  @Public()
   @Get('services')
-  @ApiOperation({ summary: 'Get all services (supports categoryId filter and search query)' })
+  @ApiOperation({ summary: 'Get all services (supports categoryId filter, search query, and isPopular flag)' })
   @ApiQuery({ name: 'categoryId', required: false, type: String })
   @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiQuery({ name: 'isPopular', required: false, type: Boolean })
   async getServices(
     @Query('categoryId') categoryId?: string,
     @Query('search') search?: string,
+    @Query('isPopular') isPopular?: string,
   ) {
-    return this.servicesService.getServices(categoryId, search);
+    return this.servicesService.getServices(categoryId, search, isPopular === 'true');
   }
 
   @Public()

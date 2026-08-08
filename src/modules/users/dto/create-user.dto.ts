@@ -1,6 +1,6 @@
 import { IsEmail, IsNotEmpty, IsOptional, IsString, MinLength, Matches } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
+import { Transform } from 'class-transformer';
 
 export class CreateUserDto {
   @ApiProperty({ example: 'John Doe', description: 'Full name of the user' })
@@ -10,6 +10,7 @@ export class CreateUserDto {
 
   @ApiPropertyOptional({ example: '9876543210', description: '10-digit mobile number' })
   @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.replace(/\D/g, '').slice(-10) : value))
   @IsString()
   @Matches(/^[6-9]\d{9}$/, { message: 'Enter a valid 10-digit mobile number' })
   phone?: string;
@@ -24,8 +25,4 @@ export class CreateUserDto {
   @IsString()
   @MinLength(6, { message: 'Password must be at least 6 characters' })
   password?: string;
-
-  @ApiPropertyOptional({ enum: Role, description: 'Role of the user' })
-  @IsOptional()
-  role?: Role;
 }

@@ -14,6 +14,8 @@ import { TransformInterceptor } from '@core/interceptors/transform.interceptor';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
 
+  console.log('DATABASE_URL from Render:', process.env.DATABASE_URL);
+
   // Use Pino for logging
   const logger = app.get(Logger);
   app.useLogger(logger);

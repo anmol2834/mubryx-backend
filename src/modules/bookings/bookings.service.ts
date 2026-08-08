@@ -69,6 +69,7 @@ export class BookingsService {
           create: dto.items.map((item) => ({
             serviceId: item.serviceId || null,
             title: item.title,
+            unitPrice: item.price,
             price: item.price,
             quantity: item.quantity || 1,
           })),

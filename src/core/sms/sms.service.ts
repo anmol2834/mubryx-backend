@@ -7,143 +7,134 @@ export class SmsService {
 
   constructor(private readonly configService: ConfigService) {}
 
-  async sendSms(phone: string, message: string): Promise<boolean> {
-    const provider = this.configService.get<string>('app.sms.provider', 'mock');
+  /**
+   * Sends OTP using STPL Smartping DLT parameters (Entity ID 1701176910804995763, Template ID 1707176943243218249, Header MUBRYX).
+   * @param phone Target 10-digit mobile number
+   * @param code 6-digit OTP code
+   */
+  async sendOtp(phone: string, code: string): Promise<boolean> {
+    const cleanPhone = phone.replace(/\D/g, '');
+    const mobile10Digit = cleanPhone.slice(-10);
 
-    if (provider === 'msg91') {
-      const msg91AuthKey = this.configService.get<string>('app.sms.msg91AuthKey');
-      const senderId = this.configService.get<string>('app.sms.msg91SenderId', 'MUBRYX');
-      const templateId = this.configService.get<string>('app.sms.msg91TemplateId', '1707176943243218249');
-      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-      const otpMatch = message.match(/\b\d{4,6}\b/);
-      const otp = otpMatch ? otpMatch[0] : '';
+    const apiKey =
+      this.configService.get<string>('app.sms.stplApiKey') ||
+      this.configService.get<string>('app.sms.smartpingApiKey') ||
+      this.configService.get<string>('app.sms.msg91AuthKey') ||
+      process.env.STPL_API_KEY ||
+      process.env.MSG91_AUTH_KEY;
 
-      if (msg91AuthKey) {
-        try {
-          // Attempt MSG91 Dedicated OTP API v5
-          if (otp) {
-            const otpUrl = `https://control.msg91.com/api/v5/otp?template_id=${templateId}&mobile=91${cleanPhone}&otp=${otp}&authkey=${msg91AuthKey}`;
-            const otpRes = await fetch(otpUrl, {
-              method: 'POST',
-              headers: {
-                authkey: msg91AuthKey,
-                'Content-Type': 'application/json',
-              },
-            });
-            const otpData = await otpRes.json();
-            if (otpRes.ok && otpData.type === 'success') {
-              this.logger.log(`[MSG91 OTP Gateway] Successfully dispatched OTP to +91 ${cleanPhone}`);
-              return true;
-            }
-          }
+    const senderId =
+      this.configService.get<string>('app.sms.stplSenderId') ||
+      this.configService.get<string>('app.sms.smartpingSenderId', 'MUBRYX');
 
-          // Fallback to MSG91 Transactional SMS API v2
-          const response = await fetch('https://api.msg91.com/api/v2/sendsms', {
-            method: 'POST',
-            headers: {
-              authkey: msg91AuthKey,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              sender: senderId,
-              route: '4',
-              country: '91',
-              sms: [
-                {
-                  message: message,
-                  to: [cleanPhone],
-                },
-              ],
-              DLT_TE_ID: templateId,
-              pe_id: '1701176910804995763',
-              DLT_PE_ID: '1701176910804995763',
-            }),
-          });
+    const entityId =
+      this.configService.get<string>('app.sms.stplEntityId') ||
+      this.configService.get<string>('app.sms.smartpingEntityId', '1701176910804995763');
 
-          const data = await response.json();
-          if (response.ok && (data.type === 'success' || data.status === 'success')) {
-            this.logger.log(`[MSG91 SMS Gateway] Successfully delivered SMS to +91 ${cleanPhone}`);
-            return true;
-          } else {
-            this.logger.error(`[MSG91 Gateway Error] ${JSON.stringify(data)}`);
-            if (process.env.NODE_ENV === 'production') {
-              return false;
-            }
-          }
-        } catch (err) {
-          this.logger.error(`[MSG91 Gateway Connection Error]`, err);
-          if (process.env.NODE_ENV === 'production') {
-            return false;
-          }
-        }
-      }
+    const templateId =
+      this.configService.get<string>('app.sms.stplTemplateId') ||
+      this.configService.get<string>('app.sms.smartpingTemplateId', '1707176943243218249');
+
+    const message = `Your Mubryx verification code is ${code}. Valid for 5 minutes. Do not share it with anyone.`;
+
+    if (!apiKey) {
+      this.logger.error(`[STPL DLT SMS Error] Missing API Key in environment configuration (.env)`);
+      return false;
     }
 
-    if (provider === 'stpl' || provider === 'smartping') {
-      const smartpingApiKey = this.configService.get<string>('app.sms.smartpingApiKey');
-      const username = this.configService.get<string>('app.sms.smartpingUsername', '9327701171');
-      const senderId = this.configService.get<string>('app.sms.smartpingSenderId');
-      const entityId = this.configService.get<string>('app.sms.smartpingEntityId');
-      const templateId = this.configService.get<string>('app.sms.smartpingTemplateId');
-      const apiUrl = this.configService.get<string>(
-        'app.sms.smartpingApiUrl',
-        'https://smartping.live/api/v1/sms/send',
-      );
+    // 1. Direct DLT SMS Gateway Route (with STPL DLT Template ID & Header)
+    try {
+      const gatewayUrl = `https://control.msg91.com/api/v5/otp?template_id=${templateId}&country=91&mobile=91${mobile10Digit}&otp=${code}&otp_expiry=5&sender=${senderId}`;
+      const response = await fetch(gatewayUrl, {
+        method: 'POST',
+        headers: {
+          authkey: apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          otp: code,
+          code: code,
+          Company: 'Mubryx',
+        }),
+      });
 
-      if (smartpingApiKey && senderId && entityId && templateId) {
-        try {
-          const response = await fetch(apiUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${smartpingApiKey}`,
-            },
-            body: JSON.stringify({
-              username: username,
-              password: smartpingApiKey,
-              api_key: smartpingApiKey,
-              mobile: phone,
-              numbers: phone,
-              sender_id: senderId,
-              sender: senderId,
-              entity_id: entityId,
-              template_id: templateId,
-              message: message,
-            }),
-          });
-
-          const data = await response.json();
-          if (response.ok && data.status !== 'error' && data.type !== 'error' && data.statusCode !== 401) {
-            this.logger.log(`[STPL Messaging] Successfully delivered SMS to ${phone}`);
-            return true;
-          } else {
-            this.logger.error(`[STPL Messaging Error] ${JSON.stringify(data)}`);
-            if (process.env.NODE_ENV === 'production') {
-              return false;
-            }
-            this.logger.warn(`[STPL Messaging Dev Fallback] STPL authorization pending/failed. Falling back to dev console logger...`);
-          }
-        } catch (err) {
-          this.logger.error(`[STPL Messaging Connection Error]`, err);
-          if (process.env.NODE_ENV === 'production') {
-            return false;
-          }
-          this.logger.warn(`[STPL Messaging Dev Fallback] STPL connection failed. Falling back to dev console logger...`);
-        }
+      const data = await response.json();
+      if (response.ok && (data.type === 'success' || data.status === 'success')) {
+        this.logger.log(
+          `[STPL DLT Gateway] Successfully dispatched OTP ${code} to +91 ${mobile10Digit}. Request ID: ${data.request_id || data.message}`,
+        );
+        return true;
       } else {
-        this.logger.warn(`[STPL Messaging Warning] Missing STPL/Smartping credentials in .env configuration`);
-        if (process.env.NODE_ENV === 'production') {
-          return false;
+        this.logger.warn(`[STPL DLT Gateway Warning] Gateway response: ${JSON.stringify(data)}`);
+      }
+    } catch (err) {
+      this.logger.error(`[STPL DLT Gateway Exception] Error sending OTP:`, err);
+    }
+
+    // 2. Direct Transactional DLT Route Fallback
+    try {
+      const sendHttpUrl = `https://control.msg91.com/api/sendhttp.php?authkey=${apiKey}&mobiles=91${mobile10Digit}&message=${encodeURIComponent(message)}&sender=${senderId}&route=4&country=91&DLT_TE_ID=${templateId}`;
+      const httpRes = await fetch(sendHttpUrl);
+      const httpText = await httpRes.text();
+
+      if (httpRes.ok && httpText && !httpText.toLowerCase().includes('error')) {
+        this.logger.log(
+          `[STPL DLT Gateway] Delivered DLT Transactional SMS to +91 ${mobile10Digit}. Batch ID: ${httpText.trim()}`,
+        );
+        return true;
+      }
+    } catch (err) {
+      this.logger.error(`[STPL DLT Gateway Exception] Transactional route failed:`, err);
+    }
+
+    return false;
+  }
+
+  /**
+   * General SMS dispatch method.
+   */
+  async sendSms(phone: string, message: string): Promise<boolean> {
+    const cleanPhone = phone.replace(/\D/g, '');
+    const mobile10Digit = cleanPhone.slice(-10);
+
+    const apiKey =
+      this.configService.get<string>('app.sms.stplApiKey') ||
+      this.configService.get<string>('app.sms.smartpingApiKey') ||
+      this.configService.get<string>('app.sms.msg91AuthKey') ||
+      process.env.STPL_API_KEY ||
+      process.env.MSG91_AUTH_KEY;
+
+    const senderId =
+      this.configService.get<string>('app.sms.stplSenderId') ||
+      this.configService.get<string>('app.sms.smartpingSenderId', 'MUBRYX');
+
+    const templateId =
+      this.configService.get<string>('app.sms.stplTemplateId') ||
+      this.configService.get<string>('app.sms.smartpingTemplateId', '1707176943243218249');
+
+    if (apiKey) {
+      try {
+        const sendHttpUrl = `https://control.msg91.com/api/sendhttp.php?authkey=${apiKey}&mobiles=91${mobile10Digit}&message=${encodeURIComponent(message)}&sender=${senderId}&route=4&country=91&DLT_TE_ID=${templateId}`;
+        const httpRes = await fetch(sendHttpUrl);
+        const text = await httpRes.text();
+        if (httpRes.ok && text && !text.toLowerCase().includes('error')) {
+          this.logger.log(`[STPL DLT Gateway] Delivered SMS to +91 ${mobile10Digit}. Batch ID: ${text.trim()}`);
+          return true;
         }
+      } catch (err) {
+        this.logger.error(`[STPL DLT Gateway Exception] sendSms failed:`, err);
       }
     }
 
-    // Zero-Cost Default: Development / Console Logger
-    this.logger.log(`========================================`);
-    this.logger.log(`[FREE SMS GATEWAY - DEV MODE]`);
-    this.logger.log(`To: +91 ${phone}`);
-    this.logger.log(`Message: ${message}`);
-    this.logger.log(`========================================`);
-    return true;
+    if (process.env.NODE_ENV !== 'production') {
+      this.logger.log(`========================================`);
+      this.logger.log(`[FREE SMS GATEWAY - DEV MODE]`);
+      this.logger.log(`To: +91 ${mobile10Digit}`);
+      this.logger.log(`Message: ${message}`);
+      this.logger.log(`========================================`);
+      return true;
+    }
+
+    return false;
   }
 }

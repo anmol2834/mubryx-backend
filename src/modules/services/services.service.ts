@@ -12,11 +12,21 @@ export class ServicesService {
           select: { services: true },
         },
       },
-      orderBy: { name: 'asc' },
+      orderBy: { displayOrder: 'asc' },
     });
   }
 
-  async getServices(categoryId?: string, search?: string) {
+  async getCategoryById(id: string) {
+    const category = await this.prisma.category.findUnique({
+      where: { id },
+    });
+    if (!category) {
+      throw new NotFoundException(`Category with ID "${id}" not found`);
+    }
+    return category;
+  }
+
+  async getServices(categoryId?: string, search?: string, isPopular?: boolean) {
     const where: any = {};
     if (categoryId) {
       where.categoryId = categoryId;
@@ -26,6 +36,9 @@ export class ServicesService {
         { title: { contains: search, mode: 'insensitive' } },
         { description: { contains: search, mode: 'insensitive' } },
       ];
+    }
+    if (isPopular) {
+      where.isPopular = true;
     }
 
     return this.prisma.service.findMany({
