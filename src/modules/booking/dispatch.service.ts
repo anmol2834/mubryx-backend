@@ -3,6 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
 import { OnboardingStatus } from '../../generated/prisma/client';
+import { NotificationsService } from '../notifications/notifications.service';
 
 const TECHNICIAN_DISPATCH_RADIUS_KM = 30; // Configurable radius
 const TECHNICIAN_LOCATION_MAX_AGE_SECONDS = 3600; // 1 hour freshness
@@ -24,8 +25,6 @@ function deg2rad(deg: number) {
   return deg * (Math.PI / 180);
 }
 
-import { NotificationsService } from '../notifications/notifications.service';
-
 @Injectable()
 export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
@@ -41,7 +40,13 @@ export class DispatchService {
 
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
-      include: { items: { include: { service: true } } },
+      include: {
+        items: {
+          include: {
+            service: true,
+          },
+        },
+      },
     });
 
     if (!booking) {
@@ -49,8 +54,11 @@ export class DispatchService {
       return;
     }
 
-    if (booking.status !== 'TECHNICIAN_SEARCHING' && booking.status !== 'PENDING_MATCHING') {
-      this.logger.log(`[DispatchService] Booking ${bookingId} is already in status ${booking.status}. Skipping dispatch.`);
+    const eligibleBookingStatuses = ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'];
+    if (!eligibleBookingStatuses.includes(booking.status)) {
+      this.logger.log(
+        `[DispatchService] Booking ${bookingId} is in status ${booking.status}. Skipping dispatch.`,
+      );
       return;
     }
 
@@ -59,136 +67,155 @@ export class DispatchService {
       return;
     }
 
-    const categoryIds = Array.from(new Set(booking.items.map((item) => item.service?.categoryId).filter(Boolean))) as string[];
+    // Identify items that still require technician matching
+    const unassignedItems = booking.items.filter(
+      (item) => item.status === 'PENDING_MATCHING' || item.status === 'TECHNICIAN_SEARCHING',
+    );
 
-    // SAFETY GUARD: If no valid categoryIds could be resolved (e.g. orphaned service references),
-    // abort dispatch entirely rather than broadcasting to ALL technicians without skill filtering.
-    // This prevents wrong-category leads (e.g. Geyser → AC-only technician).
-    if (categoryIds.length === 0) {
-      this.logger.warn(`[DispatchService] Booking ${bookingId} has no resolvable categoryIds from items. Aborting dispatch to prevent unfiltered broadcast.`);
+    if (unassignedItems.length === 0) {
+      this.logger.log(`[DispatchService] No unassigned items needing dispatch for booking=${bookingId}`);
       return;
     }
 
-    this.logger.log(`[DispatchService] Dispatching for categoryIds=[${categoryIds.join(', ')}] on booking=${bookingId}`);
-
-    // Find all online, approved technicians with recent locations who have at least one required category
     const freshnessThreshold = new Date(Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000);
+    const expiresAt = new Date(Date.now() + DISPATCH_EXPIRATION_SECONDS * 1000);
 
-    const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
-      where: {
-        isOnline: true,
-        onboardingStatus: {
-          in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
-        },
-        lastLocationUpdatedAt: {
-          gte: freshnessThreshold,
-        },
-        latitude: { not: null },
-        longitude: { not: null },
-        ...(categoryIds.length > 0 ? {
-          skills: {
-            some: {
-              id: { in: categoryIds },
-            },
-          },
-        } : {}),
-      },
-      include: {
-        user: true,
+    for (const item of unassignedItems) {
+      const categoryId = item.service?.categoryId;
+      if (!categoryId) {
+        this.logger.warn(
+          `[DispatchService] BookingItem ${item.id} (${item.serviceTitleSnapshot}) has no resolvable categoryId. Skipping item dispatch.`,
+        );
+        continue;
       }
-    });
 
-    const matches = [];
-    for (const tech of eligibleTechnicians) {
-      const distance = getDistanceFromLatLonInKm(
-        booking.serviceLatitude,
-        booking.serviceLongitude,
-        tech.latitude!,
-        tech.longitude!
+      this.logger.log(
+        `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId}`,
       );
 
-      if (distance <= TECHNICIAN_DISPATCH_RADIUS_KM) {
-        matches.push({ tech, distance });
-      }
-    }
-
-    this.logger.log(`[DispatchService] Found ${matches.length} eligible technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM}km.`);
-
-    if (matches.length === 0) {
-      return;
-    }
-
-    const expiresAt = new Date(Date.now() + DISPATCH_EXPIRATION_SECONDS * 1000);
-    const serviceTitles = booking.items.map((i) => i.serviceTitleSnapshot).join(', ');
-
-    for (const match of matches) {
-      const dispatch = await this.prisma.bookingDispatch.upsert({
+      // Find all online, approved technicians with recent location who possess THIS specific skill
+      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
         where: {
-          bookingId_technicianId: {
-            bookingId: booking.id,
-            technicianId: match.tech.id,
+          isOnline: true,
+          onboardingStatus: {
+            in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
+          },
+          lastLocationUpdatedAt: {
+            gte: freshnessThreshold,
+          },
+          latitude: { not: null },
+          longitude: { not: null },
+          skills: {
+            some: {
+              id: categoryId,
+            },
           },
         },
-        update: {
-          status: 'OFFERED',
-          expiresAt,
-          distanceKm: match.distance,
-        },
-        create: {
-          bookingId: booking.id,
-          technicianId: match.tech.id,
-          distanceKm: match.distance,
-          status: 'OFFERED',
-          expiresAt,
+        include: {
+          user: true,
         },
       });
 
-      const payload = {
-        bookingId: booking.id,
-        bookingNumber: booking.bookingNumber,
-        status: booking.status,
-        bookingType: booking.bookingType,
-        scheduledAt: booking.scheduledAt,
-        serviceLocation: {
-          latitude: booking.serviceLatitude,
-          longitude: booking.serviceLongitude,
-          address: booking.snapshotAddress,
-          landmark: booking.snapshotLandmark,
-          city: booking.snapshotCity
-        },
-        dispatchId: dispatch.id,
-        serviceSummary: serviceTitles,
-        customerArea: booking.snapshotCity || 'Nearby',
-        distanceKm: Number(match.distance.toFixed(1)),
-        pricing: {
-          subtotal: booking.subtotal,
-          discount: booking.discount,
-          tax: booking.tax,
-          totalAmount: booking.totalAmount,
-        },
-        totalAmount: booking.totalAmount,
-        expiresAt: expiresAt.toISOString(),
-      };
+      const matches = [];
+      for (const tech of eligibleTechnicians) {
+        const distance = getDistanceFromLatLonInKm(
+          booking.serviceLatitude,
+          booking.serviceLongitude,
+          tech.latitude!,
+          tech.longitude!,
+        );
 
-      // Persist Notification
-      await this.prisma.notification.create({
-        data: {
-          recipientId: match.tech.user.id,
-          type: 'booking:incoming',
-          title: 'New Service Request',
-          message: `Distance: ${match.distance.toFixed(1)} km`,
-          bookingId: booking.id,
-          metadata: payload
+        if (distance <= TECHNICIAN_DISPATCH_RADIUS_KM) {
+          matches.push({ tech, distance });
         }
-      });
+      }
 
-      // Emit real-time incoming booking to this specific technician via userId
-      this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
-      
-      // Dispatch OS push notification for background delivery
-      this.notificationsService.sendBookingRequest(match.tech.user.id, payload);
-      
-      this.logger.log(`[DispatchService] Emitted booking:incoming to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`);
+      this.logger.log(
+        `[DispatchService] Found ${matches.length} eligible technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
+      );
+
+      for (const match of matches) {
+        const dispatch = await this.prisma.bookingDispatch.upsert({
+          where: {
+            bookingItemId_technicianId: {
+              bookingItemId: item.id,
+              technicianId: match.tech.id,
+            },
+          },
+          update: {
+            status: 'OFFERED',
+            expiresAt,
+            distanceKm: match.distance,
+            bookingId: booking.id,
+          },
+          create: {
+            bookingId: booking.id,
+            bookingItemId: item.id,
+            technicianId: match.tech.id,
+            distanceKm: match.distance,
+            status: 'OFFERED',
+            expiresAt,
+          },
+        });
+
+        const itemTax = Math.round(item.lineTotal * 0.18);
+        const itemTotalWithTax = item.lineTotal + itemTax;
+
+        const payload = {
+          dispatchId: dispatch.id,
+          bookingId: booking.id,
+          bookingItemId: item.id,
+          bookingNumber: booking.bookingNumber,
+          status: item.status,
+          bookingStatus: booking.status,
+          bookingType: booking.bookingType,
+          scheduledAt: booking.scheduledAt,
+          serviceLocation: {
+            latitude: booking.serviceLatitude,
+            longitude: booking.serviceLongitude,
+            address: booking.snapshotAddress,
+            landmark: booking.snapshotLandmark,
+            city: booking.snapshotCity,
+          },
+          serviceSummary: item.serviceTitleSnapshot,
+          categoryName: item.categoryNameSnapshot,
+          itemQuantity: item.quantity,
+          itemPrice: item.unitPrice,
+          itemTotal: item.lineTotal,
+          customerArea: booking.snapshotCity || 'Nearby',
+          distanceKm: Number(match.distance.toFixed(1)),
+          pricing: {
+            subtotal: item.lineTotal,
+            discount: item.discount,
+            tax: itemTax,
+            totalAmount: itemTotalWithTax,
+          },
+          totalAmount: itemTotalWithTax,
+          expiresAt: expiresAt.toISOString(),
+        };
+
+        // Persist Notification
+        await this.prisma.notification.create({
+          data: {
+            recipientId: match.tech.user.id,
+            type: 'booking:incoming',
+            title: `New Service Request: ${item.serviceTitleSnapshot}`,
+            message: `Distance: ${match.distance.toFixed(1)} km`,
+            bookingId: booking.id,
+            metadata: payload,
+          },
+        });
+
+        // Emit real-time incoming booking item to this specific technician
+        this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
+
+        // Dispatch OS push notification for background delivery
+        this.notificationsService.sendBookingRequest(match.tech.user.id, payload);
+
+        this.logger.log(
+          `[DispatchService] Emitted booking:incoming for itemId=${item.id} to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`,
+        );
+      }
     }
   }
 }

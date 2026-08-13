@@ -20,6 +20,7 @@ import {
 const CANCELLABLE_STATUSES: BookingStatus[] = [
   'PENDING_MATCHING',
   'TECHNICIAN_SEARCHING',
+  'PARTIALLY_ASSIGNED',
   'TECHNICIAN_ASSIGNED',
 ];
 
@@ -81,6 +82,22 @@ function formatBookingResponse(booking: any) {
       unitPrice: item.unitPrice,
       discount: item.discount,
       lineTotal: item.lineTotal,
+      status: item.status,
+      technicianId: item.technicianId ?? null,
+      technician: item.technician
+        ? {
+            id: item.technician.id,
+            fullName: item.technician.fullName,
+            profilePhoto: item.technician.profilePhoto,
+            rating: item.technician.rating,
+          }
+        : null,
+      assignedAt: item.assignedAt ?? null,
+      acceptedAt: item.acceptedAt ?? null,
+      startedAt: item.startedAt ?? null,
+      completedAt: item.completedAt ?? null,
+      cancelledAt: item.cancelledAt ?? null,
+      cancellationReason: item.cancellationReason ?? null,
     })),
     pricing: {
       subtotal: booking.subtotal,
@@ -90,6 +107,14 @@ function formatBookingResponse(booking: any) {
     },
     customerNotes: booking.customerNotes ?? null,
     technicianId: booking.technicianId ?? null,
+    technician: booking.technician
+      ? {
+          id: booking.technician.id,
+          fullName: booking.technician.fullName,
+          profilePhoto: booking.technician.profilePhoto,
+          rating: booking.technician.rating,
+        }
+      : null,
     otp: booking.otp ?? null,
     happyCode: booking.happyCode ?? null,
     cancelledAt: booking.cancelledAt ?? null,
@@ -296,6 +321,7 @@ export class BookingService {
         await tx.bookingItem.createMany({
           data: pricedItems.map((item) => ({
             bookingId: booking.id,
+            status: 'TECHNICIAN_SEARCHING',
             ...item,
           })),
         });
@@ -398,6 +424,7 @@ export class BookingService {
         in: [
           'PENDING_MATCHING',
           'TECHNICIAN_SEARCHING',
+          'PARTIALLY_ASSIGNED',
           'TECHNICIAN_ASSIGNED',
           'TECHNICIAN_ACCEPTED',
           'TECHNICIAN_ON_THE_WAY',
@@ -415,7 +442,10 @@ export class BookingService {
 
     const bookings = await this.prisma.booking.findMany({
       where,
-      include: { items: true, technician: true },
+      include: {
+        items: { include: { technician: true } },
+        technician: true,
+      },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
@@ -429,7 +459,7 @@ export class BookingService {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
-        items: true,
+        items: { include: { technician: true } },
         technician: true,
         statusHistory: { orderBy: { createdAt: 'asc' } },
       },
