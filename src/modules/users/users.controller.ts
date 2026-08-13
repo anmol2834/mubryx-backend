@@ -1,7 +1,6 @@
-import { Controller, Get, Request, UseGuards } from '@nestjs/common';
+import { Controller, Get, Patch, Body, UseGuards, Request } from '@nestjs/common';
 import { UsersService } from './users.service';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 
 @Controller('users')
 export class UsersController {
@@ -9,8 +8,19 @@ export class UsersController {
 
   @UseGuards(JwtAuthGuard)
   @Get('me')
-  async getProfile(@CurrentUser() user: any) {
-    const fullUser = await this.usersService.findById(user.id);
-    return this.usersService.sanitizeUser(fullUser);
+  async getMe(@Request() req: any) {
+    // req.user is populated by JwtStrategy
+    const userId = req.user.userId;
+    return this.usersService.findById(userId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('me')
+  async updateMe(
+    @Request() req: any,
+    @Body() body: { fullName?: string; email?: string; avatar?: string },
+  ) {
+    const userId = req.user.userId;
+    return this.usersService.updateProfile(userId, body);
   }
 }

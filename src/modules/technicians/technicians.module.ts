@@ -1,12 +1,16 @@
 import { Module } from '@nestjs/common';
 import { TechniciansController } from './technicians.controller';
 import { TechniciansService } from './technicians.service';
-import { AuthModule } from '@modules/auth/auth.module';
-import { UsersModule } from '@modules/users/users.module';
+import { TechnicianBookingController } from './technician-booking.controller';
+import { TechnicianBookingService } from './technician-booking.service';
+import { AuthModule } from '../auth/auth.module';
+import { StorageModule } from '../../infrastructure/storage/storage.module';
+import { WalletModule } from '../wallet/wallet.module';
 
 @Module({
-  imports: [AuthModule, UsersModule],
-  controllers: [TechniciansController],
-  providers: [TechniciansService]
+  imports: [AuthModule, StorageModule, WalletModule],
+  controllers: [TechniciansController, TechnicianBookingController],
+  providers: [TechniciansService, TechnicianBookingService],
+  exports: [TechniciansService],
 })
 export class TechniciansModule {}

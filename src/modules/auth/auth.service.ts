@@ -1,251 +1,89 @@
-import { Injectable, UnauthorizedException, ForbiddenException, BadRequestException, Logger } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { UsersService } from '../users/users.service';
+import { Injectable, BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { OtpService } from './services/otp.service';
+import { TokenService } from './services/token.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { ConfigService } from '@nestjs/config';
-import { SmsService } from '../../core/sms/sms.service';
-import * as argon2 from 'argon2';
-import { CreateUserDto } from '../users/dto/create-user.dto';
-import { SendOtpDto } from './dto/send-otp.dto';
-import { VerifyOtpDto } from './dto/verify-otp.dto';
-import { GoogleAuthDto } from './dto/google-auth.dto';
-import { AppleAuthDto } from './dto/apple-auth.dto';
+import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
 
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
-
   constructor(
-    private usersService: UsersService,
-    private prisma: PrismaService,
-    private jwtService: JwtService,
-    private configService: ConfigService,
-    private smsService: SmsService,
+    private readonly otpService: OtpService,
+    private readonly tokenService: TokenService,
+    private readonly prisma: PrismaService,
   ) {}
 
-  async validateUser(identifier: string, pass: string): Promise<any> {
-    const user = await this.usersService.findByPhoneOrEmail(identifier);
-    if (!user || !user.password) return null;
-    const isPasswordValid = await argon2.verify(user.password, pass);
-    if (isPasswordValid) {
-      return this.usersService.sanitizeUser(user);
-    }
-    return null;
-  }
-
-  async login(user: any) {
-    const tokens = await this.getTokens(user.id, user.email, user.phone, user.role);
-    await this.updateRefreshToken(user.id, tokens.refreshToken);
-    return {
-      user,
-      ...tokens,
-    };
-  }
-
-  async register(createUserDto: CreateUserDto) {
-    const user = await this.usersService.create(createUserDto);
-    const tokens = await this.getTokens(user.id, user.email, user.phone, user.role);
-    await this.updateRefreshToken(user.id, tokens.refreshToken);
-    return {
-      user,
-      ...tokens,
-    };
-  }
-
-  async sendOtp(sendOtpDto: SendOtpDto) {
-    const { phone } = sendOtpDto;
-
-    // Generate static/testable OTP in dev or random 6-digit number
-    // FIXED TO '0000' AS PER REQUEST
-    const code = '0000';
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
-
-    // Deactivate previous unused OTPs for this phone
-    await this.prisma.otp.updateMany({
-      where: { phone, used: false },
-      data: { used: true },
-    });
-
-    await this.prisma.otp.create({
-      data: {
-        phone,
-        code,
-        expiresAt,
-      },
-    });
-
-    // Send SMS via SmsService (dev console mode or STPL Messaging API)
-    const smsSent = await this.smsService.sendSms(
-      phone,
-      `Your Mubryx verification code is ${code}. Valid for 5 minutes. Do not share it with anyone.`
-    );
-
-    if (!smsSent) {
-      throw new BadRequestException('Failed to deliver SMS. Please check STPL SMS gateway configuration in .env.');
+  async sendOtp(phone: string) {
+    const normalizedPhone = normalizeIndianPhoneNumber(phone);
+    if (!normalizedPhone) {
+      throw new BadRequestException('Invalid Indian mobile number');
     }
 
+    const result = await this.otpService.requestOtp(normalizedPhone);
     return {
       message: 'OTP sent successfully',
-      phone,
-      // For development convenience, include OTP in response if not in production
-      ...(process.env.NODE_ENV !== 'production' ? { devOtp: code } : {}),
+      phone: normalizedPhone,
+      devOtp: result.devOtp,
     };
   }
 
-  async verifyOtp(verifyOtpDto: VerifyOtpDto) {
-    const { phone, code, fullName } = verifyOtpDto;
-
-    const otpRecord = await this.prisma.otp.findFirst({
-      where: {
-        phone,
-        code,
-        used: false,
-        expiresAt: { gte: new Date() },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!otpRecord) {
-      throw new BadRequestException('Invalid or expired OTP');
+  async verifyOtp(phone: string, code: string, fullName?: string, deviceInfo?: string) {
+    const normalizedPhone = normalizeIndianPhoneNumber(phone);
+    if (!normalizedPhone) {
+      throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    // Mark OTP as used
-    await this.prisma.otp.update({
-      where: { id: otpRecord.id },
-      data: { used: true },
+    // This will throw if invalid or too many attempts
+    await this.otpService.verifyOtp(normalizedPhone, code);
+
+    // 1. Upsert User
+    let isNewUser = false;
+    let user = await this.prisma.user.findUnique({
+      where: { phone: normalizedPhone },
     });
 
-    let user = await this.usersService.findByPhone(phone);
-
     if (!user) {
-      // Create user if not existing
-      user = await this.usersService.create({
-        fullName: fullName || 'User',
-        phone,
-        role: verifyOtpDto.role,
+      isNewUser = true;
+      user = await this.prisma.user.create({
+        data: {
+          phone: normalizedPhone,
+          name: fullName || null,
+          role: 'CUSTOMER',
+        },
+      });
+      // Optionally create CustomerProfile here, but typically we can create it inside completeRegistration or here.
+      await this.prisma.customerProfile.create({
+        data: { userId: user.id },
       });
     }
 
-    if (!user) {
-      throw new BadRequestException('Failed to create or process user');
-    }
+    // If user's name is missing or empty, they are considered "new" for profile completion purposes
+    const needsProfileCompletion = !user.name || user.name.trim() === '';
 
-    // Mark phone as verified
-    await this.usersService.setPhoneVerified(user.id, true);
-
-    const sanitizedUser = this.usersService.sanitizeUser(user);
-    const tokens = await this.getTokens(sanitizedUser.id, sanitizedUser.email, sanitizedUser.phone, sanitizedUser.role);
-    await this.updateRefreshToken(sanitizedUser.id, tokens.refreshToken);
+    // 2. Generate Tokens
+    const tokens = await this.tokenService.generateTokens(user, deviceInfo);
 
     return {
-      user: sanitizedUser,
+      user: {
+        id: user.id,
+        fullName: user.name,
+        phone: user.phone,
+        role: user.role,
+        isPhoneVerified: true,
+      },
       ...tokens,
+      isNewUser: needsProfileCompletion,
     };
   }
 
-  async googleLogin(googleAuthDto: any) {
-    const token = googleAuthDto.idToken || googleAuthDto.token || googleAuthDto.accessToken;
-    if (!token) {
-      throw new BadRequestException('Google token is required');
-    }
-    const decoded: any = this.jwtService.decode(token);
-    if (!decoded || (!decoded.sub && !decoded.email)) {
-      throw new BadRequestException('Invalid Google ID token');
-    }
-
-    const googleId = decoded.sub;
-    const email = decoded.email;
-    const fullName = decoded.name || decoded.given_name || 'Google User';
-    const avatar = decoded.picture;
-
-    const user = await this.usersService.createOrLinkOAuthUser({
-      email,
-      fullName,
-      googleId,
-      avatar,
-    });
-
-    const sanitizedUser = this.usersService.sanitizeUser(user);
-    const tokens = await this.getTokens(sanitizedUser.id, sanitizedUser.email, sanitizedUser.phone, sanitizedUser.role);
-    await this.updateRefreshToken(sanitizedUser.id, tokens.refreshToken);
-
-    return {
-      user: sanitizedUser,
-      ...tokens,
-    };
+  async refreshTokens(refreshToken: string, deviceInfo?: string) {
+    if (!refreshToken) throw new UnauthorizedException('Refresh token is required');
+    return this.tokenService.rotateTokens(refreshToken, deviceInfo);
   }
 
-  async appleLogin(appleAuthDto: AppleAuthDto) {
-    const decoded: any = this.jwtService.decode(appleAuthDto.identityToken);
-    if (!decoded || (!decoded.sub && !decoded.email)) {
-      throw new BadRequestException('Invalid Apple identity token');
+  async logout(refreshToken: string) {
+    if (refreshToken) {
+      await this.tokenService.revokeToken(refreshToken);
     }
-
-    const appleId = decoded.sub;
-    const email = decoded.email;
-    const fullName = appleAuthDto.fullName || 'Apple User';
-
-    const user = await this.usersService.createOrLinkOAuthUser({
-      email,
-      fullName,
-      appleId,
-    });
-
-    const sanitizedUser = this.usersService.sanitizeUser(user);
-    const tokens = await this.getTokens(sanitizedUser.id, sanitizedUser.email, sanitizedUser.phone, sanitizedUser.role);
-    await this.updateRefreshToken(sanitizedUser.id, tokens.refreshToken);
-
-    return {
-      user: sanitizedUser,
-      ...tokens,
-    };
-  }
-
-  async logout(userId: string) {
-    await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Logged out successfully' };
-  }
-
-  async refreshTokens(userId: string, refreshToken: string) {
-    const user = await this.usersService.findById(userId);
-    if (!user || !user.hashedRefreshToken) {
-      throw new ForbiddenException('Access Denied');
-    }
-
-    const refreshTokenMatches = await argon2.verify(user.hashedRefreshToken, refreshToken);
-    if (!refreshTokenMatches) {
-      throw new ForbiddenException('Access Denied');
-    }
-
-    const tokens = await this.getTokens(user.id, user.email, user.phone, user.role);
-    await this.updateRefreshToken(user.id, tokens.refreshToken);
-    return tokens;
-  }
-
-  async updateRefreshToken(userId: string, refreshToken: string) {
-    const hashedRefreshToken = await argon2.hash(refreshToken);
-    await this.usersService.updateRefreshToken(userId, hashedRefreshToken);
-  }
-
-  async getTokens(userId: string, email?: string | null, phone?: string | null, role?: string) {
-    const jwtPayload = { sub: userId, email, phone, role };
-    const accessExpiresIn = (this.configService.get<string>('app.jwt.expiration') || '1d') as any;
-    const refreshExpiresIn = (this.configService.get<string>('app.jwt.refreshExpiration') || '7d') as any;
-
-    const [accessToken, refreshToken] = await Promise.all([
-      this.jwtService.signAsync(jwtPayload, {
-        secret: this.configService.get<string>('app.jwt.secret'),
-        expiresIn: accessExpiresIn,
-      }),
-      this.jwtService.signAsync(jwtPayload, {
-        secret: this.configService.get<string>('app.jwt.refreshSecret'),
-        expiresIn: refreshExpiresIn,
-      }),
-    ]);
-
-    return {
-      accessToken,
-      refreshToken,
-    };
   }
 }

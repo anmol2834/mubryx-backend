@@ -1,95 +1,61 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
-import { ClsModule } from 'nestjs-cls';
+import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
-import { ThrottlerModule } from '@nestjs/throttler';
-import { EventEmitterModule } from '@nestjs/event-emitter';
-import { v4 as uuidv4 } from 'uuid';
-
+import { envValidationSchema } from './config/env.validation';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
-import { envValidationSchema } from '@core/config/env.validation';
-import appConfig from '@core/config/app.config';
-import { HealthModule } from '@modules/health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
-import { SmsModule } from '@core/sms/sms.module';
-import { StorageModule } from '@core/storage/storage.module';
+import { RedisModule } from './infrastructure/redis/redis.module';
+import { HealthModule } from './modules/health/health.module';
+import { UsersModule } from './modules/users/users.module';
+import { AuthModule } from './modules/auth/auth.module';
 
-import { UsersModule } from '@modules/users/users.module';
-import { AuthModule } from '@modules/auth/auth.module';
-import { ServicesModule } from './modules/services/services.module';
-import { AddressesModule } from './modules/addresses/addresses.module';
-import { CouponsModule } from './modules/coupons/coupons.module';
-import { BookingsModule } from './modules/bookings/bookings.module';
-import { ReviewsModule } from './modules/reviews/reviews.module';
-import { JwtAuthGuard } from '@modules/auth/guards/jwt-auth.guard';
-import { APP_GUARD } from '@nestjs/core';
+import { StorageModule } from './infrastructure/storage/storage.module';
+import { CatalogModule } from './modules/catalog/catalog.module';
+import { CartModule } from './modules/cart/cart.module';
 import { TechniciansModule } from './modules/technicians/technicians.module';
+import { AddressesModule } from './modules/addresses/addresses.module';
+import { BookingModule } from './modules/booking/booking.module';
+
+import { RealtimeModule } from './realtime/realtime.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { WalletModule } from './modules/wallet/wallet.module';
+
+import configuration from './config/configuration';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      load: [appConfig],
+      load: [configuration],
       validationSchema: envValidationSchema,
-      validationOptions: {
-        abortEarly: true,
-      },
-    }),
-    ClsModule.forRoot({
-      global: true,
-      middleware: {
-        mount: true,
-        generateId: true,
-        idGenerator: (req: any) => req.headers['x-request-id']?.toString() || uuidv4(),
-      },
     }),
     LoggerModule.forRoot({
       pinoHttp: {
-        customProps: () => ({ context: 'HTTP' }),
+        level: process.env.NODE_ENV !== 'production' ? 'debug' : 'info',
         transport:
           process.env.NODE_ENV !== 'production'
             ? { target: 'pino-pretty', options: { singleLine: true } }
             : undefined,
-        genReqId: function (req) {
-          return req.headers['x-request-id'] || uuidv4();
-        },
       },
     }),
-    ThrottlerModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: () => [
-        {
-          ttl: 60000, // 60 seconds
-          limit: 100, // 100 requests per minute
-        },
-      ],
-    }),
-    EventEmitterModule.forRoot({
-      wildcard: true,
-      delimiter: '.',
-    }),
-    HealthModule,
     PrismaModule,
-    SmsModule,
+    RedisModule,
+    StorageModule,
+    RealtimeModule,
+    HealthModule,
     UsersModule,
     AuthModule,
-    ServicesModule,
-    AddressesModule,
-    CouponsModule,
-    BookingsModule,
-    ReviewsModule,
+    CatalogModule,
+    CartModule,
     TechniciansModule,
-    StorageModule,
+    AddressesModule,
+    BookingModule,
+    NotificationsModule,
+    WalletModule,
   ],
   controllers: [AppController],
-  providers: [
-    AppService,
-    {
-      provide: APP_GUARD,
-      useClass: JwtAuthGuard,
-    },
-  ],
+  providers: [AppService],
 })
+
 export class AppModule {}
