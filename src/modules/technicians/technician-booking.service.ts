@@ -155,7 +155,7 @@ export class TechnicianBookingService {
           include: { spareParts: true },
         });
 
-        const sparePartsTotal = fullBooking?.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0) || 0;
+        const sparePartsTotal = fullBooking?.spareParts.reduce((sum, part: any) => sum + (part.unitPrice * part.quantity), 0) || 0;
         const commissionableAmount = b.subtotal + sparePartsTotal;
         
         const companyCommission = commissionableAmount * 0.20;
@@ -308,7 +308,7 @@ export class TechnicianBookingService {
     if (!booking) return;
 
     const subtotal = booking.items.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0);
-    const sparePartsTotal = booking.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0);
+    const sparePartsTotal = booking.spareParts.reduce((sum, part: any) => sum + (part.unitPrice * part.quantity), 0);
     const tax = Math.round((subtotal + sparePartsTotal) * 0.18);
     const totalAmount = subtotal + sparePartsTotal + tax - booking.discount;
 
