@@ -45,7 +45,8 @@ describe('Multi-Service Technician Matching & Assignment', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
         update: jest.fn(),
-        updateMany: jest.fn(),
+        // Default: dispatch claim succeeds (count=1). Override in conflict tests.
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       notification: {
         create: jest.fn(),

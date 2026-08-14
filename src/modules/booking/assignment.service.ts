@@ -91,7 +91,18 @@ export class AssignmentService {
       const eligibilityAmount = item.lineTotal * 0.20;
       await this.walletService.validateEligibility(technician.id, eligibilityAmount, tx);
 
-      // 2. Update booking item status and assigned technician
+      // 2. Atomically claim the dispatch offer — only one technician can transition
+      //    the dispatch from OFFERED → ACCEPTED. If count = 0, another technician won.
+      const dispatchClaimed = await tx.bookingDispatch.updateMany({
+        where: { id: dispatch.id, status: 'OFFERED' },
+        data: { status: 'ACCEPTED', respondedAt: new Date() },
+      });
+
+      if (!dispatchClaimed || dispatchClaimed.count === 0) {
+        throw new ConflictException('This offer has already been accepted or has expired');
+      }
+
+      // 3. Update booking item status and assigned technician
       const updatedCount = await tx.bookingItem.updateMany({
         where: { id: bookingItemId, status: item.status },
         data: {
@@ -105,15 +116,6 @@ export class AssignmentService {
       if (!updatedCount || updatedCount.count === 0) {
         throw new ConflictException('Service item was accepted by another technician');
       }
-
-      // 3. Mark this dispatch as ACCEPTED
-      await tx.bookingDispatch.update({
-        where: { id: dispatch.id },
-        data: {
-          status: 'ACCEPTED',
-          respondedAt: new Date(),
-        },
-      });
 
       // 4. Mark all other dispatches for this booking item as SUPERSEDED
       await tx.bookingDispatch.updateMany({

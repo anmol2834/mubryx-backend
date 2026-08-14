@@ -557,16 +557,18 @@ model Notification {
 }
 
 model DevicePushToken {
-  id        String   @id @default(cuid())
-  userId    String
-  pushToken String   @unique
-  deviceId  String?
-  platform  String?
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id         String    @id @default(cuid())
+  userId     String
+  pushToken  String    @unique
+  deviceId   String?
+  platform   String?
+  appVersion String?
+  isActive   Boolean   @default(true)
+  lastSeenAt DateTime? @default(now())
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([pushToken])

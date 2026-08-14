@@ -65,6 +65,22 @@ export class BookingController {
   }
 
   /**
+   * GET /bookings/:id/technician-view
+   * Technician reads current authoritative booking state after receiving a notification tap.
+   * Authorization: technician must have a BookingDispatch record for this booking.
+   * Returns booking data + technician's dispatch status so the frontend can determine
+   * whether acceptance is still possible.
+   */
+  @Get(':id/technician-view')
+  async getBookingForTechnician(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+  ) {
+    const technicianUserId = getCustomerId(user);
+    return this.bookingService.getBookingForTechnician(technicianUserId, id);
+  }
+
+  /**
    * GET /bookings/:id
    * Get booking details by internal ID (includes status history).
    */
