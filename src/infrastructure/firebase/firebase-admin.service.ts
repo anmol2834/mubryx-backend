@@ -54,6 +54,15 @@ export class FirebaseAdminService implements OnModuleInit {
 
       let credentialObj: ServiceAccount | null = null;
 
+      // Candidate key file paths (explicit env var, Render secret file mount, or local workspace file)
+      const candidatePaths = [
+        serviceAccountPath,
+        '/etc/secrets/mubryx-alliance-firebase-adminsdk-fbsvc-c1df44dde6.json',
+        '/etc/secrets/firebase-service-account.json',
+        './mubryx-alliance-firebase-adminsdk-fbsvc-c1df44dde6.json',
+        'mubryx-alliance-firebase-adminsdk-fbsvc-c1df44dde6.json',
+      ].filter(Boolean) as string[];
+
       if (serviceAccountKey) {
         let parsed: any;
         try {
@@ -72,15 +81,24 @@ export class FirebaseAdminService implements OnModuleInit {
           credentialObj = parsed as ServiceAccount;
           this.logger.log('Firebase Admin initialized with inline service account key');
         }
-      } else if (serviceAccountPath && fs.existsSync(serviceAccountPath)) {
-        try {
-          const fileContent = fs.readFileSync(serviceAccountPath, 'utf8');
-          credentialObj = JSON.parse(fileContent) as ServiceAccount;
-          this.logger.log(`Firebase Admin initialized with key file at ${serviceAccountPath}`);
-        } catch (fileErr) {
-          this.logger.warn(`Failed to read Firebase key file at ${serviceAccountPath}:`, fileErr);
+      }
+
+      if (!credentialObj) {
+        for (const filePath of candidatePaths) {
+          if (fs.existsSync(filePath)) {
+            try {
+              const fileContent = fs.readFileSync(filePath, 'utf8');
+              credentialObj = JSON.parse(fileContent) as ServiceAccount;
+              this.logger.log(`Firebase Admin initialized with key file at ${filePath}`);
+              break;
+            } catch (fileErr) {
+              this.logger.warn(`Failed to read Firebase key file at ${filePath}:`, fileErr);
+            }
+          }
         }
-      } else if (clientEmail && privateKey) {
+      }
+
+      if (!credentialObj && clientEmail && privateKey) {
         const formattedKey = privateKey.replace(/\\n/g, '\n');
         credentialObj = {
           projectId,
