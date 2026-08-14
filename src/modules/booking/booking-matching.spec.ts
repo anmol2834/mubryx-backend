@@ -62,6 +62,7 @@ describe('Multi-Service Technician Matching & Assignment', () => {
     realtimeService = {
       emitToTechnician: jest.fn(),
       emitBookingEvent: jest.fn(),
+      emitNotification: jest.fn(),
     };
 
     notificationsService = {

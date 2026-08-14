@@ -646,25 +646,37 @@ export class TechniciansService {
         const distance = R * c;
 
         if (distance <= 30) {
-          await this.prisma.bookingDispatch.upsert({
-            where: {
-              bookingId_technicianId: {
-                bookingId: booking.id,
-                technicianId: profile.id,
-              },
-            },
-            update: {
-              status: 'OFFERED',
-              distanceKm: Number(distance.toFixed(1)),
-            },
-            create: {
-              bookingId: booking.id,
-              technicianId: profile.id,
-              distanceKm: Number(distance.toFixed(1)),
-              status: 'OFFERED',
-              expiresAt,
-            },
+          const matchingItems = booking.items.filter((item) => {
+            const isUnassigned = item.status === 'PENDING_MATCHING' || item.status === 'TECHNICIAN_SEARCHING';
+            const matchesSkill =
+              skillCategoryIds.length === 0 ||
+              (item.service?.categoryId && skillCategoryIds.includes(item.service.categoryId));
+            return isUnassigned && matchesSkill;
           });
+
+          for (const item of matchingItems) {
+            await this.prisma.bookingDispatch.upsert({
+              where: {
+                bookingItemId_technicianId: {
+                  bookingItemId: item.id,
+                  technicianId: profile.id,
+                },
+              },
+              update: {
+                status: 'OFFERED',
+                distanceKm: Number(distance.toFixed(1)),
+                bookingId: booking.id,
+              },
+              create: {
+                bookingId: booking.id,
+                bookingItemId: item.id,
+                technicianId: profile.id,
+                distanceKm: Number(distance.toFixed(1)),
+                status: 'OFFERED',
+                expiresAt,
+              },
+            });
+          }
         }
       }
     }
