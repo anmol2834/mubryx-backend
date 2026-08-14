@@ -77,53 +77,40 @@ export class DispatchService {
       return;
     }
 
-    const freshnessThreshold = new Date(Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000);
-    const expiresAt = new Date(Date.now() + DISPATCH_EXPIRATION_SECONDS * 1000);
+    this.logger.log(`[DispatchService] Dispatching for categoryIds=[${categoryIds.join(', ')}] on booking=${bookingId}`);
 
-    for (const item of unassignedItems) {
-      const categoryId = item.service?.categoryId;
-      if (!categoryId) {
-        this.logger.warn(
-          `[DispatchService] BookingItem ${item.id} (${item.serviceTitleSnapshot}) has no resolvable categoryId. Skipping item dispatch.`,
-        );
-        continue;
-      }
+    // Find all online, approved/submitted technicians with coordinates who have matching skills
+    const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
+      where: {
+        isOnline: true,
+        onboardingStatus: {
+          in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
+        },
+        latitude: { not: null },
+        longitude: { not: null },
+        ...(categoryIds.length > 0
+          ? {
+              skills: {
+                some: {
+                  id: { in: categoryIds },
+                },
+              },
+            }
+          : {}),
+      },
+      include: {
+        user: true,
+      },
+    });
 
-      this.logger.log(
-        `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId}`,
+    const matches = [];
+    for (const tech of eligibleTechnicians) {
+      const distance = getDistanceFromLatLonInKm(
+        booking.serviceLatitude,
+        booking.serviceLongitude,
+        tech.latitude!,
+        tech.longitude!,
       );
-
-      // Find all online, approved technicians with recent location who possess THIS specific skill
-      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
-        where: {
-          isOnline: true,
-          onboardingStatus: {
-            in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
-          },
-          lastLocationUpdatedAt: {
-            gte: freshnessThreshold,
-          },
-          latitude: { not: null },
-          longitude: { not: null },
-          skills: {
-            some: {
-              id: categoryId,
-            },
-          },
-        },
-        include: {
-          user: true,
-        },
-      });
-
-      const matches = [];
-      for (const tech of eligibleTechnicians) {
-        const distance = getDistanceFromLatLonInKm(
-          booking.serviceLatitude,
-          booking.serviceLongitude,
-          tech.latitude!,
-          tech.longitude!,
-        );
 
         if (distance <= TECHNICIAN_DISPATCH_RADIUS_KM) {
           matches.push({ tech, distance });
@@ -134,88 +121,88 @@ export class DispatchService {
         `[DispatchService] Found ${matches.length} eligible technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
       );
 
-      for (const match of matches) {
-        const dispatch = await this.prisma.bookingDispatch.upsert({
-          where: {
-            bookingItemId_technicianId: {
-              bookingItemId: item.id,
-              technicianId: match.tech.id,
-            },
-          },
-          update: {
-            status: 'OFFERED',
-            expiresAt,
-            distanceKm: match.distance,
+    for (const match of matches) {
+      const dispatch = await this.prisma.bookingDispatch.upsert({
+        where: {
+          bookingId_technicianId: {
             bookingId: booking.id,
-          },
-          create: {
-            bookingId: booking.id,
-            bookingItemId: item.id,
             technicianId: match.tech.id,
-            distanceKm: match.distance,
-            status: 'OFFERED',
-            expiresAt,
           },
-        });
-
-        const itemTax = Math.round(item.lineTotal * 0.18);
-        const itemTotalWithTax = item.lineTotal + itemTax;
-
-        const payload = {
-          dispatchId: dispatch.id,
+        },
+        update: {
+          status: 'OFFERED',
+          expiresAt,
+          distanceKm: match.distance,
+        },
+        create: {
           bookingId: booking.id,
-          bookingItemId: item.id,
-          bookingNumber: booking.bookingNumber,
-          status: item.status,
-          bookingStatus: booking.status,
-          bookingType: booking.bookingType,
-          scheduledAt: booking.scheduledAt,
-          serviceLocation: {
-            latitude: booking.serviceLatitude,
-            longitude: booking.serviceLongitude,
-            address: booking.snapshotAddress,
-            landmark: booking.snapshotLandmark,
-            city: booking.snapshotCity,
-          },
-          serviceSummary: item.serviceTitleSnapshot,
-          categoryName: item.categoryNameSnapshot,
-          itemQuantity: item.quantity,
-          itemPrice: item.unitPrice,
-          itemTotal: item.lineTotal,
-          customerArea: booking.snapshotCity || 'Nearby',
-          distanceKm: Number(match.distance.toFixed(1)),
-          pricing: {
-            subtotal: item.lineTotal,
-            discount: item.discount,
-            tax: itemTax,
-            totalAmount: itemTotalWithTax,
-          },
-          totalAmount: itemTotalWithTax,
-          expiresAt: expiresAt.toISOString(),
-        };
+          technicianId: match.tech.id,
+          distanceKm: match.distance,
+          status: 'OFFERED',
+          expiresAt,
+        },
+      });
 
-        // Persist Notification
-        await this.prisma.notification.create({
-          data: {
-            recipientId: match.tech.user.id,
-            type: 'booking:incoming',
-            title: `New Service Request: ${item.serviceTitleSnapshot}`,
-            message: `Distance: ${match.distance.toFixed(1)} km`,
-            bookingId: booking.id,
-            metadata: payload,
-          },
-        });
+      const payload = {
+        type: 'booking:incoming',
+        bookingId: booking.id,
+        bookingNumber: booking.bookingNumber,
+        status: booking.status,
+        bookingType: booking.bookingType,
+        scheduledAt: booking.scheduledAt,
+        serviceLocation: {
+          latitude: booking.serviceLatitude,
+          longitude: booking.serviceLongitude,
+          address: booking.snapshotAddress,
+          landmark: booking.snapshotLandmark,
+          city: booking.snapshotCity,
+        },
+        dispatchId: dispatch.id,
+        serviceSummary: serviceTitles,
+        customerArea: booking.snapshotCity || 'Nearby',
+        distanceKm: Number(match.distance.toFixed(1)),
+        pricing: {
+          subtotal: booking.subtotal,
+          discount: booking.discount,
+          tax: booking.tax,
+          totalAmount: booking.totalAmount,
+        },
+        totalAmount: booking.totalAmount,
+        expiresAt: expiresAt.toISOString(),
+      };
 
-        // Emit real-time incoming booking item to this specific technician
-        this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
+      // Persist Notification in DB
+      await this.prisma.notification.create({
+        data: {
+          recipientId: match.tech.user.id,
+          type: 'booking:incoming',
+          title: 'New Service Request',
+          message: `${serviceTitles} • Distance: ${match.distance.toFixed(1)} km`,
+          bookingId: booking.id,
+          metadata: payload,
+        },
+      });
 
-        // Dispatch OS push notification for background delivery
-        this.notificationsService.sendBookingRequest(match.tech.user.id, payload);
+      // Emit real-time incoming booking to this specific technician room
+      this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
 
-        this.logger.log(
-          `[DispatchService] Emitted booking:incoming for itemId=${item.id} to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`,
-        );
-      }
+      // Emit realtime notification event
+      this.realtimeService.emitNotification(match.tech.user.id, {
+        id: dispatch.id,
+        userId: match.tech.user.id,
+        type: 'booking:incoming',
+        title: 'New Service Request',
+        body: `${serviceTitles} • Distance: ${match.distance.toFixed(1)} km`,
+        data: payload,
+        createdAt: new Date().toISOString(),
+      });
+
+      // Dispatch OS push notification for background delivery
+      this.notificationsService.sendBookingRequest(match.tech.user.id, payload);
+
+      this.logger.log(
+        `[DispatchService] Emitted booking:incoming & notification to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`,
+      );
     }
   }
 }
