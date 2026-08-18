@@ -128,6 +128,7 @@ export class TechniciansService {
         data: {
           userId: user.id,
           fullName: user.name,
+          contact: user.phone,
           onboardingStatus: 'DRAFT',
           wallet: {
             create: {
@@ -500,7 +501,10 @@ export class TechniciansService {
   }
 
   async updateBasicInfo(userId: string, dto: UpdateBasicInfoDto) {
-    const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { user: true },
+    });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     if (dto.fullName) {
@@ -510,9 +514,14 @@ export class TechniciansService {
       });
     }
 
+    const contactToSave = dto.contact || profile.contact || profile.user?.phone || null;
+
     return this.prisma.technicianProfile.update({
       where: { userId },
-      data: dto,
+      data: {
+        ...dto,
+        contact: contactToSave,
+      },
       include: {
         documents: true,
         experiences: true,

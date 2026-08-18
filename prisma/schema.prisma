@@ -124,6 +124,7 @@ model TechnicianProfile {
   id               String                 @id @default(cuid())
   userId           String                 @unique
   fullName         String?
+  contact          String?
   dateOfBirth      String?
   gender           Gender?
   currentCity      String?

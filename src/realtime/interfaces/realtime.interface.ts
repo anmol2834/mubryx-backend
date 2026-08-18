@@ -37,14 +37,18 @@ export interface BookingEventPayload {
     profilePhoto?: string | null;
   } | null;
   engineer?: {
+    id?: string | null;
     name: string;
     photo: string | null;
+    profilePhoto?: string | null;
+    phone?: string | null;
     rating: string;
     completedJobs: number;
     distance: string;
     isTopRated: boolean;
   } | null;
   happyCode?: string | null;
+  estimatedArrival?: string | null;
   updatedAt: string;
 }
 

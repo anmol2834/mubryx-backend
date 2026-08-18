@@ -6,9 +6,10 @@ import { AssignmentService } from './assignment.service';
 
 import { NotificationsModule } from '@modules/notifications/notifications.module';
 import { WalletModule } from '../wallet/wallet.module';
+import { StorageModule } from '../../infrastructure/storage/storage.module';
 
 @Module({
-  imports: [NotificationsModule, WalletModule],
+  imports: [NotificationsModule, WalletModule, StorageModule],
   controllers: [BookingController],
   providers: [BookingService, DispatchService, AssignmentService],
   exports: [BookingService, DispatchService, AssignmentService],
