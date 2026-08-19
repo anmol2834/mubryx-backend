@@ -1,9 +1,12 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsInt, Min, Max, IsOptional } from 'class-validator';
 
 export class UpdateCartItemDto {
-  @ApiProperty({ example: 2 })
-  quantity: number;
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  quantity!: number;
 
-  @ApiPropertyOptional({ example: 1, description: 'Expected cart version for optimistic locking' })
+  @IsInt()
+  @IsOptional()
   expectedVersion?: number;
 }

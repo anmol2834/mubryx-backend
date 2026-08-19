@@ -1,43 +1,54 @@
-# compiled output
-/dist
-/node_modules
-*.tsbuildinfo
+# Environment
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Build
+dist/
+build/
+
+# Dependencies
+node_modules/
+
+# Prisma generated
+generated/
 
 # Logs
-logs
+logs/
 *.log
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-lerna-debug.log*
+
+# Coverage
+coverage/
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
 
 # OS
 .DS_Store
+Thumbs.db
 
-# Tests
-/coverage
-/.nyc_output
+# Prisma AI skills (not needed in repo)
+.agents/
+.claude/
+.windsurf/
+skills-lock.json
+prisma.config.ts
 
-# IDEs and Editors
-/.idea
-.project
-.classpath
-.c9/
-*.launch
-.settings/
-*.sublime-workspace
-
-# IDE - VSCode
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
-
-# Environment Variables
-.env
-
-# Neon Configuration
-.neon
-
-/generated/prisma
+# Secrets & Credentials (Never commit to Git)
+*firebase-adminsdk*.json
+*firebase*.json
+!package.json
+!tsconfig.json
+!tsconfig.*.json
+!nest-cli.json
+!components.json
+*.pem
+*.key
+race-condition-test.js

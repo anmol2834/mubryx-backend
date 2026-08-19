@@ -1,42 +1,60 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  UseGuards,
+  Request,
+} from '@nestjs/common';
 import { AddressesService } from './addresses.service';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { CreateAddressDto } from './dto/create-address.dto';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { CreateAddressDto, UpdateAddressDto } from './dto/address.dto';
 
-@ApiTags('Addresses')
-@ApiBearerAuth()
+@Controller('customer/addresses')
 @UseGuards(JwtAuthGuard)
-@Controller('addresses')
 export class AddressesController {
   constructor(private readonly addressesService: AddressesService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Get current user saved addresses' })
-  async getUserAddresses(@CurrentUser() user: any) {
-    return this.addressesService.getUserAddresses(user.id);
+  async getAddresses(@Request() req: any) {
+    const customerId = req.user.userId || req.user.sub;
+    return this.addressesService.getAddresses(customerId);
+  }
+
+  @Get('default')
+  async getDefaultAddress(@Request() req: any) {
+    const customerId = req.user.userId || req.user.sub;
+    return this.addressesService.getDefaultAddress(customerId);
   }
 
   @Post()
-  @ApiOperation({ summary: 'Save a new address' })
-  async createAddress(@CurrentUser() user: any, @Body() dto: CreateAddressDto) {
-    return this.addressesService.createAddress(user.id, dto);
+  async createAddress(@Request() req: any, @Body() dto: CreateAddressDto) {
+    const customerId = req.user.userId || req.user.sub;
+    return this.addressesService.createAddress(customerId, dto);
   }
 
-  @Put(':id')
-  @ApiOperation({ summary: 'Update an existing saved address' })
+  @Patch(':id')
   async updateAddress(
+    @Request() req: any,
     @Param('id') id: string,
-    @CurrentUser() user: any,
-    @Body() dto: Partial<CreateAddressDto>,
+    @Body() dto: UpdateAddressDto,
   ) {
-    return this.addressesService.updateAddress(id, user.id, dto);
+    const customerId = req.user.userId || req.user.sub;
+    return this.addressesService.updateAddress(customerId, id, dto);
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: 'Delete a saved address' })
-  async deleteAddress(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.addressesService.deleteAddress(id, user.id);
+  async deleteAddress(@Request() req: any, @Param('id') id: string) {
+    const customerId = req.user.userId || req.user.sub;
+    return this.addressesService.deleteAddress(customerId, id);
+  }
+
+  @Patch(':id/default')
+  async setDefaultAddress(@Request() req: any, @Param('id') id: string) {
+    const customerId = req.user.userId || req.user.sub;
+    return this.addressesService.setDefaultAddress(customerId, id);
   }
 }

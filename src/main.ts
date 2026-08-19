@@ -1,79 +1,70 @@
-import { NestFactory, HttpAdapterHost } from '@nestjs/core';
-import { ValidationPipe, VersioningType } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+import { ValidationPipe } from '@nestjs/common';
+import helmet from '@fastify/helmet';
+import fastifyMultipart from '@fastify/multipart';
 import { ConfigService } from '@nestjs/config';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import helmet from 'helmet';
-import compression from 'compression';
-import cookieParser from 'cookie-parser';
 import { Logger } from 'nestjs-pino';
-
 import { AppModule } from './app.module';
-import { AllExceptionsFilter } from '@core/filters/all-exceptions.filter';
-import { TransformInterceptor } from '@core/interceptors/transform.interceptor';
+import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
+import { TransformInterceptor } from './common/interceptors/transform.interceptor';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestFastifyApplication>(
+    AppModule,
+    new FastifyAdapter({ logger: false }),
+    { bufferLogs: true },
+  );
 
-  console.log('DATABASE_URL from Render:', process.env.DATABASE_URL);
-
-  // Use Pino for logging
+  const configService = app.get(ConfigService);
   const logger = app.get(Logger);
   app.useLogger(logger);
 
-  // Graceful shutdown
-  app.enableShutdownHooks();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await app.register(helmet as any);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await app.register(fastifyMultipart as any, {
+    limits: {
+      fileSize: 10 * 1024 * 1024, // 10MB limit
+    },
+  });
 
-  // Security middlewares
-  app.use(helmet());
+  const corsOrigins = configService.get<string>('CORS_ORIGIN')?.split(',') || ['*'];
   app.enableCors({
-    origin: true, // Configured for dev; restrict in prod
+    origin: corsOrigins.includes('*') ? '*' : corsOrigins,
     credentials: true,
   });
 
-  // Performance middlewares
-  app.use(compression());
+  const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';
+  app.setGlobalPrefix(apiPrefix);
 
-  // Parser middlewares
-  app.use(cookieParser());
-
-  // Global Pipes
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
-      transform: true,
       forbidNonWhitelisted: true,
-      transformOptions: {
-        enableImplicitConversion: true,
-      },
+      transform: true,
     }),
   );
-
-  // Global Filters & Interceptors
-  const httpAdapterHost = app.get(HttpAdapterHost);
-  app.useGlobalFilters(new AllExceptionsFilter(httpAdapterHost));
+  app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new TransformInterceptor());
 
-  // API Versioning
-  app.enableVersioning({
-    type: VersioningType.URI,
-    defaultVersion: '1',
-  });
+  if (process.env.NODE_ENV !== 'production') {
+    const config = new DocumentBuilder()
+      .setTitle('Mubryx API')
+      .setDescription('Mubryx Home Services Platform API')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
-  // Swagger OpenAPI Setup
-  const config = new DocumentBuilder()
-    .setTitle('Mubryx API')
-    .setDescription('The enterprise backend for Mubryx on-demand services.')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .build();
+  app.enableShutdownHooks();
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api-docs', app, document);
-
-  const configService = app.get(ConfigService);
-  const port = configService.get<number>('app.port', 3000);
-
+  const rawPort = process.env.PORT || configService.get('PORT');
+  const port = Number(rawPort) || 3000;
   await app.listen(port, '0.0.0.0');
-  logger.log(`Application successfully started on port ${port}`, 'Bootstrap');
+  logger.log(`Application is running on: http://0.0.0.0:${port}/${apiPrefix}`);
 }
 bootstrap();

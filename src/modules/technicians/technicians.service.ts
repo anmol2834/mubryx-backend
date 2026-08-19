@@ -1,35 +1,75 @@
-import { Injectable, BadRequestException, ConflictException } from '@nestjs/common';
-import { AuthService } from '@modules/auth/auth.service';
+import {
+  Injectable,
+  BadRequestException,
+  Inject,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { StorageService } from '@core/storage/storage.service';
-import { OnboardingStatus, DocumentType } from '@prisma/client';
+import { OtpService } from '../auth/services/otp.service';
+import { TokenService } from '../auth/services/token.service';
+import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
+import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
+import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
+import {
+  TechnicianVerifyOtpDto,
+} from './dto/auth.dto';
 import {
   UpdateBasicInfoDto,
-  UploadDocumentUrlDto,
-  CompleteDocumentUploadDto,
-  CompleteProfilePhotoDto,
   UpdateSkillsDto,
-  UpdateExperienceDto
+  UpdateExperienceDto,
 } from './dto/onboarding.dto';
 
 @Injectable()
 export class TechniciansService {
   constructor(
-    private readonly authService: AuthService,
     private readonly prisma: PrismaService,
-    private readonly storageService: StorageService,
+    private readonly otpService: OtpService,
+    private readonly tokenService: TokenService,
+    @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
   async requestOtp(phone: string) {
-    return this.authService.sendOtp({ phone });
+    const normalizedPhone = normalizeIndianPhoneNumber(phone);
+    if (!normalizedPhone) {
+      throw new BadRequestException('Invalid Indian mobile number');
+    }
+
+    const result = await this.otpService.requestOtp(normalizedPhone);
+    return {
+      message: 'OTP sent successfully',
+      phone: normalizedPhone,
+      devOtp: result.devOtp,
+      expiresIn: 300,
+      resendAvailableIn: 30,
+    };
   }
 
-  async verifyOtp(verifyDto: any) {
-    // Rely on AuthService to verify code and create/find user
-    const result = await this.authService.verifyOtp(verifyDto);
+  async verifyOtp(dto: TechnicianVerifyOtpDto) {
+    const normalizedPhone = normalizeIndianPhoneNumber(dto.phone);
+    if (!normalizedPhone) {
+      throw new BadRequestException('Invalid Indian mobile number');
+    }
 
-    // After successful verification, ensure they have a TechnicianProfile
-    const user = result.user;
+    await this.otpService.verifyOtp(normalizedPhone, dto.code);
+
+    let user = await this.prisma.user.findUnique({
+      where: { phone: normalizedPhone },
+    });
+
+    if (!user) {
+      user = await this.prisma.user.create({
+        data: {
+          phone: normalizedPhone,
+          name: dto.fullName || null,
+          role: 'TECHNICIAN',
+        },
+      });
+    } else if (user.role !== 'TECHNICIAN') {
+      // Upgrade role to TECHNICIAN if missing
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { role: 'TECHNICIAN' },
+      });
+    }
 
     let profile = await this.prisma.technicianProfile.findUnique({
       where: { userId: user.id },
@@ -39,143 +79,589 @@ export class TechniciansService {
       profile = await this.prisma.technicianProfile.create({
         data: {
           userId: user.id,
-          fullName: user.fullName,
+          fullName: user.name,
+          wallet: {
+            create: {
+              availableBalance: 0.0,
+            }
+          }
         },
       });
     }
 
-    // Attach profile status to the result for the frontend
+    const tokens = await this.tokenService.generateTokens(user);
+
     return {
-      ...result,
+      user: {
+        id: user.id,
+        fullName: user.name,
+        phone: user.phone,
+        role: user.role,
+        isPhoneVerified: true,
+      },
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
       onboardingStatus: profile.onboardingStatus,
     };
   }
 
   async getProfile(userId: string) {
-    return this.prisma.technicianProfile.findUnique({
+    let profile: any = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       include: {
         documents: true,
         experiences: true,
         skills: true,
+        bankDetails: true,
+        wallet: true,
+        user: { select: { phone: true, email: true, createdAt: true } },
+      },
+    });
+
+    if (!profile) {
+      const user = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        throw new BadRequestException('User not found');
+      }
+
+      profile = await this.prisma.technicianProfile.create({
+        data: {
+          userId: user.id,
+          fullName: user.name,
+          contact: user.phone,
+          onboardingStatus: 'DRAFT',
+          wallet: {
+            create: {
+              availableBalance: 0,
+            }
+          }
+        },
+        include: {
+          documents: true,
+          experiences: true,
+          skills: true,
+          bankDetails: true,
+          wallet: true,
+          user: { select: { phone: true, email: true, createdAt: true } },
+        },
+      });
+    }
+
+
+    let signedProfilePhoto = profile.profilePhoto;
+    if (signedProfilePhoto) {
+      try {
+        signedProfilePhoto = await this.storageProvider.getSignedUrl(signedProfilePhoto);
+      } catch (err) {
+        // Fallback to original url if signing fails
+      }
+    }
+
+    // Use optimized aggregate queries rather than in-memory calculation
+    const performance = await this.getPerformance(userId);
+
+    // Fetch Wallet
+    let wallet = await this.prisma.technicianWallet.findUnique({
+      where: { technicianId: profile.id },
+    });
+
+    if (!wallet) {
+      wallet = await this.prisma.technicianWallet.create({
+        data: {
+          technicianId: profile.id,
+          availableBalance: 0.0,
+        },
+      });
+    }
+
+    // Fetch Active Jobs and determine highest priority
+    const activeJobs = await this.prisma.booking.findMany({
+      where: {
+        technicianId: profile.id,
+        status: { in: ['TECHNICIAN_ACCEPTED', 'TECHNICIAN_ON_THE_WAY', 'TECHNICIAN_ARRIVED', 'SERVICE_STARTED'] },
+      },
+      include: {
+        customer: { select: { name: true, phone: true } },
+        address: true,
+        items: { include: { service: true } },
       }
     });
+
+    const statusPriority: Record<string, number> = {
+      'SERVICE_STARTED': 4,
+      'TECHNICIAN_ARRIVED': 3,
+      'TECHNICIAN_ON_THE_WAY': 2,
+      'TECHNICIAN_ACCEPTED': 1,
+    };
+
+    activeJobs.sort((a, b) => {
+      const diff = (statusPriority[b.status] || 0) - (statusPriority[a.status] || 0);
+      if (diff !== 0) return diff;
+      return new Date(a.scheduledAt || 0).getTime() - new Date(b.scheduledAt || 0).getTime();
+    });
+
+    const activeJob = activeJobs[0] || null;
+
+    // Fetch Upcoming Jobs (Jobs assigned but not yet started/active)
+    const upcomingJobs = await this.prisma.booking.findMany({
+      where: {
+        technicianId: profile.id,
+        status: { in: ['TECHNICIAN_ASSIGNED', 'TECHNICIAN_ACCEPTED'] },
+        ...(activeJob ? { id: { not: activeJob.id } } : {}),
+      },
+      orderBy: { scheduledAt: 'asc' },
+      take: 5,
+      include: {
+        customer: { select: { name: true, phone: true } },
+        address: true,
+        items: { include: { service: true } },
+      }
+    });
+
+    const unreadNotifications = await this.prisma.notification.count({
+      where: { recipientId: userId, isRead: false },
+    });
+
+    return {
+      ...profile,
+      profilePhoto: signedProfilePhoto,
+      phone: profile.user?.phone,
+      email: profile.user?.email,
+      joinedDate: profile.user?.createdAt,
+      performance,
+      // Flatten performance metrics for backward compatibility with frontend
+      assignedJobs: performance.jobsCompleted, // Map to semantic usage on frontend
+      completedJobs: performance.jobsCompleted,
+      pendingJobs: upcomingJobs.length,
+      earnings: performance.todayEarnings, // Map to daily earnings for home page Today Summary
+      lifetimeEarnings: performance.totalEarnings,
+      averageRating: performance.averageRating,
+      acceptanceRate: performance.acceptanceRate,
+      activeJob,
+      upcomingJobs,
+      wallet,
+      unreadNotifications,
+    };
+  }
+
+  async getP0Dashboard(userId: string) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        fullName: true,
+        isOnline: true,
+        onboardingStatus: true,
+        userId: true,
+        rating: true,
+      },
+    });
+
+    if (!profile) {
+      throw new BadRequestException('Technician profile not found');
+    }
+
+    // Fast query for single highest-priority active job
+    const activeJob = await this.prisma.booking.findFirst({
+      where: {
+        technicianId: profile.id,
+        status: { in: ['SERVICE_STARTED', 'TECHNICIAN_ARRIVED', 'TECHNICIAN_ON_THE_WAY', 'TECHNICIAN_ACCEPTED'] },
+      },
+      orderBy: { scheduledAt: 'asc' },
+      include: {
+        customer: { select: { name: true, phone: true } },
+        address: true,
+        items: { include: { service: true } },
+      },
+    });
+
+    // Upcoming jobs (assigned/accepted but not active)
+    const upcomingJobs = await this.prisma.booking.findMany({
+      where: {
+        technicianId: profile.id,
+        status: { in: ['TECHNICIAN_ASSIGNED', 'TECHNICIAN_ACCEPTED'] },
+        ...(activeJob ? { id: { not: activeJob.id } } : {}),
+      },
+      orderBy: { scheduledAt: 'asc' },
+      take: 3,
+      include: {
+        customer: { select: { name: true, phone: true } },
+        address: true,
+        items: { include: { service: true } },
+      },
+    });
+
+    // Count assigned active jobs currently assigned to technician
+    const activeAssignedCount = await this.prisma.booking.count({
+      where: {
+        technicianId: profile.id,
+        status: { in: ['TECHNICIAN_ASSIGNED', 'TECHNICIAN_ACCEPTED', 'TECHNICIAN_ON_THE_WAY', 'TECHNICIAN_ARRIVED', 'SERVICE_STARTED'] },
+      },
+    });
+
+    const [todayCompleted] = await Promise.all([
+      this.prisma.booking.count({
+        where: {
+          technicianId: profile.id,
+          status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+        },
+      }),
+    ]);
+
+    return {
+      id: profile.id,
+      userId: profile.userId,
+      fullName: profile.fullName,
+      isOnline: profile.isOnline,
+      onboardingStatus: profile.onboardingStatus,
+      rating: profile.rating,
+      activeJob,
+      upcomingJobs,
+      todaySummary: {
+        assignedJobs: activeAssignedCount + upcomingJobs.length,
+        completedJobs: todayCompleted,
+        pendingJobs: upcomingJobs.length,
+      },
+    };
+  }
+
+  async getP1Dashboard(userId: string) {
+    const [performance, earningsRes] = await Promise.all([
+      this.getPerformance(userId),
+      this.getEarnings(userId),
+    ]);
+
+    const todayEarnings = earningsRes?.summary?.today ?? performance.todayEarnings;
+
+    return {
+      earnings: todayEarnings,
+      lifetimeEarnings: performance.totalEarnings,
+      averageRating: performance.averageRating,
+      acceptanceRate: performance.acceptanceRate,
+      completedJobs: performance.jobsCompleted,
+      totalJobs: performance.jobsCompleted,
+    };
+  }
+
+
+  async getPerformance(userId: string) {
+    // Resolve technician profile ID from userId (JWT subject)
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true, rating: true, totalRatings: true },
+    });
+
+    if (!profile) {
+      throw new BadRequestException('Technician profile not found');
+    }
+
+    const technicianId = profile.id;
+    const now = new Date();
+
+    // ── Period boundaries ─────────────────────────────────────────────────────
+    const last30DaysStart = new Date(now);
+    last30DaysStart.setDate(last30DaysStart.getDate() - 30);
+
+    const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    // ── Jobs Completed (All Time) ─────────────────────────────────────────────
+    // Only count bookings genuinely COMPLETED by this specific technician
+    const jobsCompleted = await this.prisma.booking.count({
+      where: {
+        technicianId,
+        status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+      },
+    });
+
+    // ── This Month Jobs (completed within current calendar month) ─────────────
+    const thisMonthJobs = await this.prisma.booking.count({
+      where: {
+        technicianId,
+        status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+        completedAt: { gte: thisMonthStart },
+      },
+    });
+
+    // ── Total Earnings (All Time, from completed bookings) ────────────────────
+    const earningsResult = await this.prisma.walletTransaction.aggregate({
+      where: {
+        wallet: { technicianId },
+        type: 'JOB_EARNING',
+      },
+      _sum: { amount: true },
+    });
+    const totalEarnings = earningsResult._sum.amount ?? 0;
+
+    // ── Today's Earnings (Daily, from completed bookings today) ──────────────────
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayEarningsResult = await this.prisma.walletTransaction.aggregate({
+      where: {
+        wallet: { technicianId },
+        type: 'JOB_EARNING',
+        createdAt: { gte: todayStart },
+      },
+      _sum: { amount: true },
+    });
+    const todayEarnings = todayEarningsResult._sum.amount ?? 0;
+
+    // ── Acceptance Rate (Last 30 days) ────────────────────────────────────────
+    // Denominator: dispatches with terminal outcomes that the technician was
+    // responsible for: ACCEPTED, REJECTED, EXPIRED.
+    // SUPERSEDED means another tech accepted first — not the technician's fault,
+    // so we exclude SUPERSEDED from the denominator.
+    const [acceptedDispatches, rejectedDispatches, expiredDispatches] = await Promise.all([
+      this.prisma.bookingDispatch.count({
+        where: {
+          technicianId,
+          status: 'ACCEPTED',
+          createdAt: { gte: last30DaysStart },
+        },
+      }),
+      this.prisma.bookingDispatch.count({
+        where: {
+          technicianId,
+          status: 'REJECTED',
+          createdAt: { gte: last30DaysStart },
+        },
+      }),
+      this.prisma.bookingDispatch.count({
+        where: {
+          technicianId,
+          status: 'EXPIRED',
+          createdAt: { gte: last30DaysStart },
+        },
+      }),
+    ]);
+
+    const totalEligibleDispatches = acceptedDispatches + rejectedDispatches + expiredDispatches;
+    const acceptanceRate =
+      totalEligibleDispatches > 0
+        ? Math.round((acceptedDispatches / totalEligibleDispatches) * 100)
+        : 0; // 0 = no data, not 100
+
+    // ── Completion Rate (Last 30 days) ────────────────────────────────────────
+    // Denominator: bookings assigned to this technician that reached a terminal
+    // status (COMPLETED, CANCELLED, FAILED) within last 30 days.
+    // Only count jobs that were genuinely this technician's responsibility
+    // (technicianId matches and the booking had a terminal outcome).
+    const [completedCount, cancelledCount, failedCount] = await Promise.all([
+      this.prisma.booking.count({
+        where: {
+          technicianId,
+          status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+          assignedAt: { gte: last30DaysStart },
+        },
+      }),
+      this.prisma.booking.count({
+        where: {
+          technicianId,
+          status: 'CANCELLED',
+          assignedAt: { gte: last30DaysStart },
+        },
+      }),
+      this.prisma.booking.count({
+        where: {
+          technicianId,
+          status: 'FAILED',
+          assignedAt: { gte: last30DaysStart },
+        },
+      }),
+    ]);
+
+    const totalTerminalBookings = completedCount + cancelledCount + failedCount;
+    const completionRate =
+      totalTerminalBookings > 0
+        ? Math.round((completedCount / totalTerminalBookings) * 100)
+        : 0; // 0 = no data, not 100
+
+    // ── Average Rating ────────────────────────────────────────────────────────
+    // Use the authoritative denormalized fields on the profile.
+    // When totalRatings = 0, averageRating is 0 (not 5.0).
+    // Note: rating field defaults to 0.0 in schema, totalRatings defaults to 0.
+    const averageRating = profile.totalRatings > 0 ? (profile.rating ?? 0) : 0;
+    const ratingCount = profile.totalRatings ?? 0;
+
+    return {
+      jobsCompleted,
+      thisMonthJobs,
+      todayEarnings,
+      totalEarnings,
+      acceptanceRate,
+      completionRate,
+      averageRating,
+      ratingCount,
+      period: {
+        acceptanceRatePeriod: 'last_30_days',
+        completionRatePeriod: 'last_30_days',
+        jobsCompletedPeriod: 'all_time',
+        periodStart: last30DaysStart.toISOString(),
+        periodEnd: now.toISOString(),
+      },
+    };
   }
 
   async updateBasicInfo(userId: string, dto: UpdateBasicInfoDto) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { user: true },
+    });
+    if (!profile) throw new BadRequestException('Technician profile not found');
+
+    if (dto.fullName) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { name: dto.fullName },
+      });
+    }
+
+    const contactToSave = dto.contact || profile.contact || profile.user?.phone || null;
+
     return this.prisma.technicianProfile.update({
       where: { userId },
-      data: dto,
+      data: {
+        ...dto,
+        contact: contactToSave,
+      },
+      include: {
+        documents: true,
+        experiences: true,
+        skills: true,
+      },
     });
   }
 
-  async uploadDocument(userId: string, type: DocumentType, file: Express.Multer.File) {
+  async uploadDocument(
+    userId: string,
+    documentType: DocumentType,
+    fileData: { buffer: Buffer; filename: string; mimetype: string },
+  ) {
     const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
-    if (!profile) throw new BadRequestException('Profile not found');
+    if (!profile) throw new BadRequestException('Technician profile not found');
 
-    const ext = file.originalname.split('.').pop();
-    const objectKey = `technicians/${profile.id}/documents/${type}_${Date.now()}.${ext}`;
+    if (!documentType) throw new BadRequestException('documentType is required');
+    if (!fileData || !fileData.buffer) throw new BadRequestException('File payload is missing');
 
-    // Upload to Wasabi
-    await this.storageService.uploadBuffer(objectKey, file.buffer, file.mimetype);
+    const ext = fileData.filename.split('.').pop() || 'png';
+    const objectKey = `technicians/${profile.id}/documents/${documentType}_${Date.now()}.${ext}`;
+
+    const uploadedUrl = await this.storageProvider.upload({
+      key: objectKey,
+      buffer: fileData.buffer,
+      mimeType: fileData.mimetype,
+      isPrivate: true,
+    });
 
     try {
-      // Check for existing document of this type to replace
       const existingDoc = await this.prisma.technicianDocument.findFirst({
-        where: { technicianId: profile.id, type }
+        where: { technicianId: profile.id, type: documentType },
       });
 
       if (existingDoc) {
-        // Delete old from Wasabi silently
-        this.storageService.deleteObject(existingDoc.objectKey).catch(e => console.error(e));
-        // Delete old from DB
+        await this.storageProvider.delete(existingDoc.objectKey).catch(() => null);
         await this.prisma.technicianDocument.delete({ where: { id: existingDoc.id } });
       }
 
-      // Save new document metadata
-      return await this.prisma.technicianDocument.create({
+      const newDoc = await this.prisma.technicianDocument.create({
         data: {
           technicianId: profile.id,
-          type: type,
-          objectKey: objectKey,
-          mimeType: file.mimetype,
-          fileSize: file.size,
-        }
+          type: documentType,
+          objectKey,
+          mimeType: fileData.mimetype,
+          fileSize: fileData.buffer.length,
+        },
       });
-    } catch (dbError) {
-      // Cleanup Wasabi object if DB save fails
-      await this.storageService.deleteObject(objectKey).catch(e => console.error(e));
-      throw dbError;
+
+      return {
+        ...newDoc,
+        url: uploadedUrl,
+      };
+    } catch (err) {
+      await this.storageProvider.delete(objectKey).catch(() => null);
+      throw err;
     }
   }
 
-  async uploadProfilePhoto(userId: string, file: Express.Multer.File) {
+  async uploadProfilePhoto(
+    userId: string,
+    fileData: { buffer: Buffer; filename: string; mimetype: string },
+  ) {
     const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
-    if (!profile) throw new BadRequestException('Profile not found');
+    if (!profile) throw new BadRequestException('Technician profile not found');
 
-    const ext = file.originalname.split('.').pop();
+    if (!fileData || !fileData.buffer) throw new BadRequestException('File payload is missing');
+
+    const ext = fileData.filename.split('.').pop() || 'png';
     const objectKey = `technicians/${profile.id}/photo_${Date.now()}.${ext}`;
-    
-    // Upload to Wasabi
-    await this.storageService.uploadBuffer(objectKey, file.buffer, file.mimetype);
+
+    const uploadedUrl = await this.storageProvider.upload({
+      key: objectKey,
+      buffer: fileData.buffer,
+      mimeType: fileData.mimetype,
+    });
 
     try {
       if (profile.profilePhoto) {
-        // Cleanup old photo from Wasabi
-        this.storageService.deleteObject(profile.profilePhoto).catch(e => console.error(e));
+        await this.storageProvider.delete(profile.profilePhoto).catch(() => null);
       }
 
       return await this.prisma.technicianProfile.update({
         where: { userId },
-        data: { profilePhoto: objectKey }
+        data: { profilePhoto: uploadedUrl },
+        include: {
+          documents: true,
+          experiences: true,
+          skills: true,
+        },
       });
-    } catch (dbError) {
-      await this.storageService.deleteObject(objectKey).catch(e => console.error(e));
-      throw dbError;
+    } catch (err) {
+      await this.storageProvider.delete(objectKey).catch(() => null);
+      throw err;
     }
   }
 
   async updateSkills(userId: string, dto: UpdateSkillsDto) {
     const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
-    if (!profile) throw new BadRequestException('Profile not found');
+    if (!profile) throw new BadRequestException('Technician profile not found');
 
     return this.prisma.technicianProfile.update({
       where: { userId },
       data: {
         skills: {
-          set: dto.categoryIds.map(id => ({ id }))
-        }
+          set: dto.categoryIds.map((id) => ({ id })),
+        },
       },
-      include: { skills: true }
+      include: {
+        documents: true,
+        experiences: true,
+        skills: true,
+      },
     });
   }
 
   async updateExperience(userId: string, dto: UpdateExperienceDto) {
     const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
-    if (!profile) throw new BadRequestException('Profile not found');
+    if (!profile) throw new BadRequestException('Technician profile not found');
 
-    // Use transaction to delete old and insert new experiences
-    await this.prisma.$transaction(async (prisma) => {
-      await prisma.technicianExperience.deleteMany({
-        where: { technicianId: profile.id }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.technicianExperience.deleteMany({
+        where: { technicianId: profile.id },
       });
 
       if (dto.history && dto.history.length > 0) {
-        await prisma.technicianExperience.createMany({
-          data: dto.history.map(h => ({
+        await tx.technicianExperience.createMany({
+          data: dto.history.map((h) => ({
             technicianId: profile.id,
             totalExperience: dto.totalExperience || 'Less than 1 Year',
             companyName: h.companyName,
             role: h.role,
             startDate: h.startDate,
             endDate: h.endDate,
-            city: h.city,
-            responsibilities: h.responsibilities
-          }))
+            city: h.city || null,
+            responsibilities: h.responsibilities || null,
+          })),
         });
       } else {
-        // Create default record if no history is provided (e.g. Fresher or skipped)
-        await prisma.technicianExperience.create({
+        await tx.technicianExperience.create({
           data: {
             technicianId: profile.id,
             totalExperience: dto.totalExperience || 'Less than 1 Year',
@@ -183,7 +669,7 @@ export class TechniciansService {
             role: 'Technician',
             startDate: 'N/A',
             endDate: 'N/A',
-          }
+          },
         });
       }
     });
@@ -193,14 +679,13 @@ export class TechniciansService {
 
   async submitApplication(userId: string) {
     const profile = await this.getProfile(userId);
-    if (!profile) throw new BadRequestException('Profile not found');
+    if (!profile) throw new BadRequestException('Technician profile not found');
 
-    // Validation
     if (!profile.fullName || !profile.dateOfBirth || !profile.currentCity) {
       throw new BadRequestException('Basic information is incomplete');
     }
-    
-    const docTypes = profile.documents.map(d => d.type);
+
+    const docTypes = profile.documents.map((d: any) => d.type);
     if (!docTypes.includes('AADHAAR') || !docTypes.includes('PAN')) {
       throw new BadRequestException('Mandatory documents (AADHAAR, PAN) are missing');
     }
@@ -218,7 +703,402 @@ export class TechniciansService {
       data: {
         onboardingStatus: OnboardingStatus.SUBMITTED,
         submittedAt: new Date(),
+      },
+      include: {
+        documents: true,
+        experiences: true,
+        skills: true,
+      },
+    });
+  }
+
+  async updateStatus(userId: string, isOnline: boolean) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!profile) throw new BadRequestException('Technician profile not found');
+
+    return this.prisma.technicianProfile.update({
+      where: { userId },
+      data: { isOnline },
+    });
+  }
+
+  async updateLocation(userId: string, latitude: number, longitude: number) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!profile) throw new BadRequestException('Technician profile not found');
+
+    return this.prisma.technicianProfile.update({
+      where: { userId },
+      data: {
+        latitude,
+        longitude,
+        lastLocationUpdatedAt: new Date(),
+      },
+    });
+  }
+
+  async getNearbyLeads(
+    userId: string,
+    options?: { limit?: number; cursor?: string; sort?: string; category?: string }
+  ) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { skills: true },
+    });
+    if (!profile) throw new BadRequestException('Technician profile not found');
+
+    const techSkills = profile.skills || [];
+    const skillCategoryIds = techSkills.map((s: any) => s.id);
+
+    // Dynamic Discovery: auto-discover open bookings in TECHNICIAN_SEARCHING matching technician skills & radius
+    if (profile.latitude && profile.longitude) {
+      const openBookings = await this.prisma.booking.findMany({
+        where: {
+          status: 'TECHNICIAN_SEARCHING',
+          serviceLatitude: { not: null },
+          serviceLongitude: { not: null },
+          ...(skillCategoryIds.length > 0
+            ? {
+                items: {
+                  some: {
+                    service: {
+                      categoryId: { in: skillCategoryIds },
+                    },
+                  },
+                },
+              }
+            : {}),
+        },
+        include: {
+          items: { include: { service: true } },
+        },
+      });
+
+      const expiresAt = new Date(Date.now() + 60 * 1000);
+
+      for (const booking of openBookings) {
+        const R = 6371;
+        const dLat = (booking.serviceLatitude! - profile.latitude) * (Math.PI / 180);
+        const dLon = (booking.serviceLongitude! - profile.longitude) * (Math.PI / 180);
+        const a =
+          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(profile.latitude * (Math.PI / 180)) *
+            Math.cos(booking.serviceLatitude! * (Math.PI / 180)) *
+            Math.sin(dLon / 2) *
+            Math.sin(dLon / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        const distance = R * c;
+
+        if (distance <= 30) {
+          const matchingItems = booking.items.filter((item) => {
+            const isUnassigned = item.status === 'PENDING_MATCHING' || item.status === 'TECHNICIAN_SEARCHING';
+            const matchesSkill =
+              skillCategoryIds.length === 0 ||
+              (item.service?.categoryId && skillCategoryIds.includes(item.service.categoryId));
+            return isUnassigned && matchesSkill;
+          });
+
+          for (const item of matchingItems) {
+            await this.prisma.bookingDispatch.upsert({
+              where: {
+                bookingItemId_technicianId: {
+                  bookingItemId: item.id,
+                  technicianId: profile.id,
+                },
+              },
+              update: {
+                status: 'OFFERED',
+                distanceKm: Number(distance.toFixed(1)),
+                bookingId: booking.id,
+              },
+              create: {
+                bookingId: booking.id,
+                bookingItemId: item.id,
+                technicianId: profile.id,
+                distanceKm: Number(distance.toFixed(1)),
+                status: 'OFFERED',
+                expiresAt,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // Build filter conditions
+    const limit = Math.min(Math.max(options?.limit ?? 20, 1), 50);
+    const category = options?.category;
+    const sort = options?.sort ?? 'nearest';
+    const cursor = options?.cursor;
+
+    const whereCondition: any = {
+      technicianId: profile.id,
+      status: 'OFFERED',
+      booking: { status: 'TECHNICIAN_SEARCHING' },
+    };
+
+    if (category && category.trim()) {
+      const catTrim = category.trim();
+      whereCondition.bookingItem = {
+        OR: [
+          { categoryNameSnapshot: { contains: catTrim, mode: 'insensitive' } },
+          { service: { category: { name: { contains: catTrim, mode: 'insensitive' } } } },
+        ],
+      };
+    }
+
+    // Order by clause
+    let orderBy: any[] = [{ createdAt: 'desc' }, { id: 'desc' }];
+    if (sort === 'nearest') {
+      orderBy = [{ distanceKm: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }];
+    } else if (sort === 'highest_price') {
+      orderBy = [{ booking: { totalAmount: 'desc' } }, { createdAt: 'desc' }, { id: 'desc' }];
+    }
+
+    const dispatches = await this.prisma.bookingDispatch.findMany({
+      where: whereCondition,
+      include: {
+        bookingItem: {
+          include: {
+            service: true,
+          },
+        },
+        booking: {
+          include: {
+            customer: {
+              select: { name: true, phone: true },
+            },
+            address: true,
+            items: true,
+          },
+        },
+      },
+      orderBy,
+      take: limit + 1,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+
+    let hasMore = false;
+    let nextCursor: string | null = null;
+
+    let items = dispatches;
+    if (items.length > limit) {
+      hasMore = true;
+      items = items.slice(0, limit);
+      nextCursor = items[items.length - 1].id;
+    }
+
+    return {
+      items,
+      nextCursor,
+      hasMore,
+    };
+  }
+
+
+  async getNotifications(userId: string) {
+    // 1. Proactively auto-clean stale incoming booking notifications
+    const allNotifications = await this.prisma.notification.findMany({
+      where: { recipientId: userId },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const incomingBookingNotifs = allNotifications.filter((n) => n.type === 'booking:incoming' && n.bookingId);
+
+    if (incomingBookingNotifs.length > 0) {
+      const itemIds = incomingBookingNotifs
+        .map((n) => (n.metadata as any)?.bookingItemId)
+        .filter(Boolean) as string[];
+
+      const bookingIds = incomingBookingNotifs.map((n) => n.bookingId as string);
+
+      const [bookings, bookingItems] = await Promise.all([
+        this.prisma.booking.findMany({
+          where: { id: { in: bookingIds } },
+          select: { id: true, status: true },
+        }),
+        itemIds.length > 0
+          ? this.prisma.bookingItem.findMany({
+              where: { id: { in: itemIds } },
+              select: { id: true, status: true },
+            })
+          : [],
+      ]);
+
+      const activeBookingIds = new Set(
+        bookings
+          .filter(
+            (b) =>
+              b.status === 'TECHNICIAN_SEARCHING' ||
+              b.status === 'PENDING_MATCHING' ||
+              b.status === 'PARTIALLY_ASSIGNED',
+          )
+          .map((b) => b.id),
+      );
+
+      const activeItemIds = new Set(
+        bookingItems
+          .filter((i) => i.status === 'TECHNICIAN_SEARCHING' || i.status === 'PENDING_MATCHING')
+          .map((i) => i.id),
+      );
+
+      // Identify stale notifications
+      const staleNotifIds = incomingBookingNotifs
+        .filter((n) => {
+          if (!activeBookingIds.has(n.bookingId as string)) return true;
+          const itemId = (n.metadata as any)?.bookingItemId;
+          if (itemId && !activeItemIds.has(itemId)) return true;
+          return false;
+        })
+        .map((n) => n.id);
+
+      if (staleNotifIds.length > 0) {
+        // Delete them from DB
+        await this.prisma.notification.deleteMany({
+          where: { id: { in: staleNotifIds } },
+        });
+
+        // Filter them out of the return array
+        return allNotifications.filter((n) => !staleNotifIds.includes(n.id));
+      }
+    }
+
+    return allNotifications;
+  }
+
+  async markNotificationRead(userId: string, notificationId: string) {
+    const notification = await this.prisma.notification.findUnique({
+      where: { id: notificationId }
+    });
+    
+    if (!notification || notification.recipientId !== userId) {
+      throw new BadRequestException('Notification not found');
+    }
+
+    return this.prisma.notification.update({
+      where: { id: notificationId },
+      data: { isRead: true }
+    });
+  }
+
+  async getEarnings(userId: string) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { bankDetails: true }
+    });
+
+    if (!profile) throw new BadRequestException('Technician profile not found');
+
+    let wallet = await this.prisma.technicianWallet.findUnique({
+      where: { technicianId: profile.id }
+    });
+
+    if (!wallet) {
+      wallet = await this.prisma.technicianWallet.create({
+        data: {
+          technicianId: profile.id,
+          availableBalance: 0.0,
+        },
+      });
+    }
+
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const weekStart = new Date(now);
+    weekStart.setDate(now.getDate() - now.getDay());
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    const transactions = await this.prisma.walletTransaction.findMany({
+      where: { walletId: wallet.id },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    let today = 0, thisWeek = 0, thisMonth = 0, lifetime = 0;
+    
+    const mappedTransactions = [];
+
+    const bookingIds = transactions.filter(t => t.referenceId).map(t => t.referenceId as string);
+    const bookings = await this.prisma.booking.findMany({
+      where: { id: { in: bookingIds } },
+      include: {
+        customer: { select: { name: true } },
+        items: { include: { service: { include: { Category: true } } } }
       }
     });
+
+    const bookingMap = new Map(bookings.map(b => [b.id, b]));
+
+    for (const tx of transactions) {
+      if (tx.type === 'JOB_EARNING') {
+        const amount = tx.amount;
+        lifetime += amount;
+        if (tx.createdAt >= todayStart) today += amount;
+        if (tx.createdAt >= weekStart) thisWeek += amount;
+        if (tx.createdAt >= monthStart) thisMonth += amount;
+      }
+
+      const booking = tx.referenceId ? bookingMap.get(tx.referenceId) : null;
+      let serviceName = booking?.items[0]?.service?.title || tx.description || 'Service';
+      let categoryName = booking?.items[0]?.service?.Category?.name || 'Category';
+
+      if (tx.type === 'RECHARGE') {
+        serviceName = 'Wallet Recharge';
+        categoryName = 'Wallet';
+      } else if (tx.type === 'WITHDRAWAL') {
+        serviceName = 'Payout Withdrawal';
+        categoryName = 'Payout';
+      } else if (tx.type === 'CASH_COLLECTION_SETTLEMENT') {
+        serviceName = 'Platform Commission Deduction';
+        categoryName = 'Settlement';
+      }
+
+      mappedTransactions.push({
+        id: tx.id,
+        bookingId: tx.referenceId || tx.id,
+        customerName: booking?.customer?.name || (tx.type === 'RECHARGE' ? 'Self' : 'Mubryx Platform'),
+        serviceName,
+        applianceName: categoryName,
+        amount: tx.amount,
+        date: tx.createdAt.toISOString(),
+        status: 'paid'
+      });
+    }
+
+    const totalJobsResult = await this.prisma.booking.count({
+      where: { technicianId: profile.id, status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] } }
+    });
+
+    return {
+      summary: {
+        today,
+        todayChange: 0,
+        thisWeek,
+        weekChange: 0,
+        thisMonth,
+        monthLabel: monthStart.toLocaleString('default', { month: 'long' }),
+        lifetime,
+        totalJobs: totalJobsResult
+      },
+      transactions: mappedTransactions,
+      payoutInfo: {
+        availableBalance: wallet?.availableBalance || 0,
+        bank: profile.bankDetails ? {
+          bankName: profile.bankDetails.bankName,
+          maskedAccount: '•••• ' + profile.bankDetails.accountNumber.slice(-4),
+          ifsc: profile.bankDetails.ifsc,
+          isVerified: profile.bankDetails.isVerified
+        } : null,
+        upi: profile.bankDetails?.upiId ? {
+          upiId: profile.bankDetails.upiId,
+          isVerified: profile.bankDetails.upiVerified
+        } : null
+      },
+      withdrawalHistory: []
+    };
   }
 }
