@@ -39,7 +39,7 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const msgTextStr = (this.config.get<string>('SHREESMS_MSG_TEXT') || defaultText).replace(/\\n/g, '\n');
     const msgText = encodeURIComponent(msgTextStr.replace('{{otp}}', otp));
 
-    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=1&Mobile=${phone}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
+    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=1&Mobile=91${phone}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
 
     let response: Response;
     try {
