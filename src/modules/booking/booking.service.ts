@@ -45,11 +45,11 @@ function generateOTP(): string {
 }
 
 function calculatePricing(items: Array<{ unitPrice: number; quantity: number }>) {
-  const subtotal = items.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
+  const subtotal = Math.round(items.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0) * 100) / 100;
   const discount = 0;
-  const taxable = subtotal - discount;
+  const taxable = Math.round((subtotal - discount) * 100) / 100;
   const tax = Math.round(taxable * 0.18 * 100) / 100;
-  const totalAmount = taxable + tax;
+  const totalAmount = Math.round((taxable + tax) * 100) / 100;
   return { subtotal, discount, tax, totalAmount };
 }
 
@@ -91,9 +91,9 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
       category: item.categoryNameSnapshot ?? null,
       duration: item.durationSnapshot ?? null,
       quantity: item.quantity,
-      unitPrice: item.unitPrice,
-      discount: item.discount,
-      lineTotal: item.lineTotal,
+      unitPrice: Math.round((item.unitPrice || 0) * 100) / 100,
+      discount: Math.round((item.discount || 0) * 100) / 100,
+      lineTotal: Math.round((item.lineTotal || 0) * 100) / 100,
       status: item.status,
       technicianId: item.technicianId ?? null,
       technician: item.technician
@@ -113,10 +113,10 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
       cancellationReason: item.cancellationReason ?? null,
     })),
     pricing: {
-      subtotal: booking.subtotal,
-      discount: booking.discount,
-      tax: booking.tax,
-      total: booking.totalAmount,
+      subtotal: Math.round((booking.subtotal || 0) * 100) / 100,
+      discount: Math.round((booking.discount || 0) * 100) / 100,
+      tax: Math.round((booking.tax || 0) * 100) / 100,
+      total: Math.round((booking.totalAmount || 0) * 100) / 100,
     },
     customerNotes: booking.customerNotes ?? null,
     technicianId: booking.technicianId ?? null,

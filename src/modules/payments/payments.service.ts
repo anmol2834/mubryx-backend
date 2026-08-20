@@ -1,13 +1,19 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
-import Razorpay from 'razorpay';
+let RazorpaySdk: any;
+try {
+  RazorpaySdk = require('razorpay');
+} catch {
+  // Safe fallback if optional SDK dependency is not installed
+}
+
 import { WalletService } from '../wallet/wallet.service';
 
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
-  private razorpay?: Razorpay;
+  private razorpay?: any;
   private readonly keySecret: string;
 
   constructor(
@@ -19,13 +25,13 @@ export class PaymentsService {
 
     this.keySecret = keySecret || '';
 
-    if (keyId && keySecret) {
-      this.razorpay = new Razorpay({
+    if (RazorpaySdk && keyId && keySecret) {
+      this.razorpay = new RazorpaySdk({
         key_id: keyId,
         key_secret: keySecret,
       });
     } else {
-      this.logger.warn('Razorpay credentials missing from environment variables');
+      this.logger.warn('Razorpay SDK or credentials missing from environment variables');
     }
   }
 

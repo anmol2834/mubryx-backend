@@ -181,8 +181,8 @@ export class TechnicianBookingService {
         const sparePartsTotal = fullBooking?.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0) || 0;
         const commissionableAmount = b.subtotal + sparePartsTotal;
         
-        const companyCommission = commissionableAmount * 0.20;
-        const technicianEarnings = commissionableAmount - companyCommission;
+        const companyCommission = Math.round(commissionableAmount * 0.20 * 100) / 100;
+        const technicianEarnings = Math.round((commissionableAmount - companyCommission) * 100) / 100;
 
         // Add technician earnings directly to available balance
         await this.walletService.addEarning(technician.id, technicianEarnings, bookingId, tx);
@@ -506,10 +506,10 @@ export class TechnicianBookingService {
     });
     if (!booking) return;
 
-    const subtotal = booking.items.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0);
-    const sparePartsTotal = booking.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0);
-    const tax = Math.round((subtotal + sparePartsTotal) * 0.18);
-    const totalAmount = subtotal + sparePartsTotal + tax - booking.discount;
+    const subtotal = Math.round(booking.items.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0) * 100) / 100;
+    const sparePartsTotal = Math.round(booking.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0) * 100) / 100;
+    const tax = Math.round((subtotal + sparePartsTotal) * 0.18 * 100) / 100;
+    const totalAmount = Math.round((subtotal + sparePartsTotal + tax - booking.discount) * 100) / 100;
 
     await this.prisma.booking.update({
       where: { id: bookingId },
