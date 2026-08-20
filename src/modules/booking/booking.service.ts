@@ -45,21 +45,28 @@ function generateOTP(): string {
 }
 
 function calculatePricing(items: Array<{ unitPrice: number; quantity: number }>) {
-  const subtotal = items.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
+  const subtotal = Math.round(items.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0) * 100) / 100;
   const discount = 0;
-  const taxable = subtotal - discount;
+  const taxable = Math.round((subtotal - discount) * 100) / 100;
   const tax = Math.round(taxable * 0.18 * 100) / 100;
-  const totalAmount = taxable + tax;
+  const totalAmount = Math.round((taxable + tax) * 100) / 100;
   return { subtotal, discount, tax, totalAmount };
 }
-
-// ─── Response Formatter ───────────────────────────────────────────────────────
 
 async function formatBookingResponse(booking: any, storageProvider?: StorageProvider) {
   let signedPhoto = booking.technician?.profilePhoto || null;
   if (signedPhoto && storageProvider) {
     try {
       signedPhoto = await storageProvider.getSignedUrl(signedPhoto);
+    } catch {
+      // Fallback
+    }
+  }
+
+  let signedInvoiceUrl = booking.invoiceUrl || null;
+  if (signedInvoiceUrl && storageProvider) {
+    try {
+      signedInvoiceUrl = await storageProvider.getSignedUrl(signedInvoiceUrl, 604800);
     } catch {
       // Fallback
     }
@@ -74,6 +81,9 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
     scheduledAt: booking.scheduledAt ?? null,
     paymentMethod: booking.paymentMethod,
     paymentStatus: booking.paymentStatus,
+    invoiceNumber: booking.invoiceNumber ?? null,
+    invoiceUrl: signedInvoiceUrl,
+    invoiceGeneratedAt: booking.invoiceGeneratedAt ?? null,
     serviceAddress: {
       label: booking.snapshotLabel,
       completeAddress: booking.snapshotAddress,
@@ -91,9 +101,9 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
       category: item.categoryNameSnapshot ?? null,
       duration: item.durationSnapshot ?? null,
       quantity: item.quantity,
-      unitPrice: item.unitPrice,
-      discount: item.discount,
-      lineTotal: item.lineTotal,
+      unitPrice: Math.round((item.unitPrice || 0) * 100) / 100,
+      discount: Math.round((item.discount || 0) * 100) / 100,
+      lineTotal: Math.round((item.lineTotal || 0) * 100) / 100,
       status: item.status,
       technicianId: item.technicianId ?? null,
       technician: item.technician
@@ -113,10 +123,10 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
       cancellationReason: item.cancellationReason ?? null,
     })),
     pricing: {
-      subtotal: booking.subtotal,
-      discount: booking.discount,
-      tax: booking.tax,
-      total: booking.totalAmount,
+      subtotal: Math.round((booking.subtotal || 0) * 100) / 100,
+      discount: Math.round((booking.discount || 0) * 100) / 100,
+      tax: Math.round((booking.tax || 0) * 100) / 100,
+      total: Math.round((booking.totalAmount || 0) * 100) / 100,
     },
     customerNotes: booking.customerNotes ?? null,
     technicianId: booking.technicianId ?? null,
@@ -460,13 +470,12 @@ export class BookingService {
           'TECHNICIAN_ON_THE_WAY',
           'TECHNICIAN_ARRIVED',
           'SERVICE_STARTED',
-          'SERVICE_COMPLETED',
           'PAYMENT_PENDING',
         ] as BookingStatus[],
       };
     } else if (filter?.tab === 'completed') {
       where.status = {
-        in: ['COMPLETED', 'CANCELLED', 'FAILED'] as BookingStatus[],
+        in: ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'] as BookingStatus[],
       };
     }
 
