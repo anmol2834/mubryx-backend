@@ -460,13 +460,12 @@ export class BookingService {
           'TECHNICIAN_ON_THE_WAY',
           'TECHNICIAN_ARRIVED',
           'SERVICE_STARTED',
-          'SERVICE_COMPLETED',
           'PAYMENT_PENDING',
         ] as BookingStatus[],
       };
     } else if (filter?.tab === 'completed') {
       where.status = {
-        in: ['COMPLETED', 'CANCELLED', 'FAILED'] as BookingStatus[],
+        in: ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'] as BookingStatus[],
       };
     }
 

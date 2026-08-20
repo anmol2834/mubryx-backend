@@ -16,6 +16,7 @@ import { CartModule } from './modules/cart/cart.module';
 import { TechniciansModule } from './modules/technicians/technicians.module';
 import { AddressesModule } from './modules/addresses/addresses.module';
 import { BookingModule } from './modules/booking/booking.module';
+import { ReviewsModule } from './modules/reviews/reviews.module';
 
 import { RealtimeModule } from './realtime/realtime.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
@@ -52,6 +53,7 @@ import configuration from './config/configuration';
     TechniciansModule,
     AddressesModule,
     BookingModule,
+    ReviewsModule,
     NotificationsModule,
     WalletModule,
     FirebaseModule,

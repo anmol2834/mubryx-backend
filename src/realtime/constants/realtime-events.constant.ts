@@ -21,6 +21,9 @@ export const REALTIME_EVENTS = {
     CANCELLED: 'booking:cancelled',
     FAILED: 'booking:failed',
     STATUS_CHANGED: 'booking:status_changed',
+    REVIEW_REQUESTED: 'booking:review_requested',
+    REVIEW_SUBMITTED: 'booking:review_submitted',
+    HAPPY_CODE_GENERATED: 'booking:happy_code_generated',
   },
 
   // Technician presence & location tracking

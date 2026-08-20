@@ -135,11 +135,16 @@ export class TechnicianBookingService {
     }
 
     if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
+      if (!booking.happyCode) {
+        throw new BadRequestException(
+          'Customer has not submitted a review yet. The Happy Code will be generated after customer submits their review.',
+        );
+      }
       if (!otp) {
         throw new BadRequestException('Happy Code is required to complete service');
       }
-      if (!booking.happyCode || otp !== booking.happyCode) {
-        throw new BadRequestException('Invalid Happy Code. Please ask the customer for the 4-digit code.');
+      if (otp !== booking.happyCode) {
+        throw new BadRequestException('Invalid Happy Code. Please ask the customer for the 4-digit code shown on their review modal.');
       }
     }
 
@@ -291,7 +296,119 @@ export class TechnicianBookingService {
       });
     }
 
-    return updatedBooking;
+    return this.getTechnicianBookingById(userId, bookingId);
+  }
+
+  /**
+   * Request review from customer when technician clicks 'End Service'.
+   * Emits real-time socket event 'booking:review_requested' to customer.
+   */
+  async requestReview(userId: string, bookingId: string) {
+    const technician = await this.getTechnicianProfile(userId);
+
+    let booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        review: true,
+        items: true,
+      },
+    });
+
+    if (!booking || booking.technicianId !== technician.id) {
+      throw new ForbiddenException('You do not have access to this booking');
+    }
+
+    if (booking.status !== 'SERVICE_STARTED') {
+      throw new BadRequestException('Cannot request review unless service is in progress (SERVICE_STARTED)');
+    }
+
+    // Atomic Happy Code generation if not already generated
+    if (!booking.happyCode) {
+      const generatedCode = crypto.randomInt(1000, 10000).toString();
+      booking = await this.prisma.booking.update({
+        where: { id: bookingId },
+        data: { happyCode: generatedCode },
+        include: {
+          review: true,
+          items: true,
+        },
+      });
+    }
+
+    if (booking.review && booking.happyCode) {
+      return {
+        reviewRequested: false,
+        reviewAlreadySubmitted: true,
+        happyCode: booking.happyCode,
+        message: 'Customer has already submitted a review for this booking.',
+      };
+    }
+
+    const techName = technician.fullName || technician.user?.name || 'Your technician';
+    let signedPhoto = technician.profilePhoto || null;
+    if (signedPhoto) {
+      try {
+        signedPhoto = await this.storageProvider.getSignedUrl(signedPhoto);
+      } catch {
+        // keep original
+      }
+    }
+
+    const realTimePayload = {
+      bookingId,
+      bookingNumber: booking.bookingNumber,
+      customerId: booking.customerId,
+      technicianId: technician.id,
+      status: booking.status,
+      reviewRequested: true,
+      serviceTitle: booking.items[0]?.serviceTitleSnapshot || 'Service',
+      technician: {
+        id: technician.id,
+        fullName: techName,
+        profilePhoto: signedPhoto,
+        phone: (technician as any).contact || technician.user?.phone || null,
+      },
+      engineer: {
+        id: technician.id,
+        name: techName,
+        photo: signedPhoto,
+        profilePhoto: signedPhoto,
+        phone: (technician as any).contact || technician.user?.phone || null,
+        rating: technician.rating ? String(technician.rating) : '4.9',
+        completedJobs: technician.totalRatings || 42,
+        distance: '2.5 km',
+        isTopRated: true,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Emit real-time event to customer so bottom sheet modal opens automatically
+    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.REVIEW_REQUESTED, realTimePayload);
+
+    // Asynchronous non-blocking push notification to customer
+    if (booking.customerId) {
+      this.notificationsService
+        .sendBookingUpdate(
+          booking.customerId,
+          'Rate Your Experience ⭐️',
+          `${techName} has finished the service! Please rate your experience to get your Happy Code.`,
+          {
+            type: 'REVIEW_REQUESTED',
+            bookingId,
+            technicianId: technician.id,
+            technicianName: techName,
+          },
+        )
+        .catch((err) => {
+          this.logger.warn(`Failed to dispatch customer review request push notification: ${err?.message}`);
+        });
+    }
+
+    return {
+      success: true,
+      reviewRequested: true,
+      message: 'Review request sent to customer in real-time. Waiting for customer review...',
+    };
   }
 
   async generateHappyCode(userId: string, bookingId: string) {
@@ -299,6 +416,7 @@ export class TechnicianBookingService {
 
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
+      include: { review: true },
     });
 
     if (!booking || booking.technicianId !== technician.id) {
@@ -313,21 +431,17 @@ export class TechnicianBookingService {
       return { happyCode: booking.happyCode }; // Return existing if already generated
     }
 
+    if (!booking.review) {
+      throw new BadRequestException(
+        'Customer has not submitted a review yet. Happy Code is generated automatically once customer submits a review.',
+      );
+    }
+
     const happyCode = crypto.randomInt(1000, 10000).toString();
 
     await this.prisma.booking.update({
       where: { id: bookingId },
       data: { happyCode },
-    });
-
-    // Emit real-time event to customer so they can see the happy code
-    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.STATUS_CHANGED, {
-      bookingId,
-      bookingNumber: booking.bookingNumber,
-      customerId: booking.customerId,
-      status: booking.status,
-      happyCode,
-      updatedAt: new Date().toISOString(),
     });
 
     return { happyCode };
