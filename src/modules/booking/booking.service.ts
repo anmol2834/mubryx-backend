@@ -53,13 +53,20 @@ function calculatePricing(items: Array<{ unitPrice: number; quantity: number }>)
   return { subtotal, discount, tax, totalAmount };
 }
 
-// ─── Response Formatter ───────────────────────────────────────────────────────
-
 async function formatBookingResponse(booking: any, storageProvider?: StorageProvider) {
   let signedPhoto = booking.technician?.profilePhoto || null;
   if (signedPhoto && storageProvider) {
     try {
       signedPhoto = await storageProvider.getSignedUrl(signedPhoto);
+    } catch {
+      // Fallback
+    }
+  }
+
+  let signedInvoiceUrl = booking.invoiceUrl || null;
+  if (signedInvoiceUrl && storageProvider) {
+    try {
+      signedInvoiceUrl = await storageProvider.getSignedUrl(signedInvoiceUrl, 604800);
     } catch {
       // Fallback
     }
@@ -74,6 +81,9 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
     scheduledAt: booking.scheduledAt ?? null,
     paymentMethod: booking.paymentMethod,
     paymentStatus: booking.paymentStatus,
+    invoiceNumber: booking.invoiceNumber ?? null,
+    invoiceUrl: signedInvoiceUrl,
+    invoiceGeneratedAt: booking.invoiceGeneratedAt ?? null,
     serviceAddress: {
       label: booking.snapshotLabel,
       completeAddress: booking.snapshotAddress,

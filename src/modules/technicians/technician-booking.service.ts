@@ -16,6 +16,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
 import * as crypto from 'crypto';
 
+import { InvoiceService } from '../booking/invoice.service';
+
 @Injectable()
 export class TechnicianBookingService {
   private readonly logger = new Logger(TechnicianBookingService.name);
@@ -25,6 +27,7 @@ export class TechnicianBookingService {
     private readonly realtimeService: RealtimeService,
     private readonly walletService: WalletService,
     private readonly notificationsService: NotificationsService,
+    private readonly invoiceService: InvoiceService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
@@ -205,11 +208,30 @@ export class TechnicianBookingService {
       return b;
     });
 
+    // Auto-generate legal PDF invoice and upload to Wasabi S3 on service completion
+    let invoiceData: { invoiceNumber?: string; invoiceUrl?: string } = {};
+    if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
+      try {
+        invoiceData = await this.invoiceService.generateAndUploadInvoice(bookingId);
+      } catch (invoiceErr: any) {
+        this.logger.error(`Failed to generate PDF invoice for booking ${bookingId}:`, invoiceErr);
+      }
+    }
+
     const techName = technician.user?.name || 'Your technician';
     let signedPhoto = technician.profilePhoto || null;
     if (signedPhoto) {
       try {
         signedPhoto = await this.storageProvider.getSignedUrl(signedPhoto);
+      } catch {
+        // keep original
+      }
+    }
+
+    let signedInvoiceUrl = invoiceData.invoiceUrl || (updatedBooking as any)?.invoiceUrl || null;
+    if (signedInvoiceUrl) {
+      try {
+        signedInvoiceUrl = await this.storageProvider.getSignedUrl(signedInvoiceUrl, 604800);
       } catch {
         // keep original
       }
@@ -223,6 +245,8 @@ export class TechnicianBookingService {
       status: nextStatus,
       previousStatus: booking.status,
       happyCode: updatedBooking!.happyCode, // Pass happy code to customer track service
+      invoiceNumber: invoiceData.invoiceNumber || (updatedBooking as any)?.invoiceNumber || null,
+      invoiceUrl: signedInvoiceUrl,
       estimatedArrival: '~15 min',
       engineer: {
         id: technician.id,

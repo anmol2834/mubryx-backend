@@ -436,6 +436,11 @@ model Booking {
   otp         String?
   happyCode   String?
 
+  // Invoice
+  invoiceNumber      String?   @unique
+  invoiceUrl         String?
+  invoiceGeneratedAt DateTime?
+
   // Notes
   customerNotes String?
 

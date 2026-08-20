@@ -48,6 +48,8 @@ export interface BookingEventPayload {
     isTopRated: boolean;
   } | null;
   happyCode?: string | null;
+  invoiceNumber?: string | null;
+  invoiceUrl?: string | null;
   reviewRequested?: boolean;
   review?: {
     id: string;
