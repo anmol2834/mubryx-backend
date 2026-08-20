@@ -35,8 +35,8 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const templateId = template || this.config.get<string>('SHREESMS_TEMPLATE_ID') || '';
     
     // Formatting MsgText properly - in many cases this is matched against DLT on the provider's end.
-    const defaultText = `Use ${otp} to verify your login at Mubryx. Do not share it with anyone.`;
-    const msgTextStr = this.config.get<string>('SHREESMS_MSG_TEXT') || defaultText;
+    const defaultText = `Dear Customer,  ${otp} is your Mubryx website login verification code.\n\nDo not share otp with anyone for account safety.\n\nTeam Mubryx.`;
+    const msgTextStr = (this.config.get<string>('SHREESMS_MSG_TEXT') || defaultText).replace(/\\n/g, '\n');
     const msgText = encodeURIComponent(msgTextStr.replace('{{otp}}', otp));
 
     const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=1&Mobile=${phone}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
