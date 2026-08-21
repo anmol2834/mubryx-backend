@@ -22,7 +22,8 @@ export class AuthService {
     return {
       message: 'OTP sent successfully',
       phone: normalizedPhone,
-      devOtp: result.devOtp,
+      expiresIn: result.expiresIn,
+      resendAvailableIn: result.resendAvailableIn,
     };
   }
 
