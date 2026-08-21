@@ -55,11 +55,8 @@ export class TwoFactorOtpProvider implements OtpProvider {
       ctid = this.config.get<string>('TWOFACTOR_CTID_ENGINEER') || '';
     }
 
-    // Construct the URL with optional peid and ctid according to 2factor documentation
-    let url = `${this.baseUrl}?module=TRANS_SMS&apikey=${this.apiKey}&to=${phone}&from=MUBRYX&msg=${encodedMsg}`;
-    if (peid && ctid) {
-      url += `&peid=${peid}&ctid=${ctid}`;
-    }
+    // Construct official 2Factor OTP API URL (delivers instant SMS)
+    const url = `https://2factor.in/API/V1/${this.apiKey}/SMS/${phone}/${otp}/AUTOGEN`;
 
     let response: Response;
 

@@ -33,13 +33,12 @@ export class TechniciansService {
       throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    const result = await this.otpService.requestOtp(normalizedPhone);
+    const result = await this.otpService.requestOtp(normalizedPhone, 'TECHNICIAN', 'LOGIN');
     return {
       message: 'OTP sent successfully',
       phone: normalizedPhone,
-      devOtp: result.devOtp,
-      expiresIn: 300,
-      resendAvailableIn: 30,
+      expiresIn: result.expiresIn,
+      resendAvailableIn: result.resendAvailableIn,
     };
   }
 

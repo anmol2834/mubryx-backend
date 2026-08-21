@@ -32,14 +32,28 @@ export class ShreeSmsOtpProvider implements OtpProvider {
       throw new SmsConfigurationError('SMS Provider configuration error: ShreeSMS API Key missing');
     }
 
-    const templateId = template || this.config.get<string>('SHREESMS_TEMPLATE_ID') || '';
-    
-    // Formatting MsgText properly - in many cases this is matched against DLT on the provider's end.
-    const defaultText = `Dear Customer, ${otp} is your Mubryx website login verification code. Do not share otp with anyone for account safety. Team Mubryx.`;
-    const msgTextStr = this.config.get<string>('SHREESMS_MSG_TEXT') || defaultText;
-    const msgText = encodeURIComponent(msgTextStr.replace('{{otp}}', otp));
+    const isTechnician = template && (
+      template.toLowerCase().includes('engineer') ||
+      template.toLowerCase().includes('technician')
+    );
 
-    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=2&Mobile=${phone}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
+    // DLT Template ID must be a numeric string registered with telecom operators (e.g. 1707176943243218249).
+    const configuredTemplateId = (isTechnician ? this.config.get<string>('SHREESMS_TEMPLATE_ID_TECHNICIAN') : null) ||
+      this.config.get<string>('SHREESMS_TEMPLATE_ID') ||
+      '1707176943243218249';
+    const templateId = (template && /^\d+$/.test(template)) ? template : configuredTemplateId;
+    
+    // Use DLT-approved template text matching Template ID 1707176943243218249 for instant carrier delivery
+    const defaultDltTemplate = `Dear Customer, {{otp}} is your Mubryx website login verification code. Do not share otp with anyone for account safety. Team Mubryx.`;
+    const templateText = (isTechnician ? this.config.get<string>('SHREESMS_MSG_TEXT_TECHNICIAN') : this.config.get<string>('SHREESMS_MSG_TEXT')) || defaultDltTemplate;
+
+    const finalMsg = templateText.replace('{{otp}}', otp).replace('${otp}', otp);
+    const msgText = encodeURIComponent(finalMsg);
+
+    const targetMobile = phone.length === 10 ? `91${phone}` : phone;
+    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=2&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
+
+    this.logger.log(`Dispatching ShreeSMS API request for phone +${targetMobile} (TemplateID: ${templateId})...`);
 
     let response: Response;
     try {
