@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
 import { CreateReviewDto } from './dto/create-review.dto';
@@ -21,6 +22,7 @@ export class ReviewsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtimeService: RealtimeService,
+    private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
@@ -136,6 +138,9 @@ export class ReviewsService {
             reviewCount: totalServiceCount,
           },
         });
+
+        // Invalidate Redis cache for service stats
+        await this.redis.del(`service:stats:${serviceId}`).catch(() => null);
       }
 
       // 4. Generate Happy Code (if not already set)

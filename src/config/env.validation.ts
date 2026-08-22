@@ -50,6 +50,14 @@ export const envValidationSchema = Joi.object({
   }),
 
   SMS_PROVIDER: Joi.string().valid('mock', 'msg91', 'twilio', 'shreesms', 'stpl', 'smartping', '2factor').default('mock'),
+  MSG91_AUTH_KEY: Joi.string().when('SMS_PROVIDER', {
+    is: 'msg91',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+
+  RAZORPAY_KEY_ID: Joi.string().optional(),
+  RAZORPAY_KEY_SECRET: Joi.string().optional(),
 
   FIREBASE_SERVICE_ACCOUNT_KEY: Joi.string().optional(),
   FIREBASE_SERVICE_ACCOUNT_PATH: Joi.string().optional(),

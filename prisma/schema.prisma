@@ -695,6 +695,7 @@ model Review {
   @@index([customerId])
   @@index([technicianId])
   @@index([serviceId])
+  @@index([serviceId, createdAt])
   @@map("reviews")
 }
 

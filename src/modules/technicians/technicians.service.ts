@@ -2,10 +2,12 @@ import {
   Injectable,
   BadRequestException,
   Inject,
+  Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OtpService } from '../auth/services/otp.service';
 import { TokenService } from '../auth/services/token.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
 import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
 import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
@@ -20,10 +22,13 @@ import {
 
 @Injectable()
 export class TechniciansService {
+  private readonly logger = new Logger(TechniciansService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly otpService: OtpService,
     private readonly tokenService: TokenService,
+    private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
@@ -745,17 +750,181 @@ export class TechniciansService {
     userId: string,
     options?: { limit?: number; cursor?: string; sort?: string; category?: string }
   ) {
+    const startTime = Date.now();
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      include: { skills: true },
+      select: {
+        id: true,
+        latitude: true,
+        longitude: true,
+        skills: { select: { id: true } },
+      },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    const limit = Math.min(Math.max(options?.limit ?? 5, 1), 20);
+    const category = options?.category?.trim();
+    const sort = options?.sort ?? 'nearest';
+    const cursor = options?.cursor;
+
+    const roundedLat = profile.latitude ? Math.round(profile.latitude * 100) / 100 : 0;
+    const roundedLng = profile.longitude ? Math.round(profile.longitude * 100) / 100 : 0;
+
+    const cacheKey = `nearby:${profile.id}:${roundedLat}:${roundedLng}:${sort}:${category || 'all'}:${limit}:${cursor || '0'}`;
+
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Ignore Redis read errors
+    }
 
     const techSkills = profile.skills || [];
     const skillCategoryIds = techSkills.map((s: any) => s.id);
 
-    // Dynamic Discovery: auto-discover open bookings in TECHNICIAN_SEARCHING matching technician skills & radius
+    // Non-blocking discovery: trigger async discovery without blocking immediate HTTP response
     if (profile.latitude && profile.longitude) {
+      setImmediate(() => {
+        this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(() => null);
+      });
+    }
+
+    const whereCondition: any = {
+      technicianId: profile.id,
+      status: 'OFFERED',
+      booking: { status: 'TECHNICIAN_SEARCHING' },
+    };
+
+    if (category) {
+      whereCondition.bookingItem = {
+        OR: [
+          { categoryNameSnapshot: { contains: category, mode: 'insensitive' } },
+          { service: { category: { name: { contains: category, mode: 'insensitive' } } } },
+        ],
+      };
+    }
+
+    let orderBy: any[] = [{ createdAt: 'desc' }, { id: 'desc' }];
+    if (sort === 'nearest') {
+      orderBy = [{ distanceKm: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }];
+    } else if (sort === 'highest_price') {
+      orderBy = [{ booking: { totalAmount: 'desc' } }, { createdAt: 'desc' }, { id: 'desc' }];
+    }
+
+    const dispatches = await this.prisma.bookingDispatch.findMany({
+      where: whereCondition,
+      select: {
+        id: true,
+        bookingItemId: true,
+        bookingId: true,
+        distanceKm: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        bookingItem: {
+          select: {
+            id: true,
+            serviceTitleSnapshot: true,
+            categoryNameSnapshot: true,
+            unitPrice: true,
+            lineTotal: true,
+            durationSnapshot: true,
+            service: {
+              select: {
+                id: true,
+                title: true,
+                duration: true,
+                Category: { select: { name: true } },
+              },
+            },
+          },
+        },
+        booking: {
+          select: {
+            id: true,
+            totalAmount: true,
+            createdAt: true,
+            status: true,
+            customer: { select: { name: true, phone: true } },
+            address: { select: { completeAddress: true, city: true, landmark: true } },
+          },
+        },
+      },
+      orderBy,
+      take: limit + 1,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+
+    let hasMore = false;
+    let nextCursor: string | null = null;
+
+    let rawItems = dispatches;
+    if (rawItems.length > limit) {
+      hasMore = true;
+      rawItems = rawItems.slice(0, limit);
+      nextCursor = rawItems[rawItems.length - 1].id;
+    }
+
+    const formattedData = rawItems.map((dispatch: any) => {
+      const bItem = dispatch.bookingItem;
+      const booking = dispatch.booking;
+      const service = bItem?.service;
+      const customer = booking?.customer;
+      const address = booking?.address;
+
+      const addressSummary = address
+        ? `${address.completeAddress || address.landmark || ''}${address.city ? ', ' + address.city : ''}`.trim()
+        : 'Ahmedabad';
+
+      return {
+        id: dispatch.id,
+        bookingItemId: dispatch.bookingItemId,
+        serviceName: service?.title || bItem?.serviceTitleSnapshot || 'Home Service',
+        categoryName: bItem?.categoryNameSnapshot || service?.Category?.name || 'General Service',
+        customerName: customer?.name || 'Customer',
+        customerRating: 4.8,
+        distanceKm: dispatch.distanceKm ?? 3.5,
+        etaMinutes: Math.round((dispatch.distanceKm ?? 3.5) * 7 + 2),
+        addressSummary,
+        serviceCharge: Number(booking?.totalAmount ?? bItem?.lineTotal ?? bItem?.unitPrice ?? 0),
+        durationMinutes: parseInt(bItem?.durationSnapshot || service?.duration || '60', 10) || 60,
+        bookedAt: booking?.createdAt ? new Date(booking.createdAt).toISOString() : new Date().toISOString(),
+        isStandard: true,
+
+        // Legacy fields for backward compatibility
+        bookingDispatchId: dispatch.id,
+        bookingId: dispatch.bookingId,
+        distance: dispatch.distanceKm,
+        status: dispatch.status,
+        expiresAt: dispatch.expiresAt,
+        bookingItem: bItem,
+        booking: booking,
+      };
+    });
+
+    const responsePayload = {
+      data: formattedData,
+      items: formattedData,
+      nextCursor,
+      hasMore,
+    };
+
+    const queryDuration = Date.now() - startTime;
+    this.logger.log(`[getNearbyLeads] Executed query in ${queryDuration}ms for technician=${profile.id}`);
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 20);
+    } catch {
+      // Ignore Redis write errors
+    }
+
+    return responsePayload;
+  }
+
+  private async runBackgroundLeadDiscovery(profile: any, skillCategoryIds: string[]) {
+    try {
       const openBookings = await this.prisma.booking.findMany({
         where: {
           status: 'TECHNICIAN_SEARCHING',
@@ -827,76 +996,9 @@ export class TechniciansService {
           }
         }
       }
+    } catch (err) {
+      this.logger.error(`[runBackgroundLeadDiscovery] Error discovering leads: ${err}`);
     }
-
-    // Build filter conditions
-    const limit = Math.min(Math.max(options?.limit ?? 20, 1), 50);
-    const category = options?.category;
-    const sort = options?.sort ?? 'nearest';
-    const cursor = options?.cursor;
-
-    const whereCondition: any = {
-      technicianId: profile.id,
-      status: 'OFFERED',
-      booking: { status: 'TECHNICIAN_SEARCHING' },
-    };
-
-    if (category && category.trim()) {
-      const catTrim = category.trim();
-      whereCondition.bookingItem = {
-        OR: [
-          { categoryNameSnapshot: { contains: catTrim, mode: 'insensitive' } },
-          { service: { category: { name: { contains: catTrim, mode: 'insensitive' } } } },
-        ],
-      };
-    }
-
-    // Order by clause
-    let orderBy: any[] = [{ createdAt: 'desc' }, { id: 'desc' }];
-    if (sort === 'nearest') {
-      orderBy = [{ distanceKm: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }];
-    } else if (sort === 'highest_price') {
-      orderBy = [{ booking: { totalAmount: 'desc' } }, { createdAt: 'desc' }, { id: 'desc' }];
-    }
-
-    const dispatches = await this.prisma.bookingDispatch.findMany({
-      where: whereCondition,
-      include: {
-        bookingItem: {
-          include: {
-            service: true,
-          },
-        },
-        booking: {
-          include: {
-            customer: {
-              select: { name: true, phone: true },
-            },
-            address: true,
-            items: true,
-          },
-        },
-      },
-      orderBy,
-      take: limit + 1,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-    });
-
-    let hasMore = false;
-    let nextCursor: string | null = null;
-
-    let items = dispatches;
-    if (items.length > limit) {
-      hasMore = true;
-      items = items.slice(0, limit);
-      nextCursor = items[items.length - 1].id;
-    }
-
-    return {
-      items,
-      nextCursor,
-      hasMore,
-    };
   }
 
 

@@ -22,6 +22,7 @@ import {
   UpdateStatusDto,
   UpdateLocationDto,
 } from './dto/onboarding.dto';
+import { GetNearbyLeadsQueryDto, PaginatedNearbyLeadsResponseDto } from './dto/nearby-leads.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { DocumentType } from '../../generated/prisma/client';
@@ -209,19 +210,17 @@ export class TechniciansController {
   @UseGuards(JwtAuthGuard)
   @Get('nearby-leads')
   @ApiOperation({ summary: 'Get nearby incoming bookings for technician with cursor pagination & filtering' })
+  @ApiResponse({ status: 200, type: PaginatedNearbyLeadsResponseDto })
   async getNearbyLeads(
     @CurrentUser() user: any,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
-    @Query('sort') sort?: string,
-    @Query('category') category?: string,
+    @Query() query: GetNearbyLeadsQueryDto,
   ) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.getNearbyLeads(userId, {
-      limit: limit ? parseInt(limit, 10) : undefined,
-      cursor,
-      sort,
-      category,
+      limit: query.limit,
+      cursor: query.cursor,
+      sort: query.sort,
+      category: query.category,
     });
   }
 
