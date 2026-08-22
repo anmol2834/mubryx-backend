@@ -47,18 +47,22 @@ export class AuthService {
       user = await this.prisma.user.create({
         data: {
           phone: normalizedPhone,
-          name: fullName || null,
+          name: fullName?.trim() || null,
           role: 'CUSTOMER',
         },
       });
-      // Optionally create CustomerProfile here, but typically we can create it inside completeRegistration or here.
       await this.prisma.customerProfile.create({
         data: { userId: user.id },
       });
+    } else if (fullName && fullName.trim().length > 0 && (!user.name || user.name.trim() === '' || user.name === 'User')) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { name: fullName.trim() },
+      });
     }
 
-    // If user's name is missing or empty, they are considered "new" for profile completion purposes
-    const needsProfileCompletion = !user.name || user.name.trim() === '';
+    // If user's name is missing, empty, or placeholder 'User', they are considered "new" for profile completion purposes
+    const needsProfileCompletion = !user.name || user.name.trim() === '' || user.name === 'User';
 
     // 2. Generate Tokens
     const tokens = await this.tokenService.generateTokens(user, deviceInfo);
