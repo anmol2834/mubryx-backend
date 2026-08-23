@@ -317,11 +317,13 @@ model CustomerAddress {
   label           String    @default("Home")
   completeAddress String
   landmark        String?
-  city            String?   @default("Ahmedabad")
-  state           String?   @default("Gujarat")
+  city            String?
+  state           String?
   postalCode      String?
   latitude        Float?
   longitude       Float?
+  placeId         String?
+  provider        String?   @default("GOOGLE")
   isDefault       Boolean   @default(false)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

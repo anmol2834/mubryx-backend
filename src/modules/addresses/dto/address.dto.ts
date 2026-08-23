@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsBoolean, IsNumber } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsBoolean, IsNumber, Min, Max } from 'class-validator';
 
 export class CreateAddressDto {
   @IsString()
@@ -26,12 +26,24 @@ export class CreateAddressDto {
   postalCode?: string;
 
   @IsNumber()
+  @Min(-90)
+  @Max(90)
   @IsOptional()
   latitude?: number;
 
   @IsNumber()
+  @Min(-180)
+  @Max(180)
   @IsOptional()
   longitude?: number;
+
+  @IsString()
+  @IsOptional()
+  placeId?: string;
+
+  @IsString()
+  @IsOptional()
+  provider?: string;
 
   @IsBoolean()
   @IsOptional()
@@ -64,12 +76,24 @@ export class UpdateAddressDto {
   postalCode?: string;
 
   @IsNumber()
+  @Min(-90)
+  @Max(90)
   @IsOptional()
   latitude?: number;
 
   @IsNumber()
+  @Min(-180)
+  @Max(180)
   @IsOptional()
   longitude?: number;
+
+  @IsString()
+  @IsOptional()
+  placeId?: string;
+
+  @IsString()
+  @IsOptional()
+  provider?: string;
 
   @IsBoolean()
   @IsOptional()
