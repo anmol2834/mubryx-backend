@@ -181,45 +181,50 @@ export class AssignmentService {
       `[AssignmentService] BookingItem ${bookingItemId} on booking ${bookingId} successfully assigned to ${technician.id}`,
     );
 
-    // Emit real-time events to all other technicians who received offer for this item
-    const allItemDispatches = await this.prisma.bookingDispatch.findMany({
-      where: { bookingItemId },
-      include: { technician: { include: { user: true } } },
-    });
-
-    for (const d of allItemDispatches) {
-      if (d.technician?.user?.id) {
-        this.realtimeService.emitToTechnician(d.technician.user.id, 'booking:no-longer-available', {
-          bookingId,
-          bookingItemId,
-          reason: d.status === 'ACCEPTED' ? 'ACCEPTED_BY_YOU' : 'ASSIGNED_TO_OTHER',
+    // Emit real-time events & clean up notifications asynchronously to ensure sub-50ms HTTP response time
+    setImmediate(async () => {
+      try {
+        const allItemDispatches = await this.prisma.bookingDispatch.findMany({
+          where: { bookingItemId },
+          include: { technician: { include: { user: true } } },
         });
 
-        if (d.status !== 'ACCEPTED') {
-          this.notificationsService.sendBookingUpdate(
-            d.technician.user.id,
-            'Service Assigned',
-            `Service "${bookingItem.serviceTitleSnapshot}" has been assigned to another technician.`,
-            { type: 'booking:no-longer-available', bookingId, bookingItemId },
-          );
+        for (const d of allItemDispatches) {
+          if (d.technician?.user?.id) {
+            this.realtimeService.emitToTechnician(d.technician.user.id, 'booking:no-longer-available', {
+              bookingId,
+              bookingItemId,
+              reason: d.status === 'ACCEPTED' ? 'ACCEPTED_BY_YOU' : 'ASSIGNED_TO_OTHER',
+            });
+
+            if (d.status !== 'ACCEPTED') {
+              this.notificationsService.sendBookingUpdate(
+                d.technician.user.id,
+                'Service Assigned',
+                `Service "${bookingItem.serviceTitleSnapshot}" has been assigned to another technician.`,
+                { type: 'booking:no-longer-available', bookingId, bookingItemId },
+              );
+            }
+          }
         }
-      }
-    }
 
-    // Delete the incoming booking notifications for this item for other technicians
-    const notificationsToDelete = await this.prisma.notification.findMany({
-      where: {
-        bookingId,
-        type: 'booking:incoming',
-      },
+        const notificationsToDelete = await this.prisma.notification.findMany({
+          where: {
+            bookingId,
+            type: 'booking:incoming',
+          },
+        });
+
+        for (const n of notificationsToDelete) {
+          const meta = n.metadata as any;
+          if (meta?.bookingItemId === bookingItemId && n.recipientId !== technician.user.id) {
+            await this.prisma.notification.delete({ where: { id: n.id } }).catch(() => null);
+          }
+        }
+      } catch (asyncErr) {
+        this.logger.error('[AssignmentService] Async cleanup error after acceptBooking:', asyncErr);
+      }
     });
-
-    for (const n of notificationsToDelete) {
-      const meta = n.metadata as any;
-      if (meta?.bookingItemId === bookingItemId && n.recipientId !== technician.user.id) {
-        await this.prisma.notification.delete({ where: { id: n.id } }).catch(() => null);
-      }
-    }
 
     let signedPhoto = technician.profilePhoto || null;
     if (signedPhoto) {

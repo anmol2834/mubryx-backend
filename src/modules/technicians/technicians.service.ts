@@ -758,10 +758,23 @@ export class TechniciansService {
         id: true,
         latitude: true,
         longitude: true,
+        isOnline: true,
         skills: { select: { id: true } },
       },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    // Strict Offline Guard: Do not serve nearby leads to offline technicians
+    if (!profile.isOnline) {
+      return {
+        data: [],
+        meta: {
+          total: 0,
+          hasMore: false,
+          nextCursor: null,
+        },
+      };
+    }
 
     const limit = Math.min(Math.max(options?.limit ?? 5, 1), 20);
     const category = options?.category?.trim();

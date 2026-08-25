@@ -203,21 +203,21 @@ export class DispatchService {
           },
         });
 
-        // Emit real-time incoming booking to this specific technician room
-        this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
+        // Only emit live socket modal/request events if technician is online
+        if (match.tech.isOnline) {
+          this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
+          this.realtimeService.emitNotification(match.tech.user.id, {
+            id: dispatch.id,
+            userId: match.tech.user.id,
+            type: 'booking:incoming',
+            title: `New Service Request: ${item.serviceTitleSnapshot}`,
+            body: `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`,
+            data: payload,
+            createdAt: new Date().toISOString(),
+          });
+        }
 
-        // Emit realtime notification event
-        this.realtimeService.emitNotification(match.tech.user.id, {
-          id: dispatch.id,
-          userId: match.tech.user.id,
-          type: 'booking:incoming',
-          title: `New Service Request: ${item.serviceTitleSnapshot}`,
-          body: `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`,
-          data: payload,
-          createdAt: new Date().toISOString(),
-        });
-
-        // Dispatch OS push notification for background delivery
+        // Always dispatch background OS push notification & inbox record for history
         this.notificationsService.sendBookingRequest(match.tech.user.id, payload);
 
         this.logger.log(
