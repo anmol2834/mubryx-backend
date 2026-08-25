@@ -1,10 +1,17 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Controller, Get, Header, Param, Query } from '@nestjs/common';
 import { CatalogService } from './catalog.service';
 import { Public } from '../../common/decorators/public.decorator';
 
 @Controller()
 export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
+
+  @Public()
+  @Get('catalog/home')
+  @Header('Cache-Control', 'public, max-age=60, s-maxage=86400, stale-while-revalidate=604800')
+  async getHomeCatalog() {
+    return this.catalogService.getHomeCatalog();
+  }
 
   @Public()
   @Get('catalog')
@@ -30,11 +37,15 @@ export class CatalogController {
     @Query('categoryId') categoryId?: string,
     @Query('search') search?: string,
     @Query('isPopular') isPopular?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
     return this.catalogService.getServices({
       categoryId,
       search,
       isPopular: isPopular === 'true',
+      page: page ? parseInt(page, 10) : undefined,
+      limit: limit ? parseInt(limit, 10) : undefined,
     });
   }
 

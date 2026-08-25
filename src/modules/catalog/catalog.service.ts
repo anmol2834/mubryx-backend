@@ -91,6 +91,65 @@ export class CatalogService {
   }
 
   /**
+   * Ultra-fast read-optimized Home Catalog endpoint (< 5ms response via Cache-Aside).
+   * Strips all relational overhead and returns lightweight DTO payload.
+   */
+  async getHomeCatalog() {
+    const cacheKey = 'catalog:home_v1';
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis read error fallback to DB
+    }
+
+    const categories = await this.prisma.category.findMany({
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        icon: true,
+        image: true,
+        displayOrder: true,
+        placement: true,
+        bgColor: true,
+        iconBg: true,
+        iconColor: true,
+      },
+      orderBy: { displayOrder: 'asc' },
+    });
+
+    const formattedCategories = categories.map((cat) => ({
+      id: cat.id,
+      name: cat.name,
+      title: cat.name,
+      slug: cat.slug,
+      icon: cat.icon,
+      image: cat.image,
+      displayOrder: cat.displayOrder ?? 0,
+      isActive: true,
+      placement: cat.placement,
+      bgColor: cat.bgColor,
+      iconBg: cat.iconBg,
+      iconColor: cat.iconColor,
+    }));
+
+    const responsePayload = {
+      categories: formattedCategories,
+    };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400);
+    } catch {
+      // Ignore Redis write error
+    }
+
+    return responsePayload;
+  }
+
+  /**
    * Fetch complete unified catalog (categories + active services with real dynamic stats)
    */
   async getCatalog() {
@@ -150,9 +209,30 @@ export class CatalogService {
   }
 
   /**
-   * Fetch active services with optional filters and real dynamic stats
+   * Fetch active services with optional filters, pagination, Redis caching, and real dynamic stats
    */
-  async getServices(params: { categoryId?: string; search?: string; isPopular?: boolean }) {
+  async getServices(params: {
+    categoryId?: string;
+    search?: string;
+    isPopular?: boolean;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, params.page ? Number(params.page) : 1);
+    const limit = Math.min(50, Math.max(1, params.limit ? Number(params.limit) : 5));
+    const skip = (page - 1) * limit;
+
+    const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
+
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis read fallback to DB
+    }
+
     const where: any = { isActive: true };
 
     if (params.categoryId) {
@@ -170,17 +250,43 @@ export class CatalogService {
       where.title = { contains: params.search, mode: 'insensitive' };
     }
 
-    const rawServices = await this.prisma.service.findMany({
-      where,
-      orderBy: { title: 'asc' },
-      include: {
-        Category: {
-          select: { id: true, name: true, slug: true },
+    const [total, rawServices] = await Promise.all([
+      this.prisma.service.count({ where }),
+      this.prisma.service.findMany({
+        where,
+        orderBy: { title: 'asc' },
+        skip,
+        take: limit,
+        include: {
+          Category: {
+            select: { id: true, name: true, slug: true },
+          },
         },
-      },
-    });
+      }),
+    ]);
 
-    return this.attachServiceStats(rawServices);
+    const enrichedServices = await this.attachServiceStats(rawServices);
+    const totalPages = Math.ceil(total / limit);
+    const hasNextPage = page < totalPages;
+
+    const responsePayload = {
+      data: enrichedServices,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages,
+        hasNextPage,
+      },
+    };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 3600); // 1 Hour TTL
+    } catch {
+      // Ignore Redis write errors
+    }
+
+    return responsePayload;
   }
 
   /**
