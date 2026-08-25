@@ -14,6 +14,7 @@ import { BookingStatus, BookingSparePart } from '../../generated/prisma/client';
 import { WalletService } from '../wallet/wallet.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
+import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
 import * as crypto from 'crypto';
 
 import { InvoiceService } from '../booking/invoice.service';
@@ -79,7 +80,15 @@ export class TechnicianBookingService {
       orderBy: { scheduledAt: 'asc' },
     });
 
-    return bookings;
+    return bookings.map((booking) => {
+      const bLat = booking.serviceLatitude ?? booking.address?.latitude ?? null;
+      const bLng = booking.serviceLongitude ?? booking.address?.longitude ?? null;
+      const distanceKm = calculateHaversineDistanceKm(technician.latitude, technician.longitude, bLat, bLng);
+      return {
+        ...booking,
+        distanceKm,
+      };
+    });
   }
 
   async getTechnicianBookingById(userId: string, bookingId: string) {
@@ -108,7 +117,14 @@ export class TechnicianBookingService {
       throw new ForbiddenException('You do not have access to this booking');
     }
 
-    return booking;
+    const bLat = booking.serviceLatitude ?? booking.address?.latitude ?? null;
+    const bLng = booking.serviceLongitude ?? booking.address?.longitude ?? null;
+    const distanceKm = calculateHaversineDistanceKm(technician.latitude, technician.longitude, bLat, bLng);
+
+    return {
+      ...booking,
+      distanceKm,
+    };
   }
 
   async updateBookingStatus(userId: string, bookingId: string, nextStatus: BookingStatus, otp?: string) {

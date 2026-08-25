@@ -9,6 +9,7 @@ import { OtpService } from '../auth/services/otp.service';
 import { TokenService } from '../auth/services/token.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
+import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
 import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
 import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
 import {
@@ -847,8 +848,13 @@ export class TechniciansService {
             totalAmount: true,
             createdAt: true,
             status: true,
+            snapshotAddress: true,
+            snapshotCity: true,
+            snapshotLandmark: true,
+            serviceLatitude: true,
+            serviceLongitude: true,
             customer: { select: { name: true, phone: true } },
-            address: { select: { completeAddress: true, city: true, landmark: true } },
+            address: { select: { completeAddress: true, city: true, landmark: true, latitude: true, longitude: true } },
           },
         },
       },
@@ -874,9 +880,16 @@ export class TechniciansService {
       const customer = booking?.customer;
       const address = booking?.address;
 
-      const addressSummary = address
-        ? `${address.completeAddress || address.landmark || ''}${address.city ? ', ' + address.city : ''}`.trim()
-        : 'Ahmedabad';
+      const bookingLat = booking?.serviceLatitude ?? address?.latitude ?? null;
+      const bookingLng = booking?.serviceLongitude ?? address?.longitude ?? null;
+      const realDistance = calculateHaversineDistanceKm(profile.latitude, profile.longitude, bookingLat, bookingLng);
+      const finalDistanceKm = dispatch.distanceKm && dispatch.distanceKm > 0 ? dispatch.distanceKm : (realDistance > 0 ? realDistance : 0);
+
+      const fullAddr = booking?.snapshotAddress || address?.completeAddress || address?.landmark || booking?.snapshotLandmark || '';
+      const city = booking?.snapshotCity || address?.city || '';
+      const addressSummary = fullAddr
+        ? (city && !fullAddr.toLowerCase().includes(city.toLowerCase()) ? `${fullAddr}, ${city}` : fullAddr)
+        : (city || 'Customer Location');
 
       return {
         id: dispatch.id,
@@ -885,8 +898,8 @@ export class TechniciansService {
         categoryName: bItem?.categoryNameSnapshot || service?.Category?.name || 'General Service',
         customerName: customer?.name || 'Customer',
         customerRating: 4.8,
-        distanceKm: dispatch.distanceKm ?? 3.5,
-        etaMinutes: Math.round((dispatch.distanceKm ?? 3.5) * 7 + 2),
+        distanceKm: finalDistanceKm,
+        etaMinutes: Math.max(5, Math.round(finalDistanceKm * 3) + 10),
         addressSummary,
         serviceCharge: Number(booking?.totalAmount ?? bItem?.lineTotal ?? bItem?.unitPrice ?? 0),
         durationMinutes: parseInt(bItem?.durationSnapshot || service?.duration || '60', 10) || 60,
@@ -896,7 +909,7 @@ export class TechniciansService {
         // Legacy fields for backward compatibility
         bookingDispatchId: dispatch.id,
         bookingId: dispatch.bookingId,
-        distance: dispatch.distanceKm,
+        distance: finalDistanceKm,
         status: dispatch.status,
         expiresAt: dispatch.expiresAt,
         bookingItem: bItem,
