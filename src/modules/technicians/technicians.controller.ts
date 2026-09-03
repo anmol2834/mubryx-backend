@@ -203,7 +203,7 @@ export class TechniciansController {
     if (dto.latitude === undefined || dto.longitude === undefined) {
       throw new BadRequestException('Latitude and longitude are required');
     }
-    return this.techniciansService.updateLocation(userId, dto.latitude, dto.longitude);
+    return this.techniciansService.updateLocation(userId, dto.latitude, dto.longitude, dto.city, dto.state);
   }
 
   @ApiBearerAuth()

@@ -9,7 +9,11 @@ import { OtpService } from '../auth/services/otp.service';
 import { TokenService } from '../auth/services/token.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
-import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
+import {
+  calculateHaversineDistanceKm,
+  isCityMatch,
+  isStateMatch,
+} from '../../common/utils/geo.util';
 import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
 import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
 import {
@@ -730,20 +734,29 @@ export class TechniciansService {
     });
   }
 
-  async updateLocation(userId: string, latitude: number, longitude: number) {
+  async updateLocation(userId: string, latitude: number, longitude: number, city?: string, state?: string) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       select: { id: true },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
+    const dataToUpdate: any = {
+      latitude,
+      longitude,
+      lastLocationUpdatedAt: new Date(),
+    };
+
+    if (city && city.trim().length > 0) {
+      dataToUpdate.currentCity = city.trim();
+    }
+    if (state && state.trim().length > 0) {
+      dataToUpdate.currentState = state.trim();
+    }
+
     return this.prisma.technicianProfile.update({
       where: { userId },
-      data: {
-        latitude,
-        longitude,
-        lastLocationUpdatedAt: new Date(),
-      },
+      data: dataToUpdate,
     });
   }
 
@@ -759,6 +772,8 @@ export class TechniciansService {
         latitude: true,
         longitude: true,
         isOnline: true,
+        currentCity: true,
+        currentState: true,
         skills: { select: { id: true } },
       },
     });
@@ -808,7 +823,12 @@ export class TechniciansService {
     const whereCondition: any = {
       technicianId: profile.id,
       status: 'OFFERED',
-      booking: { status: 'TECHNICIAN_SEARCHING' },
+      booking: {
+        status: 'TECHNICIAN_SEARCHING',
+        ...(profile.currentCity
+          ? { snapshotCity: { contains: profile.currentCity.trim(), mode: 'insensitive' } }
+          : {}),
+      },
     };
 
     if (category) {
@@ -951,11 +971,21 @@ export class TechniciansService {
 
   private async runBackgroundLeadDiscovery(profile: any, skillCategoryIds: string[]) {
     try {
+      const cityFilter = profile.currentCity
+        ? {
+            OR: [
+              { snapshotCity: { contains: profile.currentCity.trim(), mode: 'insensitive' as const } },
+              { snapshotCity: { equals: profile.currentCity.trim(), mode: 'insensitive' as const } },
+            ],
+          }
+        : {};
+
       const openBookings = await this.prisma.booking.findMany({
         where: {
           status: 'TECHNICIAN_SEARCHING',
           serviceLatitude: { not: null },
           serviceLongitude: { not: null },
+          ...cityFilter,
           ...(skillCategoryIds.length > 0
             ? {
                 items: {
@@ -976,19 +1006,24 @@ export class TechniciansService {
       const expiresAt = new Date(Date.now() + 60 * 1000);
 
       for (const booking of openBookings) {
-        const R = 6371;
-        const dLat = (booking.serviceLatitude! - profile.latitude) * (Math.PI / 180);
-        const dLon = (booking.serviceLongitude! - profile.longitude) * (Math.PI / 180);
-        const a =
-          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-          Math.cos(profile.latitude * (Math.PI / 180)) *
-            Math.cos(booking.serviceLatitude! * (Math.PI / 180)) *
-            Math.sin(dLon / 2) *
-            Math.sin(dLon / 2);
-        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        const distance = R * c;
+        // Strict Tier 1: City Boundary Check
+        if (profile.currentCity) {
+          if (!booking.snapshotCity || !isCityMatch(profile.currentCity, booking.snapshotCity)) {
+            continue;
+          }
+        }
 
-        if (distance <= 30) {
+        // Strict Tier 2: Proximity Check (<= 30km)
+        const distance = calculateHaversineDistanceKm(
+          booking.serviceLatitude,
+          booking.serviceLongitude,
+          profile.latitude,
+          profile.longitude,
+        );
+
+        if (distance > 30) {
+          continue;
+        }
           const matchingItems = booking.items.filter((item) => {
             const isUnassigned = item.status === 'PENDING_MATCHING' || item.status === 'TECHNICIAN_SEARCHING';
             const matchesSkill =
@@ -1021,7 +1056,6 @@ export class TechniciansService {
             });
           }
         }
-      }
     } catch (err) {
       this.logger.error(`[runBackgroundLeadDiscovery] Error discovering leads: ${err}`);
     }

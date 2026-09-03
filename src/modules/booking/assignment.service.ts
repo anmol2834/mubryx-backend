@@ -235,14 +235,14 @@ export class AssignmentService {
       }
     }
 
-    // Emit to customer
-    this.realtimeService.emitBookingEvent(bookingId, 'booking:assigned', {
+    const assignmentPayload: any = {
       bookingId,
       bookingItemId,
       bookingNumber: updatedBooking!.bookingNumber,
       customerId: updatedBooking!.customerId,
       status: updatedBooking!.status,
       technicianId: technician.id,
+      technicianUserId: technician.user.id,
       estimatedArrival: '~15 min',
       updatedAt: updatedBooking!.updatedAt.toISOString(),
       engineer: {
@@ -262,7 +262,10 @@ export class AssignmentService {
         phone: (technician as any).contact || technician.user?.phone || (technician as any).phone || null,
         profilePhoto: signedPhoto,
       },
-    });
+    };
+
+    // Emit to customer & active booking rooms
+    this.realtimeService.emitBookingEvent(bookingId, 'booking:assigned', assignmentPayload);
 
     // Notify customer via FCM push
     if (updatedBooking?.customerId) {

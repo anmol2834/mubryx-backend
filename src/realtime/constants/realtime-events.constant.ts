@@ -7,6 +7,7 @@ export const REALTIME_EVENTS = {
   BOOKING: {
     CREATED: 'booking:created',
     INCOMING: 'booking:incoming',
+    DISPATCH_OFFER: 'booking:dispatch_offer',
     NO_LONGER_AVAILABLE: 'booking:no-longer-available',
     SEARCHING: 'booking:searching',
     ASSIGNED: 'booking:assigned',

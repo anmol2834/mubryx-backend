@@ -16,6 +16,7 @@ import {
   BookingStatus,
   PaymentMethod,
 } from '../../generated/prisma/client';
+import { extractCityFromAddress } from '../../common/utils/geo.util';
 
 // ─── Status Machine ───────────────────────────────────────────────────────────
 
@@ -322,9 +323,9 @@ export class BookingService {
             snapshotLabel: address.label,
             snapshotAddress: address.completeAddress,
             snapshotLandmark: address.landmark ?? null,
-            snapshotCity: address.city ?? null,
-            snapshotState: address.state ?? null,
-            snapshotPostalCode: address.postalCode ?? null,
+            snapshotCity: (address.city?.trim() || extractCityFromAddress(address) || null),
+            snapshotState: address.state?.trim() ?? null,
+            snapshotPostalCode: address.postalCode?.trim() ?? null,
             serviceLatitude: address.latitude ?? null,
             serviceLongitude: address.longitude ?? null,
 

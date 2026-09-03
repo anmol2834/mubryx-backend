@@ -1,5 +1,5 @@
 import { Gender } from '../../../generated/prisma/client';
-import { IsArray, IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsEnum, IsNumber, IsOptional, IsString } from 'class-validator';
 
 export class UpdateBasicInfoDto {
   @IsOptional()
@@ -86,8 +86,18 @@ export class UpdateStatusDto {
 
 export class UpdateLocationDto {
   @IsOptional()
+  @IsNumber()
   latitude?: number;
 
   @IsOptional()
+  @IsNumber()
   longitude?: number;
+
+  @IsOptional()
+  @IsString()
+  city?: string;
+
+  @IsOptional()
+  @IsString()
+  state?: string;
 }

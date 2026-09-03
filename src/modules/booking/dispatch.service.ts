@@ -4,26 +4,15 @@ import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
 import { OnboardingStatus } from '../../generated/prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  calculateHaversineDistanceKm,
+  isCityMatch,
+  isStateMatch,
+} from '../../common/utils/geo.util';
 
-const TECHNICIAN_DISPATCH_RADIUS_KM = 30; // Configurable radius
+const TECHNICIAN_DISPATCH_RADIUS_KM = 30; // Configurable radius (30 km)
 const TECHNICIAN_LOCATION_MAX_AGE_SECONDS = 3600; // 1 hour freshness
 const DISPATCH_EXPIRATION_SECONDS = 60; // 60 seconds to accept
-
-function getDistanceFromLatLonInKm(lat1: number, lon1: number, lat2: number, lon2: number) {
-  const R = 6371; // Radius of the earth in km
-  const dLat = deg2rad(lat2 - lat1);
-  const dLon = deg2rad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(deg2rad(lat1)) * Math.cos(deg2rad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  const d = R * c; // Distance in km
-  return d;
-}
-
-function deg2rad(deg: number) {
-  return deg * (Math.PI / 180);
-}
 
 @Injectable()
 export class DispatchService {
@@ -77,6 +66,8 @@ export class DispatchService {
       return;
     }
 
+    const bookingCity = (booking.snapshotCity || '').trim();
+    const bookingState = (booking.snapshotState || '').trim();
     const expiresAt = new Date(Date.now() + DISPATCH_EXPIRATION_SECONDS * 1000);
 
     for (const item of unassignedItems) {
@@ -89,24 +80,34 @@ export class DispatchService {
       }
 
       this.logger.log(
-        `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId}`,
+        `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId} in city=${bookingCity || 'all'}`,
       );
 
-      // Find all online, approved technicians who possess THIS specific skill
-      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
-        where: {
-          isOnline: true,
-          onboardingStatus: {
-            in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
-          },
-          latitude: { not: null },
-          longitude: { not: null },
-          skills: {
-            some: {
-              id: categoryId,
-            },
+      // Multi-Tier Query: Online, approved, possesses specific category skill
+      // Dual-Lock: If booking city is known, filter at the database level where currentCity contains the city
+      const whereCondition: any = {
+        isOnline: true,
+        onboardingStatus: {
+          in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
+        },
+        latitude: { not: null },
+        longitude: { not: null },
+        skills: {
+          some: {
+            id: categoryId,
           },
         },
+      };
+
+      if (bookingCity) {
+        whereCondition.OR = [
+          { currentCity: { contains: bookingCity, mode: 'insensitive' } },
+          { currentCity: { equals: bookingCity, mode: 'insensitive' } },
+        ];
+      }
+
+      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
+        where: whereCondition,
         include: {
           user: true,
         },
@@ -114,20 +115,47 @@ export class DispatchService {
 
       const matches = [];
       for (const tech of eligibleTechnicians) {
-        const distance = getDistanceFromLatLonInKm(
+        // Strict Tier 1: Administrative City Lock
+        // A technician in Ahmedabad MUST NEVER receive a booking in Surat
+        if (bookingCity) {
+          if (!tech.currentCity || !isCityMatch(bookingCity, tech.currentCity)) {
+            this.logger.debug(
+              `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): city mismatch (booking=${bookingCity}, tech=${tech.currentCity ?? 'none'})`,
+            );
+            continue;
+          }
+        }
+
+        // Strict Tier 1b: State Lock (when both provided)
+        if (bookingState && tech.currentState) {
+          if (!isStateMatch(bookingState, tech.currentState)) {
+            this.logger.debug(
+              `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): state mismatch (booking=${bookingState}, tech=${tech.currentState})`,
+            );
+            continue;
+          }
+        }
+
+        // Strict Tier 2: Radial Proximity (Haversine distance <= 30km)
+        const distance = calculateHaversineDistanceKm(
           booking.serviceLatitude,
           booking.serviceLongitude,
-          tech.latitude!,
-          tech.longitude!,
+          tech.latitude,
+          tech.longitude,
         );
 
-        if (distance <= TECHNICIAN_DISPATCH_RADIUS_KM) {
-          matches.push({ tech, distance });
+        if (distance > TECHNICIAN_DISPATCH_RADIUS_KM) {
+          this.logger.debug(
+            `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): distance ${distance.toFixed(1)}km > ${TECHNICIAN_DISPATCH_RADIUS_KM}km limit`,
+          );
+          continue;
         }
+
+        matches.push({ tech, distance });
       }
 
       this.logger.log(
-        `[DispatchService] Found ${matches.length} eligible technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
+        `[DispatchService] Found ${matches.length} eligible technicians in ${bookingCity || 'region'} within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
       );
 
       for (const match of matches) {
@@ -206,6 +234,9 @@ export class DispatchService {
         // Only emit live socket modal/request events if technician is online
         if (match.tech.isOnline) {
           this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
+          this.realtimeService.emitToTechnician(match.tech.id, 'booking:incoming', payload);
+          this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:dispatch_offer', payload);
+          this.realtimeService.emitToTechnician(match.tech.id, 'booking:dispatch_offer', payload);
           this.realtimeService.emitNotification(match.tech.user.id, {
             id: dispatch.id,
             userId: match.tech.user.id,

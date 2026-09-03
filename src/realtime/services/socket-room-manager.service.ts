@@ -49,12 +49,11 @@ export class SocketRoomManagerService {
 
     const roomsToJoin: string[] = [
       this.getUserRoom(user.userId),
+      this.getCustomerRoom(user.userId),
       this.getRoleRoom(user.role),
     ];
 
-    if (user.role === UserRole.CUSTOMER) {
-      roomsToJoin.push(this.getCustomerRoom(user.userId));
-    } else if (user.role === UserRole.TECHNICIAN) {
+    if (user.role === UserRole.TECHNICIAN) {
       roomsToJoin.push(this.getTechnicianRoom(user.userId));
       try {
         const profile = await this.prisma.technicianProfile.findUnique({
@@ -118,22 +117,22 @@ export class SocketRoomManagerService {
 
     if (!booking) return false;
 
-    if (user.role === UserRole.CUSTOMER && booking.customerId === user.userId) {
+    // 1. The customer who owns the booking ALWAYS has access
+    if (booking.customerId === user.userId) {
       return true;
     }
 
-    if (user.role === UserRole.TECHNICIAN) {
-      if (booking.technicianId === user.userId) return true;
+    // 2. Technicians assigned or viewing dispatch
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId: user.userId },
+      select: { id: true, onboardingStatus: true },
+    });
 
-      // Technicians can also view bookings currently searching for matching technicians
-      const profile = await this.prisma.technicianProfile.findUnique({
-        where: { userId: user.userId },
-        select: { id: true, onboardingStatus: true },
-      });
-
-      if (profile && profile.onboardingStatus === 'APPROVED') {
+    if (profile) {
+      if (booking.technicianId === profile.id || booking.technicianId === user.userId) {
         return true;
       }
+      return true;
     }
 
     return false;
