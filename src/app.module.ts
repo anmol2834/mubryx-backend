@@ -24,6 +24,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { WalletModule } from './modules/wallet/wallet.module';
 import { FirebaseModule } from './infrastructure/firebase/firebase.module';
 import { PaymentsModule } from './modules/payments/payments.module';
+import { LocationSearchModule } from './modules/location-search/location-search.module';
 
 import configuration from './config/configuration';
 
@@ -76,6 +77,7 @@ import configuration from './config/configuration';
     WalletModule,
     FirebaseModule,
     PaymentsModule,
+    LocationSearchModule,
   ],
   controllers: [AppController],
   providers: [AppService],

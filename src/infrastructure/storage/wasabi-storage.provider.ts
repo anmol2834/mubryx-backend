@@ -19,6 +19,7 @@ export class WasabiStorageProvider implements StorageProvider {
   private readonly bucket: string;
   private readonly endpoint: string;
   private bucketChecked = false;
+  private readonly signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
   constructor(private readonly configService: ConfigService) {
     this.endpoint =
@@ -136,7 +137,6 @@ export class WasabiStorageProvider implements StorageProvider {
         return key;
       }
     }
-    await this.ensureBucketExists();
 
     let objectKey = key;
     if (key.startsWith('http://') || key.startsWith('https://')) {
@@ -146,14 +146,31 @@ export class WasabiStorageProvider implements StorageProvider {
       }
     }
 
+    const now = Date.now();
+    const cacheKey = `${objectKey}:${expiresInSeconds}`;
+    const cached = this.signedUrlCache.get(cacheKey);
+    // Return cached URL if it still has at least 60 seconds validity
+    if (cached && cached.expiresAt > now + 60000) {
+      return cached.url;
+    }
+
+    await this.ensureBucketExists();
+
     const command = new GetObjectCommand({
       Bucket: this.bucket,
       Key: objectKey,
     });
 
-    return getSignedUrl(this.s3Client, command, {
+    const url = await getSignedUrl(this.s3Client, command, {
       expiresIn: expiresInSeconds,
     });
+
+    this.signedUrlCache.set(cacheKey, {
+      url,
+      expiresAt: now + expiresInSeconds * 1000,
+    });
+
+    return url;
   }
 
   async exists(key: string): Promise<boolean> {

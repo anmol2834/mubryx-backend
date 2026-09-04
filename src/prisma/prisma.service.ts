@@ -16,7 +16,11 @@ export class PrismaService
   private readonly logger = new Logger(PrismaService.name);
 
   constructor() {
-    const connectionString = process.env.DATABASE_URL;
+    let connectionString = process.env.DATABASE_URL;
+    // Replace deprecated sslmode aliases ('require', 'prefer') with libpq compliant 'verify-full' for node pg
+    if (connectionString && connectionString.includes('sslmode=require')) {
+      connectionString = connectionString.replace('sslmode=require', 'sslmode=verify-full');
+    }
     const pool = new Pool({
       connectionString,
       ssl:

@@ -49,9 +49,14 @@ import { QUEUE_NAMES } from './queues.constants';
         }
       },
     }),
-    BullModule.registerQueue({
-      name: QUEUE_NAMES.INVOICE,
-    }),
+    BullModule.registerQueue(
+      {
+        name: QUEUE_NAMES.INVOICE,
+      },
+      {
+        name: QUEUE_NAMES.SEARCH_INDEXING,
+      },
+    ),
   ],
   exports: [BullModule],
 })
