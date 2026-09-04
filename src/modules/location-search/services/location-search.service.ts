@@ -73,17 +73,19 @@ export class LocationSearchService {
     }
 
     // 2. Candidate Retrieval
-    const candidates = await this.candidateSearch.searchCandidates(
-      processed,
-      userId,
-    );
-
-    // 3. Multi-Signal Ranking
-    const limit = dto.limit || LOCATION_SEARCH_CONSTANTS.DEFAULT_RESULT_LIMIT;
     const userLocation =
       dto.lat !== undefined && dto.lng !== undefined
         ? { lat: dto.lat, lng: dto.lng }
         : undefined;
+
+    const candidates = await this.candidateSearch.searchCandidates(
+      processed,
+      userId,
+      userLocation,
+    );
+
+    // 3. Multi-Signal Ranking
+    const limit = dto.limit || LOCATION_SEARCH_CONSTANTS.DEFAULT_RESULT_LIMIT;
 
     const ranked = this.rankingService.rank(
       candidates,

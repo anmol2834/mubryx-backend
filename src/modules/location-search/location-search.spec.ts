@@ -170,10 +170,11 @@ describe('LocationSearchModule', () => {
       );
       expect(place).toBeDefined();
       expect(place?.placeId).toBe('poi_joy_living_2_ahmedabad');
-      expect(place?.name).toBe('The Joy Living 2');
+      expect(place?.name).toBe('Joy Living 2 Boys Hostel');
       expect(place?.city).toBe('Ahmedabad');
-      expect(place?.latitude).toBe(23.0478);
-      expect(place?.longitude).toBe(72.5162);
+      expect(place?.latitude).toBe(23.0525467);
+      expect(place?.longitude).toBe(72.549965);
+      expect(place?.postalCode).toBe('380013');
     });
 
     it('should return null for unknown placeId', async () => {

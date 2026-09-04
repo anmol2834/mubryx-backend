@@ -8,20 +8,21 @@ import {
 import { LOCATION_SEARCH_CONSTANTS } from '../location-search.constants';
 
 // Seed representative high-quality POIs, PGs, and residential/commercial centers
+// Coordinates aligned with real-world Google Maps entities
 const SEED_PLACES: LocationCandidate[] = [
   {
     placeId: 'poi_joy_living_2_ahmedabad',
-    name: 'The Joy Living 2',
-    address: 'Near Sola Bridge, SG Highway, Thaltej, Ahmedabad, Gujarat',
+    name: 'Joy Living 2 Boys Hostel',
+    address: '238, CHAMUNDA NAGAR, E.CO.OFFICE, B/H-A, Sundar Nagar, Naranpura, Ahmedabad, Gujarat 380013',
     city: 'Ahmedabad',
     state: 'Gujarat',
-    postalCode: '380054',
+    postalCode: '380013',
     country: 'India',
-    latitude: 23.0478,
-    longitude: 72.5162,
-    type: 'pg',
-    popularity: 92,
-    quality: 95,
+    latitude: 23.0525467,
+    longitude: 72.549965,
+    type: 'hostel',
+    popularity: 95,
+    quality: 98,
   },
   {
     placeId: 'poi_joy_living_2_chennai',
@@ -124,6 +125,7 @@ export class CandidateSearchService {
   async searchCandidates(
     processedQuery: ProcessedQuery,
     userId?: string,
+    biasLocation?: { lat: number; lng: number },
   ): Promise<LocationCandidate[]> {
     const candidateLimit = this.config.get<number>(
       LOCATION_SEARCH_CONSTANTS.CANDIDATE_LIMIT_KEY,
@@ -191,11 +193,12 @@ export class CandidateSearchService {
       );
     }
 
-    // 3. Fallback to External Geocoding / Places Provider (Nominatim OpenStreetMap)
-    if (candidatesMap.size < 5 && processedQuery.normalizedQuery.length >= 2) {
+    // 3. Query External Geocoding & Places Providers (Google Places API primary, Nominatim fallback)
+    if (processedQuery.normalizedQuery.length >= 2) {
       try {
         const externalCandidates = await this.fetchExternalCandidates(
           processedQuery.rawQuery,
+          biasLocation,
         );
         for (const ext of externalCandidates) {
           if (!candidatesMap.has(ext.placeId)) {
@@ -214,7 +217,138 @@ export class CandidateSearchService {
 
   private async fetchExternalCandidates(
     query: string,
+    biasLocation?: { lat: number; lng: number },
   ): Promise<LocationCandidate[]> {
+    const googleApiKey = this.config.get<string>('GOOGLE_PLACES_API_KEY');
+
+    // 1. Primary: Google Places API (New v1) Autocomplete
+    if (googleApiKey) {
+      try {
+        const requestBody: any = {
+          input: query,
+          includedRegionCodes: ['in'],
+        };
+
+        if (biasLocation && typeof biasLocation.lat === 'number' && typeof biasLocation.lng === 'number') {
+          requestBody.locationBias = {
+            circle: {
+              center: {
+                latitude: biasLocation.lat,
+                longitude: biasLocation.lng,
+              },
+              radius: 50000.0,
+            },
+          };
+        }
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 4000);
+
+        const autoRes = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': googleApiKey,
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+
+        if (autoRes.ok) {
+          const autoData = await autoRes.json();
+          const suggestions = autoData.suggestions || [];
+
+          if (suggestions.length > 0) {
+            // Resolve exact coordinates for top suggestions in parallel with timeout
+            const resolvedCandidates = await Promise.all(
+              suggestions.slice(0, 5).map(async (s: any) => {
+                const p = s.placePrediction;
+                const placeId = p.placeId || (p.place ? p.place.replace('places/', '') : '');
+                if (!placeId) return null;
+
+                try {
+                  const detController = new AbortController();
+                  const detTimeout = setTimeout(() => detController.abort(), 3000);
+
+                  const detRes = await fetch(
+                    `https://places.googleapis.com/v1/places/${encodeURIComponent(
+                      placeId,
+                    )}?fields=id,displayName,formattedAddress,location,addressComponents`,
+                    {
+                      headers: { 'X-Goog-Api-Key': googleApiKey },
+                      signal: detController.signal,
+                    },
+                  );
+                  clearTimeout(detTimeout);
+
+                  if (detRes.ok) {
+                    const d = await detRes.json();
+                    if (d && d.location?.latitude && d.location?.longitude) {
+                      const comps = d.addressComponents || [];
+                      const getComp = (type: string) => {
+                        const found = comps.find((c: any) => c.types?.includes(type));
+                        return found?.longText || found?.shortText || '';
+                      };
+
+                      const city =
+                        getComp('locality') ||
+                        getComp('administrative_area_level_3') ||
+                        getComp('sublocality_level_1') ||
+                        '';
+                      const state = getComp('administrative_area_level_1') || '';
+                      const postalCode = getComp('postal_code') || '';
+                      const name = d.displayName?.text || p.structuredFormat?.mainText?.text || query;
+                      const address = d.formattedAddress || p.text?.text || '';
+
+                      return {
+                        placeId,
+                        name,
+                        address,
+                        city: city || undefined,
+                        state: state || undefined,
+                        postalCode: postalCode || undefined,
+                        country: 'India',
+                        latitude: d.location.latitude,
+                        longitude: d.location.longitude,
+                        type: 'poi' as const,
+                        popularity: 90,
+                        quality: 95,
+                      };
+                    }
+                  }
+                } catch {
+                  // Fall through to prediction format if details timeout
+                }
+
+                // If details resolution failed or timed out, return prediction metadata
+                return {
+                  placeId,
+                  name: p.structuredFormat?.mainText?.text || query,
+                  address: p.text?.text || `${p.structuredFormat?.mainText?.text || ''}, ${p.structuredFormat?.secondaryText?.text || ''}`,
+                  city: biasLocation ? undefined : undefined,
+                  state: undefined,
+                  postalCode: undefined,
+                  country: 'India',
+                  latitude: biasLocation?.lat || 23.0225,
+                  longitude: biasLocation?.lng || 72.5714,
+                  type: 'poi' as const,
+                  popularity: 80,
+                  quality: 85,
+                };
+              }),
+            );
+
+            const filtered = resolvedCandidates.filter(Boolean) as LocationCandidate[];
+            if (filtered.length > 0) return filtered;
+          }
+        }
+      } catch (googleErr: any) {
+        this.logger.warn(`Google Places candidate search error: ${googleErr?.message}`);
+      }
+    }
+
+    // 2. Secondary Fallback: Nominatim OpenStreetMap
     const searchUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
       query,
     )}&countrycodes=in&addressdetails=1&limit=15`;
@@ -269,7 +403,7 @@ export class CandidateSearchService {
 
   /**
    * Retrieves full candidate details directly by its unique place ID.
-   * Checks SEED_PLACES first, then customer saved addresses, then Nominatim OSM if applicable.
+   * Checks SEED_PLACES first, then customer saved addresses, then Google Places Details API, then Nominatim OSM.
    */
   async getPlaceById(
     placeId: string,
@@ -309,7 +443,64 @@ export class CandidateSearchService {
       }
     }
 
-    // 3. Nominatim OSM match (nom_<osm_place_id>)
+    // 3. Google Places Details API (for Google Place IDs)
+    const googleApiKey = this.config.get<string>('GOOGLE_PLACES_API_KEY');
+    if (googleApiKey && !placeId.startsWith('nom_') && !placeId.startsWith('user_addr_')) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 4000);
+
+        const url = `https://places.googleapis.com/v1/places/${encodeURIComponent(
+          placeId,
+        )}?fields=id,displayName,formattedAddress,location,addressComponents`;
+
+        const res = await fetch(url, {
+          headers: { 'X-Goog-Api-Key': googleApiKey },
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+
+        if (res.ok) {
+          const d = await res.json();
+          if (d && d.location?.latitude && d.location?.longitude) {
+            const comps = d.addressComponents || [];
+            const getComp = (type: string) => {
+              const found = comps.find((c: any) => c.types?.includes(type));
+              return found?.longText || found?.shortText || '';
+            };
+
+            const city =
+              getComp('locality') ||
+              getComp('administrative_area_level_3') ||
+              getComp('sublocality_level_1') ||
+              '';
+            const state = getComp('administrative_area_level_1') || '';
+            const postalCode = getComp('postal_code') || '';
+            const name = d.displayName?.text || 'Location';
+            const formattedAddress = d.formattedAddress || name;
+
+            return {
+              placeId,
+              name,
+              address: formattedAddress,
+              city: city || undefined,
+              state: state || undefined,
+              postalCode: postalCode || undefined,
+              country: 'India',
+              latitude: d.location.latitude,
+              longitude: d.location.longitude,
+              type: 'poi',
+              popularity: 95,
+              quality: 98,
+            };
+          }
+        }
+      } catch (gErr: any) {
+        this.logger.warn(`Failed to resolve Google Place ID ${placeId}: ${gErr?.message}`);
+      }
+    }
+
+    // 4. Nominatim OSM match (nom_<osm_place_id>)
     if (placeId.startsWith('nom_')) {
       const osmPlaceId = placeId.replace('nom_', '');
       try {
