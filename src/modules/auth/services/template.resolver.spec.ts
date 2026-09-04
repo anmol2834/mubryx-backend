@@ -15,9 +15,9 @@ describe('TemplateResolver', () => {
           useValue: {
             get: jest.fn((key: string) => {
               const mockEnv: Record<string, string> = {
-                'TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN': 'MBX_CUST_LOGIN',
-                'TWOFACTOR_TEMPLATE_ADMIN_LOGIN': 'MBX_ADMIN_LOGIN',
-                'TWOFACTOR_TEMPLATE_TECHNICIAN_LOGIN': 'MBX_TECH_LOGIN',
+                TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN: 'MBX_CUST_LOGIN',
+                TWOFACTOR_TEMPLATE_ADMIN_LOGIN: 'MBX_ADMIN_LOGIN',
+                TWOFACTOR_TEMPLATE_TECHNICIAN_LOGIN: 'MBX_TECH_LOGIN',
               };
               return mockEnv[key];
             }),
@@ -47,11 +47,15 @@ describe('TemplateResolver', () => {
   });
 
   it('should throw an error for unsupported combinations', () => {
-    expect(() => resolver.resolve('CUSTOMER', 'REGISTRATION')).toThrow(/not configured/);
+    expect(() => resolver.resolve('CUSTOMER', 'REGISTRATION')).toThrow(
+      /not configured/,
+    );
   });
 
   it('should throw an error if configuration is missing entirely', () => {
     jest.spyOn(configService, 'get').mockReturnValue(undefined);
-    expect(() => resolver.resolve('CUSTOMER', 'LOGIN')).toThrow(/not configured/);
+    expect(() => resolver.resolve('CUSTOMER', 'LOGIN')).toThrow(
+      /not configured/,
+    );
   });
 });

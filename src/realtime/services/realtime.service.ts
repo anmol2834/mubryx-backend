@@ -2,8 +2,15 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Server } from 'socket.io';
 import { SocketRoomManagerService } from './socket-room-manager.service';
 import { RealtimeEventDto } from '../dto/realtime-event.dto';
-import { RealtimeEventName, REALTIME_EVENTS } from '../constants/realtime-events.constant';
-import { BookingEventPayload, NotificationPayload, TechnicianLocationPayload } from '../interfaces/realtime.interface';
+import {
+  RealtimeEventName,
+  REALTIME_EVENTS,
+} from '../constants/realtime-events.constant';
+import {
+  BookingEventPayload,
+  NotificationPayload,
+  TechnicianLocationPayload,
+} from '../interfaces/realtime.interface';
 import { UserRole } from '../../generated/prisma/client';
 
 @Injectable()
@@ -38,7 +45,11 @@ export class RealtimeService {
   /**
    * Emits an event to a specific customer.
    */
-  emitToCustomer(customerId: string, event: RealtimeEventName, data: any): void {
+  emitToCustomer(
+    customerId: string,
+    event: RealtimeEventName,
+    data: any,
+  ): void {
     const room = this.roomManager.getCustomerRoom(customerId);
     this.emitToRoom(room, event, data);
     const userRoom = this.roomManager.getUserRoom(customerId);
@@ -48,7 +59,11 @@ export class RealtimeService {
   /**
    * Emits an event to a specific technician.
    */
-  emitToTechnician(technicianId: string, event: RealtimeEventName, data: any): void {
+  emitToTechnician(
+    technicianId: string,
+    event: RealtimeEventName,
+    data: any,
+  ): void {
     const room = this.roomManager.getTechnicianRoom(technicianId);
     this.emitToRoom(room, event, data);
     const userRoom = this.roomManager.getUserRoom(technicianId);
@@ -95,7 +110,11 @@ export class RealtimeService {
    * Emits booking lifecycle events to customer, assigned technician, booking room, and admins.
    * Emits once to the combined room array so Socket.IO natively deduplicates sockets in multiple rooms.
    */
-  emitBookingEvent(bookingId: string, event: RealtimeEventName, payload: BookingEventPayload): void {
+  emitBookingEvent(
+    bookingId: string,
+    event: RealtimeEventName,
+    payload: BookingEventPayload,
+  ): void {
     try {
       const envelope = RealtimeEventDto.create(event, payload);
       const rooms = new Set<string>();
@@ -114,8 +133,12 @@ export class RealtimeService {
         rooms.add(this.roomManager.getTechnicianRoom(payload.technicianId));
       }
       if ((payload as any).technicianUserId) {
-        rooms.add(this.roomManager.getTechnicianRoom((payload as any).technicianUserId));
-        rooms.add(this.roomManager.getUserRoom((payload as any).technicianUserId));
+        rooms.add(
+          this.roomManager.getTechnicianRoom((payload as any).technicianUserId),
+        );
+        rooms.add(
+          this.roomManager.getUserRoom((payload as any).technicianUserId),
+        );
       }
 
       // 4. Target admin room
@@ -125,9 +148,14 @@ export class RealtimeService {
       // Exactly ONE packet is delivered to each unique connected client!
       this.emitToRooms(Array.from(rooms), event, envelope);
 
-      this.logger.log(`[RealtimeService] Emitted booking event '${event}' for bookingId=${bookingId} (Number=${payload.bookingNumber}) to rooms: [${Array.from(rooms).join(', ')}]`);
+      this.logger.log(
+        `[RealtimeService] Emitted booking event '${event}' for bookingId=${bookingId} (Number=${payload.bookingNumber}) to rooms: [${Array.from(rooms).join(', ')}]`,
+      );
     } catch (err: any) {
-      this.logger.error(`[RealtimeService] Failed to emit booking event '${event}' for bookingId=${bookingId}`, err?.stack);
+      this.logger.error(
+        `[RealtimeService] Failed to emit booking event '${event}' for bookingId=${bookingId}`,
+        err?.stack,
+      );
     }
   }
 
@@ -136,11 +164,19 @@ export class RealtimeService {
    */
   emitNotification(userId: string, notification: NotificationPayload): void {
     try {
-      const envelope = RealtimeEventDto.create(REALTIME_EVENTS.NOTIFICATION.CREATED, notification);
+      const envelope = RealtimeEventDto.create(
+        REALTIME_EVENTS.NOTIFICATION.CREATED,
+        notification,
+      );
       this.emitToUser(userId, REALTIME_EVENTS.NOTIFICATION.CREATED, envelope);
-      this.logger.log(`[RealtimeService] Emitted notification to userId=${userId}`);
+      this.logger.log(
+        `[RealtimeService] Emitted notification to userId=${userId}`,
+      );
     } catch (err: any) {
-      this.logger.error(`[RealtimeService] Failed to emit notification to userId=${userId}`, err?.stack);
+      this.logger.error(
+        `[RealtimeService] Failed to emit notification to userId=${userId}`,
+        err?.stack,
+      );
     }
   }
 
@@ -149,27 +185,49 @@ export class RealtimeService {
    */
   emitTechnicianLocation(payload: TechnicianLocationPayload): void {
     try {
-      const envelope = RealtimeEventDto.create(REALTIME_EVENTS.TECHNICIAN.LOCATION_UPDATED, payload);
-      this.emitToBooking(payload.bookingId, REALTIME_EVENTS.TECHNICIAN.LOCATION_UPDATED, envelope);
+      const envelope = RealtimeEventDto.create(
+        REALTIME_EVENTS.TECHNICIAN.LOCATION_UPDATED,
+        payload,
+      );
+      this.emitToBooking(
+        payload.bookingId,
+        REALTIME_EVENTS.TECHNICIAN.LOCATION_UPDATED,
+        envelope,
+      );
       this.emitToAdmins(REALTIME_EVENTS.TECHNICIAN.LOCATION_UPDATED, envelope);
     } catch (err: any) {
-      this.logger.error(`[RealtimeService] Failed to emit technician location for bookingId=${payload.bookingId}`, err?.stack);
+      this.logger.error(
+        `[RealtimeService] Failed to emit technician location for bookingId=${payload.bookingId}`,
+        err?.stack,
+      );
     }
   }
 
   // ─── Internal Transport Execution ──────────────────────────────────────────
 
-  private emitToRooms(rooms: string | string[], event: string, data: any): void {
+  private emitToRooms(
+    rooms: string | string[],
+    event: string,
+    data: any,
+  ): void {
     if (!this.server) {
-      this.logger.warn(`[RealtimeService] Cannot emit event '${event}': Socket.IO server not initialized`);
+      this.logger.warn(
+        `[RealtimeService] Cannot emit event '${event}': Socket.IO server not initialized`,
+      );
       return;
     }
 
     try {
-      const envelope = data instanceof RealtimeEventDto ? data : RealtimeEventDto.create(event, data);
+      const envelope =
+        data instanceof RealtimeEventDto
+          ? data
+          : RealtimeEventDto.create(event, data);
       this.server.to(rooms).emit(event, envelope);
     } catch (err: any) {
-      this.logger.error(`[RealtimeService] Error emitting event '${event}'`, err?.stack);
+      this.logger.error(
+        `[RealtimeService] Error emitting event '${event}'`,
+        err?.stack,
+      );
     }
   }
 

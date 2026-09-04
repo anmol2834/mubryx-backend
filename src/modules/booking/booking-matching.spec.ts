@@ -90,8 +90,12 @@ describe('Multi-Service Technician Matching & Assignment', () => {
         {
           provide: STORAGE_PROVIDER,
           useValue: {
-            getSignedUrl: jest.fn().mockResolvedValue('https://storage.example.com/photo.jpg'),
-            getPresignedUrl: jest.fn().mockResolvedValue('https://storage.example.com/photo.jpg'),
+            getSignedUrl: jest
+              .fn()
+              .mockResolvedValue('https://storage.example.com/photo.jpg'),
+            getPresignedUrl: jest
+              .fn()
+              .mockResolvedValue('https://storage.example.com/photo.jpg'),
             upload: jest.fn(),
             delete: jest.fn(),
           },
@@ -319,8 +323,8 @@ describe('Multi-Service Technician Matching & Assignment', () => {
           currentCity: 'Surat',
           currentState: 'Gujarat',
           isOnline: true,
-          latitude: 21.1800,
-          longitude: 72.8400,
+          latitude: 21.18,
+          longitude: 72.84,
           user: { id: 'user-tech-surat' },
         },
       ]);
@@ -385,8 +389,8 @@ describe('Multi-Service Technician Matching & Assignment', () => {
           fullName: 'Far Away Tech',
           currentCity: 'Ahmedabad',
           currentState: 'Gujarat',
-          latitude: 23.6000,
-          longitude: 73.2000, // ~75km away
+          latitude: 23.6,
+          longitude: 73.2, // ~75km away
           user: { id: 'user-tech-far' },
         },
       ]);
@@ -445,10 +449,17 @@ describe('Multi-Service Technician Matching & Assignment', () => {
 
       prisma.bookingDispatch.findMany.mockResolvedValue([mockDispatch]);
 
-      const result = await assignmentService.acceptBooking('user-tech-ac', 'item-ac');
+      const result = await assignmentService.acceptBooking(
+        'user-tech-ac',
+        'item-ac',
+      );
 
       // Verify wallet check for item line total
-      expect(walletService.validateEligibility).toHaveBeenCalledWith('tech-ac-id', 100, prisma);
+      expect(walletService.validateEligibility).toHaveBeenCalledWith(
+        'tech-ac-id',
+        100,
+        prisma,
+      );
 
       // Verify booking item was updated
       expect(prisma.bookingItem.updateMany).toHaveBeenCalledWith(
@@ -557,7 +568,10 @@ describe('Multi-Service Technician Matching & Assignment', () => {
         status: 'OFFERED',
       });
 
-      const res = await assignmentService.rejectBooking('user-tech-1', 'item-1');
+      const res = await assignmentService.rejectBooking(
+        'user-tech-1',
+        'item-1',
+      );
       expect(res).toEqual({ success: true });
 
       expect(prisma.bookingDispatch.update).toHaveBeenCalledWith(

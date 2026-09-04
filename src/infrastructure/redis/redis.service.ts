@@ -1,4 +1,9 @@
-import { Injectable, OnModuleDestroy, OnModuleInit, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  OnModuleDestroy,
+  OnModuleInit,
+  Logger,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 @Injectable()
@@ -10,20 +15,29 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     const url = this.config.get<string>('REDIS_URL');
-    console.log('--- REDIS URL ---', url);
-    
+    if (url && url !== 'mock') {
+      try {
+        const parsed = new URL(url);
+        this.logger.log(
+          `Redis configuration loaded (host: ${parsed.hostname}:${parsed.port || '6379'}, tls: ${parsed.protocol === 'rediss:' ? 'enabled' : 'disabled'})`,
+        );
+      } catch {
+        this.logger.log('Redis configuration loaded');
+      }
+    }
+
     if (url === 'mock') {
       this.logger.warn('Using ioredis-mock because REDIS_URL is mock');
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const RedisMock = require('ioredis-mock');
-      this.client = new (RedisMock as any)();
+      this.client = new RedisMock();
     } else {
       this.client = new Redis(url as string, {
         lazyConnect: false,
         enableReadyCheck: true,
         maxRetriesPerRequest: 3,
         tls: { rejectUnauthorized: false }, // Explicitly allow Upstash TLS
-        family: 4 // Force IPv4 to avoid Upstash IPv6 resolution issues
+        family: 4, // Force IPv4 to avoid Upstash IPv6 resolution issues
       });
     }
 

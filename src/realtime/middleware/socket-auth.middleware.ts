@@ -20,15 +20,23 @@ export class SocketAuthMiddleware {
         const token = this.extractToken(socket);
 
         if (!token) {
-          this.logger.warn(`[SocketAuthMiddleware] Authentication failed for socket ${socket.id}: No token provided`);
-          return next(new Error('Unauthorized: Authentication token is required'));
+          this.logger.warn(
+            `[SocketAuthMiddleware] Authentication failed for socket ${socket.id}: No token provided`,
+          );
+          return next(
+            new Error('Unauthorized: Authentication token is required'),
+          );
         }
 
-        const secret = this.configService.get<string>('jwt.accessSecret') || 'default-secret';
+        const secret =
+          this.configService.get<string>('jwt.accessSecret') ||
+          'default-secret';
         const payload = this.jwtService.verify(token, { secret });
 
         if (!payload || !payload.sub || !payload.role) {
-          this.logger.warn(`[SocketAuthMiddleware] Authentication failed for socket ${socket.id}: Invalid payload`);
+          this.logger.warn(
+            `[SocketAuthMiddleware] Authentication failed for socket ${socket.id}: Invalid payload`,
+          );
           return next(new Error('Unauthorized: Invalid token structure'));
         }
 
@@ -39,8 +47,14 @@ export class SocketAuthMiddleware {
         });
 
         if (!user || !user.isActive) {
-          this.logger.warn(`[SocketAuthMiddleware] Authentication failed for socket ${socket.id}: User ${payload.sub} inactive or not found`);
-          return next(new Error('Unauthorized: User account is inactive or no longer exists'));
+          this.logger.warn(
+            `[SocketAuthMiddleware] Authentication failed for socket ${socket.id}: User ${payload.sub} inactive or not found`,
+          );
+          return next(
+            new Error(
+              'Unauthorized: User account is inactive or no longer exists',
+            ),
+          );
         }
 
         // Attach trusted server identity to socket context
@@ -53,11 +67,17 @@ export class SocketAuthMiddleware {
           },
         };
 
-        this.logger.log(`[SocketAuthMiddleware] Socket ${socket.id} authenticated successfully for user=${user.id} role=${user.role}`);
+        this.logger.log(
+          `[SocketAuthMiddleware] Socket ${socket.id} authenticated successfully for user=${user.id} role=${user.role}`,
+        );
         return next();
       } catch (err: any) {
-        this.logger.warn(`[SocketAuthMiddleware] JWT verification failed for socket ${socket.id}: ${err.message}`);
-        return next(new Error('Unauthorized: Authentication token is invalid or expired'));
+        this.logger.warn(
+          `[SocketAuthMiddleware] JWT verification failed for socket ${socket.id}: ${err.message}`,
+        );
+        return next(
+          new Error('Unauthorized: Authentication token is invalid or expired'),
+        );
       }
     };
   }
@@ -66,7 +86,9 @@ export class SocketAuthMiddleware {
     // 1. Check handshake.auth.token
     if (socket.handshake.auth && socket.handshake.auth.token) {
       const rawToken = socket.handshake.auth.token;
-      return rawToken.startsWith('Bearer ') ? rawToken.slice(7).trim() : rawToken.trim();
+      return rawToken.startsWith('Bearer ')
+        ? rawToken.slice(7).trim()
+        : rawToken.trim();
     }
 
     // 2. Check handshake.headers.authorization
@@ -76,7 +98,10 @@ export class SocketAuthMiddleware {
     }
 
     // 3. Check handshake.query.token
-    if (socket.handshake.query && typeof socket.handshake.query.token === 'string') {
+    if (
+      socket.handshake.query &&
+      typeof socket.handshake.query.token === 'string'
+    ) {
       return socket.handshake.query.token.trim();
     }
 

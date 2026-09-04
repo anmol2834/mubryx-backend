@@ -48,10 +48,17 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = exception.message;
       }
     } else if (exception instanceof Error) {
-      this.logger.error(`Unhandled error: ${exception.message}`, exception.stack);
+      this.logger.error(
+        `Unhandled error: ${exception.message}`,
+        exception.stack,
+      );
     }
 
-    if (!isProduction && exception instanceof Error && status === HttpStatus.INTERNAL_SERVER_ERROR) {
+    if (
+      !isProduction &&
+      exception instanceof Error &&
+      status === HttpStatus.INTERNAL_SERVER_ERROR
+    ) {
       this.logger.error(exception.stack);
     }
 

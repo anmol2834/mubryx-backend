@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateAddressDto, UpdateAddressDto } from './dto/address.dto';
 
@@ -12,10 +16,7 @@ export class AddressesService {
   async getAddresses(customerId: string) {
     return this.prisma.customerAddress.findMany({
       where: { customerId },
-      orderBy: [
-        { isDefault: 'desc' },
-        { createdAt: 'desc' },
-      ],
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
     });
   }
 
@@ -48,7 +49,11 @@ export class AddressesService {
         where: { customerId },
       });
 
-      const shouldBeDefault = dto.isDefault || existingCount === 0 || existingForTag?.isDefault || false;
+      const shouldBeDefault =
+        dto.isDefault ||
+        existingCount === 0 ||
+        existingForTag?.isDefault ||
+        false;
 
       if (shouldBeDefault) {
         // Clear previous default
@@ -95,7 +100,11 @@ export class AddressesService {
   /**
    * Update an existing customer address.
    */
-  async updateAddress(customerId: string, addressId: string, dto: UpdateAddressDto) {
+  async updateAddress(
+    customerId: string,
+    addressId: string,
+    dto: UpdateAddressDto,
+  ) {
     const address = await this.prisma.customerAddress.findUnique({
       where: { id: addressId },
     });
@@ -117,13 +126,18 @@ export class AddressesService {
         data: {
           label: dto.label ?? address.label,
           completeAddress: dto.completeAddress ?? address.completeAddress,
-          landmark: dto.landmark !== undefined ? dto.landmark : address.landmark,
+          landmark:
+            dto.landmark !== undefined ? dto.landmark : address.landmark,
           city: dto.city ?? address.city,
           state: dto.state ?? address.state,
-          postalCode: dto.postalCode !== undefined ? dto.postalCode : address.postalCode,
-          latitude: dto.latitude !== undefined ? dto.latitude : address.latitude,
-          longitude: dto.longitude !== undefined ? dto.longitude : address.longitude,
-          isDefault: dto.isDefault !== undefined ? dto.isDefault : address.isDefault,
+          postalCode:
+            dto.postalCode !== undefined ? dto.postalCode : address.postalCode,
+          latitude:
+            dto.latitude !== undefined ? dto.latitude : address.latitude,
+          longitude:
+            dto.longitude !== undefined ? dto.longitude : address.longitude,
+          isDefault:
+            dto.isDefault !== undefined ? dto.isDefault : address.isDefault,
         },
       });
     });

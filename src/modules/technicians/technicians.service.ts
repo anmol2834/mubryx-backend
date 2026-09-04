@@ -14,11 +14,12 @@ import {
   isCityMatch,
   isStateMatch,
 } from '../../common/utils/geo.util';
-import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
-import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
 import {
-  TechnicianVerifyOtpDto,
-} from './dto/auth.dto';
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../infrastructure/storage/storage.provider';
+import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
+import { TechnicianVerifyOtpDto } from './dto/auth.dto';
 import {
   UpdateBasicInfoDto,
   UpdateSkillsDto,
@@ -43,7 +44,11 @@ export class TechniciansService {
       throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    const result = await this.otpService.requestOtp(normalizedPhone, 'TECHNICIAN', 'LOGIN');
+    const result = await this.otpService.requestOtp(
+      normalizedPhone,
+      'TECHNICIAN',
+      'LOGIN',
+    );
     return {
       message: 'OTP sent successfully',
       phone: normalizedPhone,
@@ -92,8 +97,8 @@ export class TechniciansService {
           wallet: {
             create: {
               availableBalance: 0.0,
-            }
-          }
+            },
+          },
         },
       });
     }
@@ -142,8 +147,8 @@ export class TechniciansService {
           wallet: {
             create: {
               availableBalance: 0,
-            }
-          }
+            },
+          },
         },
         include: {
           documents: true,
@@ -156,11 +161,11 @@ export class TechniciansService {
       });
     }
 
-
     let signedProfilePhoto = profile.profilePhoto;
     if (signedProfilePhoto) {
       try {
-        signedProfilePhoto = await this.storageProvider.getSignedUrl(signedProfilePhoto);
+        signedProfilePhoto =
+          await this.storageProvider.getSignedUrl(signedProfilePhoto);
       } catch (err) {
         // Fallback to original url if signing fails
       }
@@ -187,26 +192,37 @@ export class TechniciansService {
     const activeJobs = await this.prisma.booking.findMany({
       where: {
         technicianId: profile.id,
-        status: { in: ['TECHNICIAN_ACCEPTED', 'TECHNICIAN_ON_THE_WAY', 'TECHNICIAN_ARRIVED', 'SERVICE_STARTED'] },
+        status: {
+          in: [
+            'TECHNICIAN_ACCEPTED',
+            'TECHNICIAN_ON_THE_WAY',
+            'TECHNICIAN_ARRIVED',
+            'SERVICE_STARTED',
+          ],
+        },
       },
       include: {
         customer: { select: { name: true, phone: true } },
         address: true,
         items: { include: { service: true } },
-      }
+      },
     });
 
     const statusPriority: Record<string, number> = {
-      'SERVICE_STARTED': 4,
-      'TECHNICIAN_ARRIVED': 3,
-      'TECHNICIAN_ON_THE_WAY': 2,
-      'TECHNICIAN_ACCEPTED': 1,
+      SERVICE_STARTED: 4,
+      TECHNICIAN_ARRIVED: 3,
+      TECHNICIAN_ON_THE_WAY: 2,
+      TECHNICIAN_ACCEPTED: 1,
     };
 
     activeJobs.sort((a, b) => {
-      const diff = (statusPriority[b.status] || 0) - (statusPriority[a.status] || 0);
+      const diff =
+        (statusPriority[b.status] || 0) - (statusPriority[a.status] || 0);
       if (diff !== 0) return diff;
-      return new Date(a.scheduledAt || 0).getTime() - new Date(b.scheduledAt || 0).getTime();
+      return (
+        new Date(a.scheduledAt || 0).getTime() -
+        new Date(b.scheduledAt || 0).getTime()
+      );
     });
 
     const activeJob = activeJobs[0] || null;
@@ -224,7 +240,7 @@ export class TechniciansService {
         customer: { select: { name: true, phone: true } },
         address: true,
         items: { include: { service: true } },
-      }
+      },
     });
 
     const unreadNotifications = await this.prisma.notification.count({
@@ -274,7 +290,14 @@ export class TechniciansService {
     const activeJob = await this.prisma.booking.findFirst({
       where: {
         technicianId: profile.id,
-        status: { in: ['SERVICE_STARTED', 'TECHNICIAN_ARRIVED', 'TECHNICIAN_ON_THE_WAY', 'TECHNICIAN_ACCEPTED'] },
+        status: {
+          in: [
+            'SERVICE_STARTED',
+            'TECHNICIAN_ARRIVED',
+            'TECHNICIAN_ON_THE_WAY',
+            'TECHNICIAN_ACCEPTED',
+          ],
+        },
       },
       orderBy: { scheduledAt: 'asc' },
       include: {
@@ -304,7 +327,15 @@ export class TechniciansService {
     const activeAssignedCount = await this.prisma.booking.count({
       where: {
         technicianId: profile.id,
-        status: { in: ['TECHNICIAN_ASSIGNED', 'TECHNICIAN_ACCEPTED', 'TECHNICIAN_ON_THE_WAY', 'TECHNICIAN_ARRIVED', 'SERVICE_STARTED'] },
+        status: {
+          in: [
+            'TECHNICIAN_ASSIGNED',
+            'TECHNICIAN_ACCEPTED',
+            'TECHNICIAN_ON_THE_WAY',
+            'TECHNICIAN_ARRIVED',
+            'SERVICE_STARTED',
+          ],
+        },
       },
     });
 
@@ -340,7 +371,8 @@ export class TechniciansService {
       this.getEarnings(userId),
     ]);
 
-    const todayEarnings = earningsRes?.summary?.today ?? performance.todayEarnings;
+    const todayEarnings =
+      earningsRes?.summary?.today ?? performance.todayEarnings;
 
     return {
       earnings: todayEarnings,
@@ -351,7 +383,6 @@ export class TechniciansService {
       totalJobs: performance.jobsCompleted,
     };
   }
-
 
   async getPerformance(userId: string) {
     // Resolve technician profile ID from userId (JWT subject)
@@ -399,10 +430,15 @@ export class TechniciansService {
       },
       _sum: { amount: true },
     });
-    const totalEarnings = Math.round((earningsResult._sum.amount ?? 0) * 100) / 100;
+    const totalEarnings =
+      Math.round((earningsResult._sum.amount ?? 0) * 100) / 100;
 
     // ── Today's Earnings (Daily, from completed bookings today) ──────────────────
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
     const todayEarningsResult = await this.prisma.walletTransaction.aggregate({
       where: {
         wallet: { technicianId },
@@ -411,38 +447,41 @@ export class TechniciansService {
       },
       _sum: { amount: true },
     });
-    const todayEarnings = Math.round((todayEarningsResult._sum.amount ?? 0) * 100) / 100;
+    const todayEarnings =
+      Math.round((todayEarningsResult._sum.amount ?? 0) * 100) / 100;
 
     // ── Acceptance Rate (Last 30 days) ────────────────────────────────────────
     // Denominator: dispatches with terminal outcomes that the technician was
     // responsible for: ACCEPTED, REJECTED, EXPIRED.
     // SUPERSEDED means another tech accepted first — not the technician's fault,
     // so we exclude SUPERSEDED from the denominator.
-    const [acceptedDispatches, rejectedDispatches, expiredDispatches] = await Promise.all([
-      this.prisma.bookingDispatch.count({
-        where: {
-          technicianId,
-          status: 'ACCEPTED',
-          createdAt: { gte: last30DaysStart },
-        },
-      }),
-      this.prisma.bookingDispatch.count({
-        where: {
-          technicianId,
-          status: 'REJECTED',
-          createdAt: { gte: last30DaysStart },
-        },
-      }),
-      this.prisma.bookingDispatch.count({
-        where: {
-          technicianId,
-          status: 'EXPIRED',
-          createdAt: { gte: last30DaysStart },
-        },
-      }),
-    ]);
+    const [acceptedDispatches, rejectedDispatches, expiredDispatches] =
+      await Promise.all([
+        this.prisma.bookingDispatch.count({
+          where: {
+            technicianId,
+            status: 'ACCEPTED',
+            createdAt: { gte: last30DaysStart },
+          },
+        }),
+        this.prisma.bookingDispatch.count({
+          where: {
+            technicianId,
+            status: 'REJECTED',
+            createdAt: { gte: last30DaysStart },
+          },
+        }),
+        this.prisma.bookingDispatch.count({
+          where: {
+            technicianId,
+            status: 'EXPIRED',
+            createdAt: { gte: last30DaysStart },
+          },
+        }),
+      ]);
 
-    const totalEligibleDispatches = acceptedDispatches + rejectedDispatches + expiredDispatches;
+    const totalEligibleDispatches =
+      acceptedDispatches + rejectedDispatches + expiredDispatches;
     const acceptanceRate =
       totalEligibleDispatches > 0
         ? Math.round((acceptedDispatches / totalEligibleDispatches) * 100)
@@ -523,7 +562,8 @@ export class TechniciansService {
       });
     }
 
-    const contactToSave = dto.contact || profile.contact || profile.user?.phone || null;
+    const contactToSave =
+      dto.contact || profile.contact || profile.user?.phone || null;
 
     return this.prisma.technicianProfile.update({
       where: { userId },
@@ -544,11 +584,15 @@ export class TechniciansService {
     documentType: DocumentType,
     fileData: { buffer: Buffer; filename: string; mimetype: string },
   ) {
-    const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+    });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
-    if (!documentType) throw new BadRequestException('documentType is required');
-    if (!fileData || !fileData.buffer) throw new BadRequestException('File payload is missing');
+    if (!documentType)
+      throw new BadRequestException('documentType is required');
+    if (!fileData || !fileData.buffer)
+      throw new BadRequestException('File payload is missing');
 
     const ext = fileData.filename.split('.').pop() || 'png';
     const objectKey = `technicians/${profile.id}/documents/${documentType}_${Date.now()}.${ext}`;
@@ -566,8 +610,12 @@ export class TechniciansService {
       });
 
       if (existingDoc) {
-        await this.storageProvider.delete(existingDoc.objectKey).catch(() => null);
-        await this.prisma.technicianDocument.delete({ where: { id: existingDoc.id } });
+        await this.storageProvider
+          .delete(existingDoc.objectKey)
+          .catch(() => null);
+        await this.prisma.technicianDocument.delete({
+          where: { id: existingDoc.id },
+        });
       }
 
       const newDoc = await this.prisma.technicianDocument.create({
@@ -594,10 +642,13 @@ export class TechniciansService {
     userId: string,
     fileData: { buffer: Buffer; filename: string; mimetype: string },
   ) {
-    const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+    });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
-    if (!fileData || !fileData.buffer) throw new BadRequestException('File payload is missing');
+    if (!fileData || !fileData.buffer)
+      throw new BadRequestException('File payload is missing');
 
     const ext = fileData.filename.split('.').pop() || 'png';
     const objectKey = `technicians/${profile.id}/photo_${Date.now()}.${ext}`;
@@ -610,7 +661,9 @@ export class TechniciansService {
 
     try {
       if (profile.profilePhoto) {
-        await this.storageProvider.delete(profile.profilePhoto).catch(() => null);
+        await this.storageProvider
+          .delete(profile.profilePhoto)
+          .catch(() => null);
       }
 
       return await this.prisma.technicianProfile.update({
@@ -629,7 +682,9 @@ export class TechniciansService {
   }
 
   async updateSkills(userId: string, dto: UpdateSkillsDto) {
-    const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+    });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     return this.prisma.technicianProfile.update({
@@ -648,7 +703,9 @@ export class TechniciansService {
   }
 
   async updateExperience(userId: string, dto: UpdateExperienceDto) {
-    const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+    });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     await this.prisma.$transaction(async (tx) => {
@@ -696,7 +753,9 @@ export class TechniciansService {
 
     const docTypes = profile.documents.map((d: any) => d.type);
     if (!docTypes.includes('AADHAAR') || !docTypes.includes('PAN')) {
-      throw new BadRequestException('Mandatory documents (AADHAAR, PAN) are missing');
+      throw new BadRequestException(
+        'Mandatory documents (AADHAAR, PAN) are missing',
+      );
     }
 
     if (!profile.profilePhoto) {
@@ -734,7 +793,13 @@ export class TechniciansService {
     });
   }
 
-  async updateLocation(userId: string, latitude: number, longitude: number, city?: string, state?: string) {
+  async updateLocation(
+    userId: string,
+    latitude: number,
+    longitude: number,
+    city?: string,
+    state?: string,
+  ) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       select: { id: true },
@@ -762,7 +827,12 @@ export class TechniciansService {
 
   async getNearbyLeads(
     userId: string,
-    options?: { limit?: number; cursor?: string; sort?: string; category?: string }
+    options?: {
+      limit?: number;
+      cursor?: string;
+      sort?: string;
+      category?: string;
+    },
   ) {
     const startTime = Date.now();
     const profile = await this.prisma.technicianProfile.findUnique({
@@ -796,8 +866,12 @@ export class TechniciansService {
     const sort = options?.sort ?? 'nearest';
     const cursor = options?.cursor;
 
-    const roundedLat = profile.latitude ? Math.round(profile.latitude * 100) / 100 : 0;
-    const roundedLng = profile.longitude ? Math.round(profile.longitude * 100) / 100 : 0;
+    const roundedLat = profile.latitude
+      ? Math.round(profile.latitude * 100) / 100
+      : 0;
+    const roundedLng = profile.longitude
+      ? Math.round(profile.longitude * 100) / 100
+      : 0;
 
     const cacheKey = `nearby:${profile.id}:${roundedLat}:${roundedLng}:${sort}:${category || 'all'}:${limit}:${cursor || '0'}`;
 
@@ -816,7 +890,9 @@ export class TechniciansService {
     // Non-blocking discovery: trigger async discovery without blocking immediate HTTP response
     if (profile.latitude && profile.longitude) {
       setImmediate(() => {
-        this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(() => null);
+        this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
+          () => null,
+        );
       });
     }
 
@@ -826,7 +902,12 @@ export class TechniciansService {
       booking: {
         status: 'TECHNICIAN_SEARCHING',
         ...(profile.currentCity
-          ? { snapshotCity: { contains: profile.currentCity.trim(), mode: 'insensitive' } }
+          ? {
+              snapshotCity: {
+                contains: profile.currentCity.trim(),
+                mode: 'insensitive',
+              },
+            }
           : {}),
       },
     };
@@ -835,7 +916,11 @@ export class TechniciansService {
       whereCondition.bookingItem = {
         OR: [
           { categoryNameSnapshot: { contains: category, mode: 'insensitive' } },
-          { service: { category: { name: { contains: category, mode: 'insensitive' } } } },
+          {
+            service: {
+              category: { name: { contains: category, mode: 'insensitive' } },
+            },
+          },
         ],
       };
     }
@@ -844,7 +929,11 @@ export class TechniciansService {
     if (sort === 'nearest') {
       orderBy = [{ distanceKm: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }];
     } else if (sort === 'highest_price') {
-      orderBy = [{ booking: { totalAmount: 'desc' } }, { createdAt: 'desc' }, { id: 'desc' }];
+      orderBy = [
+        { booking: { totalAmount: 'desc' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ];
     }
 
     const dispatches = await this.prisma.bookingDispatch.findMany({
@@ -887,7 +976,15 @@ export class TechniciansService {
             serviceLatitude: true,
             serviceLongitude: true,
             customer: { select: { name: true, phone: true } },
-            address: { select: { completeAddress: true, city: true, landmark: true, latitude: true, longitude: true } },
+            address: {
+              select: {
+                completeAddress: true,
+                city: true,
+                landmark: true,
+                latitude: true,
+                longitude: true,
+              },
+            },
           },
         },
       },
@@ -914,29 +1011,57 @@ export class TechniciansService {
       const address = booking?.address;
 
       const bookingLat = booking?.serviceLatitude ?? address?.latitude ?? null;
-      const bookingLng = booking?.serviceLongitude ?? address?.longitude ?? null;
-      const realDistance = calculateHaversineDistanceKm(profile.latitude, profile.longitude, bookingLat, bookingLng);
-      const finalDistanceKm = dispatch.distanceKm && dispatch.distanceKm > 0 ? dispatch.distanceKm : (realDistance > 0 ? realDistance : 0);
+      const bookingLng =
+        booking?.serviceLongitude ?? address?.longitude ?? null;
+      const realDistance = calculateHaversineDistanceKm(
+        profile.latitude,
+        profile.longitude,
+        bookingLat,
+        bookingLng,
+      );
+      const finalDistanceKm =
+        dispatch.distanceKm && dispatch.distanceKm > 0
+          ? dispatch.distanceKm
+          : realDistance > 0
+            ? realDistance
+            : 0;
 
-      const fullAddr = booking?.snapshotAddress || address?.completeAddress || address?.landmark || booking?.snapshotLandmark || '';
+      const fullAddr =
+        booking?.snapshotAddress ||
+        address?.completeAddress ||
+        address?.landmark ||
+        booking?.snapshotLandmark ||
+        '';
       const city = booking?.snapshotCity || address?.city || '';
       const addressSummary = fullAddr
-        ? (city && !fullAddr.toLowerCase().includes(city.toLowerCase()) ? `${fullAddr}, ${city}` : fullAddr)
-        : (city || 'Customer Location');
+        ? city && !fullAddr.toLowerCase().includes(city.toLowerCase())
+          ? `${fullAddr}, ${city}`
+          : fullAddr
+        : city || 'Customer Location';
 
       return {
         id: dispatch.id,
         bookingItemId: dispatch.bookingItemId,
-        serviceName: service?.title || bItem?.serviceTitleSnapshot || 'Home Service',
-        categoryName: bItem?.categoryNameSnapshot || service?.Category?.name || 'General Service',
+        serviceName:
+          service?.title || bItem?.serviceTitleSnapshot || 'Home Service',
+        categoryName:
+          bItem?.categoryNameSnapshot ||
+          service?.Category?.name ||
+          'General Service',
         customerName: customer?.name || 'Customer',
         customerRating: 4.8,
         distanceKm: finalDistanceKm,
         etaMinutes: Math.max(5, Math.round(finalDistanceKm * 3) + 10),
         addressSummary,
-        serviceCharge: Number(booking?.totalAmount ?? bItem?.lineTotal ?? bItem?.unitPrice ?? 0),
-        durationMinutes: parseInt(bItem?.durationSnapshot || service?.duration || '60', 10) || 60,
-        bookedAt: booking?.createdAt ? new Date(booking.createdAt).toISOString() : new Date().toISOString(),
+        serviceCharge: Number(
+          booking?.totalAmount ?? bItem?.lineTotal ?? bItem?.unitPrice ?? 0,
+        ),
+        durationMinutes:
+          parseInt(bItem?.durationSnapshot || service?.duration || '60', 10) ||
+          60,
+        bookedAt: booking?.createdAt
+          ? new Date(booking.createdAt).toISOString()
+          : new Date().toISOString(),
         isStandard: true,
 
         // Legacy fields for backward compatibility
@@ -958,7 +1083,9 @@ export class TechniciansService {
     };
 
     const queryDuration = Date.now() - startTime;
-    this.logger.log(`[getNearbyLeads] Executed query in ${queryDuration}ms for technician=${profile.id}`);
+    this.logger.log(
+      `[getNearbyLeads] Executed query in ${queryDuration}ms for technician=${profile.id}`,
+    );
 
     try {
       await this.redis.set(cacheKey, JSON.stringify(responsePayload), 20);
@@ -969,13 +1096,26 @@ export class TechniciansService {
     return responsePayload;
   }
 
-  private async runBackgroundLeadDiscovery(profile: any, skillCategoryIds: string[]) {
+  private async runBackgroundLeadDiscovery(
+    profile: any,
+    skillCategoryIds: string[],
+  ) {
     try {
       const cityFilter = profile.currentCity
         ? {
             OR: [
-              { snapshotCity: { contains: profile.currentCity.trim(), mode: 'insensitive' as const } },
-              { snapshotCity: { equals: profile.currentCity.trim(), mode: 'insensitive' as const } },
+              {
+                snapshotCity: {
+                  contains: profile.currentCity.trim(),
+                  mode: 'insensitive' as const,
+                },
+              },
+              {
+                snapshotCity: {
+                  equals: profile.currentCity.trim(),
+                  mode: 'insensitive' as const,
+                },
+              },
             ],
           }
         : {};
@@ -1008,7 +1148,10 @@ export class TechniciansService {
       for (const booking of openBookings) {
         // Strict Tier 1: City Boundary Check
         if (profile.currentCity) {
-          if (!booking.snapshotCity || !isCityMatch(profile.currentCity, booking.snapshotCity)) {
+          if (
+            !booking.snapshotCity ||
+            !isCityMatch(profile.currentCity, booking.snapshotCity)
+          ) {
             continue;
           }
         }
@@ -1024,43 +1167,47 @@ export class TechniciansService {
         if (distance > 30) {
           continue;
         }
-          const matchingItems = booking.items.filter((item) => {
-            const isUnassigned = item.status === 'PENDING_MATCHING' || item.status === 'TECHNICIAN_SEARCHING';
-            const matchesSkill =
-              skillCategoryIds.length === 0 ||
-              (item.service?.categoryId && skillCategoryIds.includes(item.service.categoryId));
-            return isUnassigned && matchesSkill;
-          });
+        const matchingItems = booking.items.filter((item) => {
+          const isUnassigned =
+            item.status === 'PENDING_MATCHING' ||
+            item.status === 'TECHNICIAN_SEARCHING';
+          const matchesSkill =
+            skillCategoryIds.length === 0 ||
+            (item.service?.categoryId &&
+              skillCategoryIds.includes(item.service.categoryId));
+          return isUnassigned && matchesSkill;
+        });
 
-          for (const item of matchingItems) {
-            await this.prisma.bookingDispatch.upsert({
-              where: {
-                bookingItemId_technicianId: {
-                  bookingItemId: item.id,
-                  technicianId: profile.id,
-                },
-              },
-              update: {
-                status: 'OFFERED',
-                distanceKm: Number(distance.toFixed(1)),
-                bookingId: booking.id,
-              },
-              create: {
-                bookingId: booking.id,
+        for (const item of matchingItems) {
+          await this.prisma.bookingDispatch.upsert({
+            where: {
+              bookingItemId_technicianId: {
                 bookingItemId: item.id,
                 technicianId: profile.id,
-                distanceKm: Number(distance.toFixed(1)),
-                status: 'OFFERED',
-                expiresAt,
               },
-            });
-          }
+            },
+            update: {
+              status: 'OFFERED',
+              distanceKm: Number(distance.toFixed(1)),
+              bookingId: booking.id,
+            },
+            create: {
+              bookingId: booking.id,
+              bookingItemId: item.id,
+              technicianId: profile.id,
+              distanceKm: Number(distance.toFixed(1)),
+              status: 'OFFERED',
+              expiresAt,
+            },
+          });
         }
+      }
     } catch (err) {
-      this.logger.error(`[runBackgroundLeadDiscovery] Error discovering leads: ${err}`);
+      this.logger.error(
+        `[runBackgroundLeadDiscovery] Error discovering leads: ${err}`,
+      );
     }
   }
-
 
   async getNotifications(userId: string) {
     // 1. Proactively auto-clean stale incoming booking notifications
@@ -1069,14 +1216,18 @@ export class TechniciansService {
       orderBy: { createdAt: 'desc' },
     });
 
-    const incomingBookingNotifs = allNotifications.filter((n) => n.type === 'booking:incoming' && n.bookingId);
+    const incomingBookingNotifs = allNotifications.filter(
+      (n) => n.type === 'booking:incoming' && n.bookingId,
+    );
 
     if (incomingBookingNotifs.length > 0) {
       const itemIds = incomingBookingNotifs
         .map((n) => (n.metadata as any)?.bookingItemId)
         .filter(Boolean) as string[];
 
-      const bookingIds = incomingBookingNotifs.map((n) => n.bookingId as string);
+      const bookingIds = incomingBookingNotifs.map(
+        (n) => n.bookingId as string,
+      );
 
       const [bookings, bookingItems] = await Promise.all([
         this.prisma.booking.findMany({
@@ -1104,7 +1255,11 @@ export class TechniciansService {
 
       const activeItemIds = new Set(
         bookingItems
-          .filter((i) => i.status === 'TECHNICIAN_SEARCHING' || i.status === 'PENDING_MATCHING')
+          .filter(
+            (i) =>
+              i.status === 'TECHNICIAN_SEARCHING' ||
+              i.status === 'PENDING_MATCHING',
+          )
           .map((i) => i.id),
       );
 
@@ -1134,29 +1289,29 @@ export class TechniciansService {
 
   async markNotificationRead(userId: string, notificationId: string) {
     const notification = await this.prisma.notification.findUnique({
-      where: { id: notificationId }
+      where: { id: notificationId },
     });
-    
+
     if (!notification || notification.recipientId !== userId) {
       throw new BadRequestException('Notification not found');
     }
 
     return this.prisma.notification.update({
       where: { id: notificationId },
-      data: { isRead: true }
+      data: { isRead: true },
     });
   }
 
   async getEarnings(userId: string) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      include: { bankDetails: true }
+      include: { bankDetails: true },
     });
 
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     let wallet = await this.prisma.technicianWallet.findUnique({
-      where: { technicianId: profile.id }
+      where: { technicianId: profile.id },
     });
 
     if (!wallet) {
@@ -1169,30 +1324,39 @@ export class TechniciansService {
     }
 
     const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
     const weekStart = new Date(now);
     weekStart.setDate(now.getDate() - now.getDay());
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
     const transactions = await this.prisma.walletTransaction.findMany({
       where: { walletId: wallet.id },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
 
-    let today = 0, thisWeek = 0, thisMonth = 0, lifetime = 0;
-    
+    let today = 0,
+      thisWeek = 0,
+      thisMonth = 0,
+      lifetime = 0;
+
     const mappedTransactions = [];
 
-    const bookingIds = transactions.filter(t => t.referenceId).map(t => t.referenceId as string);
+    const bookingIds = transactions
+      .filter((t) => t.referenceId)
+      .map((t) => t.referenceId as string);
     const bookings = await this.prisma.booking.findMany({
       where: { id: { in: bookingIds } },
       include: {
         customer: { select: { name: true } },
-        items: { include: { service: { include: { Category: true } } } }
-      }
+        items: { include: { service: { include: { Category: true } } } },
+      },
     });
 
-    const bookingMap = new Map(bookings.map(b => [b.id, b]));
+    const bookingMap = new Map(bookings.map((b) => [b.id, b]));
 
     for (const tx of transactions) {
       if (tx.type === 'JOB_EARNING') {
@@ -1204,8 +1368,10 @@ export class TechniciansService {
       }
 
       const booking = tx.referenceId ? bookingMap.get(tx.referenceId) : null;
-      let serviceName = booking?.items[0]?.service?.title || tx.description || 'Service';
-      let categoryName = booking?.items[0]?.service?.Category?.name || 'Category';
+      let serviceName =
+        booking?.items[0]?.service?.title || tx.description || 'Service';
+      let categoryName =
+        booking?.items[0]?.service?.Category?.name || 'Category';
 
       if (tx.type === 'RECHARGE') {
         serviceName = 'Wallet Recharge';
@@ -1221,17 +1387,22 @@ export class TechniciansService {
       mappedTransactions.push({
         id: tx.id,
         bookingId: tx.referenceId || tx.id,
-        customerName: booking?.customer?.name || (tx.type === 'RECHARGE' ? 'Self' : 'Mubryx Platform'),
+        customerName:
+          booking?.customer?.name ||
+          (tx.type === 'RECHARGE' ? 'Self' : 'Mubryx Platform'),
         serviceName,
         applianceName: categoryName,
         amount: tx.amount,
         date: tx.createdAt.toISOString(),
-        status: 'paid'
+        status: 'paid',
       });
     }
 
     const totalJobsResult = await this.prisma.booking.count({
-      where: { technicianId: profile.id, status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] } }
+      where: {
+        technicianId: profile.id,
+        status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+      },
     });
 
     return {
@@ -1243,23 +1414,29 @@ export class TechniciansService {
         thisMonth: Math.round(thisMonth * 100) / 100,
         monthLabel: monthStart.toLocaleString('default', { month: 'long' }),
         lifetime: Math.round(lifetime * 100) / 100,
-        totalJobs: totalJobsResult
+        totalJobs: totalJobsResult,
       },
       transactions: mappedTransactions,
       payoutInfo: {
-        availableBalance: Math.round((wallet?.availableBalance || 0) * 100) / 100,
-        bank: profile.bankDetails ? {
-          bankName: profile.bankDetails.bankName,
-          maskedAccount: '•••• ' + profile.bankDetails.accountNumber.slice(-4),
-          ifsc: profile.bankDetails.ifsc,
-          isVerified: profile.bankDetails.isVerified
-        } : null,
-        upi: profile.bankDetails?.upiId ? {
-          upiId: profile.bankDetails.upiId,
-          isVerified: profile.bankDetails.upiVerified
-        } : null
+        availableBalance:
+          Math.round((wallet?.availableBalance || 0) * 100) / 100,
+        bank: profile.bankDetails
+          ? {
+              bankName: profile.bankDetails.bankName,
+              maskedAccount:
+                '•••• ' + profile.bankDetails.accountNumber.slice(-4),
+              ifsc: profile.bankDetails.ifsc,
+              isVerified: profile.bankDetails.isVerified,
+            }
+          : null,
+        upi: profile.bankDetails?.upiId
+          ? {
+              upiId: profile.bankDetails.upiId,
+              isVerified: profile.bankDetails.upiVerified,
+            }
+          : null,
       },
-      withdrawalHistory: []
+      withdrawalHistory: [],
     };
   }
 }

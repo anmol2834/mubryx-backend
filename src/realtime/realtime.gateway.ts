@@ -14,7 +14,10 @@ import { ConfigService } from '@nestjs/config';
 import { RealtimeService } from './services/realtime.service';
 import { SocketAuthMiddleware } from './middleware/socket-auth.middleware';
 import { SocketRoomManagerService } from './services/socket-room-manager.service';
-import { AuthenticatedSocket, TechnicianLocationPayload } from './interfaces/realtime.interface';
+import {
+  AuthenticatedSocket,
+  TechnicianLocationPayload,
+} from './interfaces/realtime.interface';
 import { RealtimeEventDto } from './dto/realtime-event.dto';
 import { REALTIME_EVENTS } from './constants/realtime-events.constant';
 import { UserRole } from '../generated/prisma/client';
@@ -54,7 +57,9 @@ export class RealtimeGateway
     // 2. Register active Socket.IO server with RealtimeService
     this.realtimeService.setServer(server);
 
-    this.logger.log('RealtimeGateway initialized successfully attached to HTTP server');
+    this.logger.log(
+      'RealtimeGateway initialized successfully attached to HTTP server',
+    );
   }
 
   /**
@@ -64,7 +69,9 @@ export class RealtimeGateway
     const user = client.data.user;
 
     if (!user) {
-      this.logger.warn(`Unauthenticated client attempt on socket ${client.id}. Disconnecting.`);
+      this.logger.warn(
+        `Unauthenticated client attempt on socket ${client.id}. Disconnecting.`,
+      );
       client.disconnect(true);
       return;
     }
@@ -73,19 +80,27 @@ export class RealtimeGateway
       // Auto-join default user and role rooms
       await this.roomManager.joinDefaultRooms(client);
 
+      const transport = (client as any).conn?.transport?.name || 'unknown';
+
       // Send connection acknowledgement payload
       const ack = RealtimeEventDto.create('system:connected', {
         socketId: client.id,
         userId: user.userId,
         role: user.role,
+        transport,
         serverTime: new Date().toISOString(),
       });
 
       client.emit('system:connected', ack);
 
-      this.logger.log(`[RealtimeGateway] Client connected: socketId=${client.id} userId=${user.userId} role=${user.role}`);
+      this.logger.log(
+        `[RealtimeGateway] Client connected: socketId=${client.id} userId=${user.userId} role=${user.role} transport=${transport}`,
+      );
     } catch (err: any) {
-      this.logger.error(`Error during client connection setup for socket ${client.id}`, err?.stack);
+      this.logger.error(
+        `Error during client connection setup for socket ${client.id}`,
+        err?.stack,
+      );
       client.disconnect(true);
     }
   }
@@ -94,8 +109,11 @@ export class RealtimeGateway
    * Called upon client disconnect.
    */
   handleDisconnect(client: AuthenticatedSocket): void {
-    const user = client.data.user;
-    this.logger.log(`[RealtimeGateway] Client disconnected: socketId=${client.id} userId=${user?.userId || 'unknown'}`);
+    const user = client.data?.user;
+    const reason = (client as any).disconnectReason || 'client_or_network_closed';
+    this.logger.log(
+      `[RealtimeGateway] Client disconnected: socketId=${client.id} userId=${user?.userId || 'unknown'} role=${user?.role || 'unknown'} reason=${reason}`,
+    );
   }
 
   // ─── Socket Message Handlers ────────────────────────────────────────────────
@@ -112,9 +130,15 @@ export class RealtimeGateway
       return { success: false, error: 'bookingId is required' };
     }
 
-    const success = await this.roomManager.authorizeAndJoinBookingRoom(client, data.bookingId);
+    const success = await this.roomManager.authorizeAndJoinBookingRoom(
+      client,
+      data.bookingId,
+    );
     if (!success) {
-      return { success: false, error: 'Forbidden: You are not authorized for this booking' };
+      return {
+        success: false,
+        error: 'Forbidden: You are not authorized for this booking',
+      };
     }
 
     return { success: true, bookingId: data.bookingId };
@@ -140,21 +164,41 @@ export class RealtimeGateway
   @SubscribeMessage('technician:location_update')
   async handleTechnicianLocationUpdate(
     @ConnectedSocket() client: AuthenticatedSocket,
-    @MessageBody() data: { bookingId: string; latitude: number; longitude: number; heading?: number; speed?: number },
+    @MessageBody()
+    data: {
+      bookingId: string;
+      latitude: number;
+      longitude: number;
+      heading?: number;
+      speed?: number;
+    },
   ) {
     const user = client.data.user;
 
     if (!user || user.role !== UserRole.TECHNICIAN) {
-      return { success: false, error: 'Forbidden: Only technicians can transmit location updates' };
+      return {
+        success: false,
+        error: 'Forbidden: Only technicians can transmit location updates',
+      };
     }
 
-    if (!data.bookingId || typeof data.latitude !== 'number' || typeof data.longitude !== 'number') {
+    if (
+      !data.bookingId ||
+      typeof data.latitude !== 'number' ||
+      typeof data.longitude !== 'number'
+    ) {
       return { success: false, error: 'Invalid location payload format' };
     }
 
-    const isAuthorized = await this.roomManager.canAccessBooking(user, data.bookingId);
+    const isAuthorized = await this.roomManager.canAccessBooking(
+      user,
+      data.bookingId,
+    );
     if (!isAuthorized) {
-      return { success: false, error: 'Forbidden: You are not assigned to this booking' };
+      return {
+        success: false,
+        error: 'Forbidden: You are not assigned to this booking',
+      };
     }
 
     const payload: TechnicianLocationPayload = {
@@ -177,5 +221,24 @@ export class RealtimeGateway
   @SubscribeMessage('ping')
   handlePing() {
     return { pong: true, timestamp: new Date().toISOString() };
+  }
+
+  /**
+   * Real-time client synchronization after reconnect or foreground resume.
+   */
+  @SubscribeMessage('client:sync')
+  handleClientSync(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() _data?: { lastSyncedAt?: string },
+  ) {
+    const user = client.data?.user;
+    return {
+      success: true,
+      socketId: client.id,
+      userId: user?.userId,
+      role: user?.role,
+      serverTime: new Date().toISOString(),
+      rooms: Array.from(client.rooms),
+    };
   }
 }

@@ -13,7 +13,11 @@ export class RealtimeEventDto<T = any> {
     this.data = data;
   }
 
-  static create<T>(event: string, data: T, eventId?: string): RealtimeEventDto<T> {
+  static create<T>(
+    event: string,
+    data: T,
+    eventId?: string,
+  ): RealtimeEventDto<T> {
     return new RealtimeEventDto<T>(event, data, eventId);
   }
 }

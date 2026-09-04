@@ -39,10 +39,7 @@ export class CartController {
 
   @Post('items')
   @HttpCode(HttpStatus.OK)
-  async addCartItem(
-    @CurrentUser() user: any,
-    @Body() dto: AddCartItemDto,
-  ) {
+  async addCartItem(@CurrentUser() user: any, @Body() dto: AddCartItemDto) {
     const userId = getUserIdFromUser(user);
     return this.cartService.addCartItem(userId, dto);
   }
@@ -58,10 +55,7 @@ export class CartController {
   }
 
   @Delete('items/:id')
-  async removeCartItem(
-    @CurrentUser() user: any,
-    @Param('id') id: string,
-  ) {
+  async removeCartItem(@CurrentUser() user: any, @Param('id') id: string) {
     const userId = getUserIdFromUser(user);
     return this.cartService.removeCartItem(userId, id);
   }
@@ -74,10 +68,7 @@ export class CartController {
 
   @Post('merge')
   @HttpCode(HttpStatus.OK)
-  async mergeCart(
-    @CurrentUser() user: any,
-    @Body() dto: MergeCartDto,
-  ) {
+  async mergeCart(@CurrentUser() user: any, @Body() dto: MergeCartDto) {
     const userId = getUserIdFromUser(user);
     return this.cartService.mergeGuestCart(userId, dto);
   }

@@ -10,11 +10,25 @@ import { StorageModule } from '../../infrastructure/storage/storage.module';
 
 import { PdfInvoiceService } from './pdf-invoice.service';
 import { InvoiceService } from './invoice.service';
+import { InvoiceProcessor } from './invoice.processor';
 
 @Module({
   imports: [NotificationsModule, WalletModule, StorageModule],
   controllers: [BookingController],
-  providers: [BookingService, DispatchService, AssignmentService, PdfInvoiceService, InvoiceService],
-  exports: [BookingService, DispatchService, AssignmentService, PdfInvoiceService, InvoiceService],
+  providers: [
+    BookingService,
+    DispatchService,
+    AssignmentService,
+    PdfInvoiceService,
+    InvoiceService,
+    InvoiceProcessor,
+  ],
+  exports: [
+    BookingService,
+    DispatchService,
+    AssignmentService,
+    PdfInvoiceService,
+    InvoiceService,
+  ],
 })
 export class BookingModule {}

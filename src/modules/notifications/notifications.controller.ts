@@ -1,5 +1,17 @@
-import { Controller, Post, Body, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  Controller,
+  Post,
+  Body,
+  UseGuards,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+} from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -21,8 +33,14 @@ export class NotificationsController {
   @UseGuards(JwtAuthGuard)
   @Post('devices')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Register or update native device push token for authenticated technician/user' })
-  @ApiResponse({ status: 200, description: 'Device token registered successfully' })
+  @ApiOperation({
+    summary:
+      'Register or update native device push token for authenticated technician/user',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Device token registered successfully',
+  })
   @ApiResponse({ status: 400, description: 'Invalid token or payload format' })
   @ApiResponse({ status: 401, description: 'Authentication required' })
   async registerDevice(
@@ -37,7 +55,9 @@ export class NotificationsController {
   @UseGuards(JwtAuthGuard)
   @Post('devices/deactivate')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Deactivate device push token on technician logout' })
+  @ApiOperation({
+    summary: 'Deactivate device push token on technician logout',
+  })
   @ApiResponse({ status: 200, description: 'Device deactivated successfully' })
   @ApiResponse({ status: 401, description: 'Authentication required' })
   async deactivateDevice(
@@ -52,7 +72,10 @@ export class NotificationsController {
   @UseGuards(JwtAuthGuard)
   @Post('test')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Send standalone test FCM push notification to authenticated user devices' })
+  @ApiOperation({
+    summary:
+      'Send standalone test FCM push notification to authenticated user devices',
+  })
   @ApiResponse({ status: 200, description: 'Test notification dispatched' })
   @ApiResponse({ status: 401, description: 'Authentication required' })
   async sendTestNotification(

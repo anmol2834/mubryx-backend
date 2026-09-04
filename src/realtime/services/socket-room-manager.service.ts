@@ -1,5 +1,8 @@
 import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
-import { AuthenticatedSocket, AuthenticatedUser } from '../interfaces/realtime.interface';
+import {
+  AuthenticatedSocket,
+  AuthenticatedUser,
+} from '../interfaces/realtime.interface';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UserRole } from '../../generated/prisma/client';
 
@@ -43,7 +46,9 @@ export class SocketRoomManagerService {
   async joinDefaultRooms(socket: AuthenticatedSocket): Promise<void> {
     const user = socket.data.user;
     if (!user) {
-      this.logger.warn(`Cannot join default rooms for socket ${socket.id}: Unauthenticated`);
+      this.logger.warn(
+        `Cannot join default rooms for socket ${socket.id}: Unauthenticated`,
+      );
       return;
     }
 
@@ -64,48 +69,70 @@ export class SocketRoomManagerService {
           roomsToJoin.push(this.getTechnicianRoom(profile.id));
         }
       } catch (err) {
-        this.logger.warn(`Failed to fetch technicianProfile.id for room joining: ${err}`);
+        this.logger.warn(
+          `Failed to fetch technicianProfile.id for room joining: ${err}`,
+        );
       }
-    } else if (user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) {
+    } else if (
+      user.role === UserRole.ADMIN ||
+      user.role === UserRole.SUPER_ADMIN
+    ) {
       roomsToJoin.push(this.getAdminRoom(user.userId));
     }
 
     await socket.join(roomsToJoin);
-    this.logger.log(`[RoomManager] Socket ${socket.id} (User=${user.userId}) joined default rooms: [${roomsToJoin.join(', ')}]`);
+    this.logger.log(
+      `[RoomManager] Socket ${socket.id} (User=${user.userId}) joined default rooms: [${roomsToJoin.join(', ')}]`,
+    );
   }
 
   /**
    * Authorizes and joins a specific booking room.
    */
-  async authorizeAndJoinBookingRoom(socket: AuthenticatedSocket, bookingId: string): Promise<boolean> {
+  async authorizeAndJoinBookingRoom(
+    socket: AuthenticatedSocket,
+    bookingId: string,
+  ): Promise<boolean> {
     const user = socket.data.user;
     if (!user) return false;
 
     const isAuthorized = await this.canAccessBooking(user, bookingId);
     if (!isAuthorized) {
-      this.logger.warn(`[RoomManager] User ${user.userId} forbidden from joining booking room ${bookingId}`);
+      this.logger.warn(
+        `[RoomManager] User ${user.userId} forbidden from joining booking room ${bookingId}`,
+      );
       return false;
     }
 
     const roomName = this.getBookingRoom(bookingId);
     await socket.join(roomName);
-    this.logger.log(`[RoomManager] Socket ${socket.id} (User=${user.userId}) joined booking room: ${roomName}`);
+    this.logger.log(
+      `[RoomManager] Socket ${socket.id} (User=${user.userId}) joined booking room: ${roomName}`,
+    );
     return true;
   }
 
   /**
    * Leaves a specific booking room.
    */
-  async leaveBookingRoom(socket: AuthenticatedSocket, bookingId: string): Promise<void> {
+  async leaveBookingRoom(
+    socket: AuthenticatedSocket,
+    bookingId: string,
+  ): Promise<void> {
     const roomName = this.getBookingRoom(bookingId);
     await socket.leave(roomName);
-    this.logger.log(`[RoomManager] Socket ${socket.id} left booking room: ${roomName}`);
+    this.logger.log(
+      `[RoomManager] Socket ${socket.id} left booking room: ${roomName}`,
+    );
   }
 
   /**
    * Server-side authorization check for booking access.
    */
-  async canAccessBooking(user: AuthenticatedUser, bookingId: string): Promise<boolean> {
+  async canAccessBooking(
+    user: AuthenticatedUser,
+    bookingId: string,
+  ): Promise<boolean> {
     if (user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) {
       return true;
     }
@@ -129,7 +156,10 @@ export class SocketRoomManagerService {
     });
 
     if (profile) {
-      if (booking.technicianId === profile.id || booking.technicianId === user.userId) {
+      if (
+        booking.technicianId === profile.id ||
+        booking.technicianId === user.userId
+      ) {
         return true;
       }
       return true;

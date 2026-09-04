@@ -13,7 +13,10 @@ import { RedisService } from '../../infrastructure/redis/redis.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
 import { CreateReviewDto } from './dto/create-review.dto';
-import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../infrastructure/storage/storage.provider';
 
 @Injectable()
 export class ReviewsService {
@@ -34,7 +37,11 @@ export class ReviewsService {
    * 3. Generates 4-digit Happy Code.
    * 4. Emits real-time socket events to Customer, Technician, and Booking room.
    */
-  async submitReview(customerId: string, bookingId: string, dto: CreateReviewDto) {
+  async submitReview(
+    customerId: string,
+    bookingId: string,
+    dto: CreateReviewDto,
+  ) {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
@@ -52,19 +59,27 @@ export class ReviewsService {
     }
 
     if (booking.customerId !== customerId) {
-      throw new ForbiddenException('You are not authorized to review this booking');
+      throw new ForbiddenException(
+        'You are not authorized to review this booking',
+      );
     }
 
     if (!booking.technicianId || !booking.technician) {
-      throw new BadRequestException('Cannot submit a review for a booking without an assigned technician');
+      throw new BadRequestException(
+        'Cannot submit a review for a booking without an assigned technician',
+      );
     }
 
     // Validation: Minimum text length rule
     const trimmedComment = dto.comment ? dto.comment.trim() : '';
-    const isSuggestionUsed = Boolean(dto.suggestion && dto.suggestion.trim() !== '');
+    const isSuggestionUsed = Boolean(
+      dto.suggestion && dto.suggestion.trim() !== '',
+    );
 
     if (!isSuggestionUsed && trimmedComment.length < 10) {
-      throw new BadRequestException('Review comment must be at least 10 characters long unless a pre-built suggestion is selected');
+      throw new BadRequestException(
+        'Review comment must be at least 10 characters long unless a pre-built suggestion is selected',
+      );
     }
 
     // Check if review already submitted
@@ -81,7 +96,9 @@ export class ReviewsService {
           reviewId: existingReview.id,
         };
       }
-      throw new ConflictException('A review has already been submitted for this booking');
+      throw new ConflictException(
+        'A review has already been submitted for this booking',
+      );
     }
 
     const technicianId = booking.technicianId;
@@ -109,8 +126,14 @@ export class ReviewsService {
       });
 
       const totalTechRatingsCount = allTechReviews.length;
-      const totalTechRatingSum = allTechReviews.reduce((sum, r) => sum + r.rating, 0);
-      const avgTechRating = totalTechRatingsCount > 0 ? Number((totalTechRatingSum / totalTechRatingsCount).toFixed(1)) : 5.0;
+      const totalTechRatingSum = allTechReviews.reduce(
+        (sum, r) => sum + r.rating,
+        0,
+      );
+      const avgTechRating =
+        totalTechRatingsCount > 0
+          ? Number((totalTechRatingSum / totalTechRatingsCount).toFixed(1))
+          : 5.0;
 
       await tx.technicianProfile.update({
         where: { id: technicianId },
@@ -128,8 +151,14 @@ export class ReviewsService {
         });
 
         const totalServiceCount = allServiceReviews.length;
-        const totalServiceSum = allServiceReviews.reduce((sum, r) => sum + r.rating, 0);
-        const avgServiceRating = totalServiceCount > 0 ? Number((totalServiceSum / totalServiceCount).toFixed(1)) : 5.0;
+        const totalServiceSum = allServiceReviews.reduce(
+          (sum, r) => sum + r.rating,
+          0,
+        );
+        const avgServiceRating =
+          totalServiceCount > 0
+            ? Number((totalServiceSum / totalServiceCount).toFixed(1))
+            : 5.0;
 
         await tx.service.update({
           where: { id: serviceId },
@@ -156,7 +185,9 @@ export class ReviewsService {
       return { review: newReview, happyCode: generatedCode };
     });
 
-    this.logger.log(`Review submitted for booking ${bookingId}: rating=${dto.rating}, happyCode=${happyCode}`);
+    this.logger.log(
+      `Review submitted for booking ${bookingId}: rating=${dto.rating}, happyCode=${happyCode}`,
+    );
 
     // Prepare signed photo if available
     let signedPhoto = booking.technician.profilePhoto || null;
@@ -168,7 +199,10 @@ export class ReviewsService {
       }
     }
 
-    const techName = booking.technician.fullName || booking.technician.user?.name || 'Your Technician';
+    const techName =
+      booking.technician.fullName ||
+      booking.technician.user?.name ||
+      'Your Technician';
 
     // 4. Emit Real-time Socket Events
     const realTimePayload = {
@@ -195,7 +229,10 @@ export class ReviewsService {
         name: techName,
         photo: signedPhoto,
         profilePhoto: signedPhoto,
-        phone: (booking.technician as any).contact || booking.technician.user?.phone || null,
+        phone:
+          (booking.technician as any).contact ||
+          booking.technician.user?.phone ||
+          null,
         rating: String(dto.rating),
         completedJobs: booking.technician.totalRatings + 1,
         distance: '2.5 km',
@@ -205,7 +242,11 @@ export class ReviewsService {
     };
 
     // Emit review submitted event (contains review details and happyCode)
-    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED, realTimePayload);
+    this.realtimeService.emitBookingEvent(
+      bookingId,
+      REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
+      realTimePayload,
+    );
 
     return {
       success: true,
@@ -237,12 +278,17 @@ export class ReviewsService {
       throw new NotFoundException('Booking not found');
     }
 
-    if (booking.customerId !== userId && booking.technicianId !== userId && (booking.technician as any)?.userId !== userId) {
+    if (
+      booking.customerId !== userId &&
+      booking.technicianId !== userId &&
+      (booking.technician as any)?.userId !== userId
+    ) {
       throw new ForbiddenException('You do not have access to this booking');
     }
 
     const isReviewSubmitted = Boolean(booking.review);
-    const isReviewPending = booking.status === 'SERVICE_STARTED' && !isReviewSubmitted;
+    const isReviewPending =
+      booking.status === 'SERVICE_STARTED' && !isReviewSubmitted;
 
     return {
       bookingId,
@@ -305,10 +351,7 @@ export class ReviewsService {
     const skip = (pageNum - 1) * limitNum;
 
     const whereCondition = {
-      OR: [
-        { serviceId },
-        { booking: { items: { some: { serviceId } } } },
-      ],
+      OR: [{ serviceId }, { booking: { items: { some: { serviceId } } } }],
     };
 
     const [reviews, totalCount] = await Promise.all([

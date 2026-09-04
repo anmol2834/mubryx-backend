@@ -1,15 +1,29 @@
-import { Controller, Post, Body, BadRequestException, InternalServerErrorException } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Body,
+  BadRequestException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 
 @ApiTags('Payments')
-@Controller('api/v1/payments')
+@Controller('payments')
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
   @Post('create-order')
   @ApiOperation({ summary: 'Create a Razorpay order' })
-  async createOrder(@Body() body: { amount: number; currency?: string; receipt?: string; notes?: Record<string, string> }) {
+  async createOrder(
+    @Body()
+    body: {
+      amount: number;
+      currency?: string;
+      receipt?: string;
+      notes?: Record<string, string>;
+    },
+  ) {
     if (!body.amount || body.amount < 100) {
       throw new BadRequestException('Amount must be at least 100 paise');
     }
@@ -18,7 +32,12 @@ export class PaymentsController {
     const receipt = body.receipt || `receipt_${Date.now()}`;
 
     try {
-      const order = await this.paymentsService.createOrder(body.amount, currency, receipt, body.notes);
+      const order = await this.paymentsService.createOrder(
+        body.amount,
+        currency,
+        receipt,
+        body.notes,
+      );
       return {
         success: true,
         order_id: order.id,
@@ -26,7 +45,9 @@ export class PaymentsController {
         currency: order.currency,
       };
     } catch (error: any) {
-      throw new InternalServerErrorException(error?.message || 'Failed to create order');
+      throw new InternalServerErrorException(
+        error?.message || 'Failed to create order',
+      );
     }
   }
 
@@ -43,7 +64,9 @@ export class PaymentsController {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;
 
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      throw new BadRequestException('Missing required payment verification fields');
+      throw new BadRequestException(
+        'Missing required payment verification fields',
+      );
     }
 
     const isValid = await this.paymentsService.verifyPayment(

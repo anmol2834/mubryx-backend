@@ -1,4 +1,10 @@
-import { Controller, Post, Body, Headers, UnauthorizedException } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Body,
+  Headers,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AuthService } from './auth.service';
 
 @Controller('auth')
@@ -21,7 +27,12 @@ export class AuthController {
     if (!body.phone || !body.code) {
       throw new UnauthorizedException('Phone and code are required');
     }
-    return this.authService.verifyOtp(body.phone, body.code, body.fullName, userAgent);
+    return this.authService.verifyOtp(
+      body.phone,
+      body.code,
+      body.fullName,
+      userAgent,
+    );
   }
 
   @Post('refresh')
@@ -38,14 +49,12 @@ export class AuthController {
     if (!token) {
       throw new UnauthorizedException('Refresh token not provided');
     }
-    
+
     return this.authService.refreshTokens(token, userAgent);
   }
 
   @Post('logout')
-  async logout(
-    @Headers('authorization') authHeader: string,
-  ) {
+  async logout(@Headers('authorization') authHeader: string) {
     // Client sends accessToken as Bearer in Authorization header.
     // We simply return success — token invalidation via DB session
     // happens server-side when the refresh token is rotated/expired.

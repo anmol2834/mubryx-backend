@@ -31,15 +31,22 @@ export class PaymentsService {
         key_secret: keySecret,
       });
     } else {
-      this.logger.warn('Razorpay SDK or credentials missing from environment variables');
+      this.logger.warn(
+        'Razorpay SDK or credentials missing from environment variables',
+      );
     }
   }
 
-  async createOrder(amount: number, currency: string, receipt: string, notes?: Record<string, string>): Promise<any> {
+  async createOrder(
+    amount: number,
+    currency: string,
+    receipt: string,
+    notes?: Record<string, string>,
+  ): Promise<any> {
     if (!this.razorpay) {
       throw new Error('Razorpay SDK not initialized');
     }
-    
+
     return this.razorpay.orders.create({
       amount,
       currency,
@@ -48,7 +55,11 @@ export class PaymentsService {
     });
   }
 
-  async verifyPayment(orderId: string, paymentId: string, signature: string): Promise<boolean> {
+  async verifyPayment(
+    orderId: string,
+    paymentId: string,
+    signature: string,
+  ): Promise<boolean> {
     const text = orderId + '|' + paymentId;
     const expectedSignature = crypto
       .createHmac('sha256', this.keySecret)
@@ -79,7 +90,9 @@ export class PaymentsService {
         amountInRupees,
         paymentId,
       );
-      this.logger.log(`Successfully recharged wallet for ${notes.targetId} with ₹${amountInRupees}`);
+      this.logger.log(
+        `Successfully recharged wallet for ${notes.targetId} with ₹${amountInRupees}`,
+      );
     }
 
     return true;

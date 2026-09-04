@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
+import { RedisKeys, RedisTTL } from '../../infrastructure/redis/redis.keys';
 
 @Injectable()
 export class CatalogService {
@@ -21,7 +22,10 @@ export class CatalogService {
 
     const serviceIds = list.map((s) => s.id);
 
-    const cachedStatsMap = new Map<string, { rating: number | null; reviewCount: number; hasReviews: boolean }>();
+    const cachedStatsMap = new Map<
+      string,
+      { rating: number | null; reviewCount: number; hasReviews: boolean }
+    >();
     const uncachedIds: string[] = [];
 
     await Promise.all(
@@ -36,14 +40,16 @@ export class CatalogService {
         } catch {
           uncachedIds.push(id);
         }
-      })
+      }),
     );
 
     if (uncachedIds.length > 0) {
       const grouped = await this.prisma.review.groupBy({
         by: ['serviceId'],
         where: {
-          serviceId: { in: uncachedIds.filter((id): id is string => Boolean(id)) },
+          serviceId: {
+            in: uncachedIds.filter((id): id is string => Boolean(id)),
+          },
         },
         _avg: { rating: true },
         _count: { id: true },
@@ -56,7 +62,7 @@ export class CatalogService {
             avgRating: g._avg.rating ? Number(g._avg.rating.toFixed(1)) : null,
             count: g._count.id || 0,
           },
-        ])
+        ]),
       );
 
       for (const id of uncachedIds) {
@@ -70,7 +76,11 @@ export class CatalogService {
         cachedStatsMap.set(id, payload);
 
         try {
-          await this.redis.set(`service:stats:${id}`, JSON.stringify(payload), 600);
+          await this.redis.set(
+            `service:stats:${id}`,
+            JSON.stringify(payload),
+            600,
+          );
         } catch {
           // Ignore Redis write errors
         }
@@ -78,7 +88,11 @@ export class CatalogService {
     }
 
     const enriched = list.map((item) => {
-      const stats = cachedStatsMap.get(item.id) || { rating: null, reviewCount: 0, hasReviews: false };
+      const stats = cachedStatsMap.get(item.id) || {
+        rating: null,
+        reviewCount: 0,
+        hasReviews: false,
+      };
       return {
         ...item,
         rating: stats.rating !== null ? stats.rating : 0,
@@ -172,12 +186,34 @@ export class CatalogService {
   }
 
   /**
-   * Fetch all categories
+   * Fetch all categories (cached via Redis Cache-Aside with 1-hour TTL)
    */
   async getCategories() {
-    return this.prisma.category.findMany({
+    const cacheKey = RedisKeys.categoriesAll();
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis fallback to DB
+    }
+
+    const categories = await this.prisma.category.findMany({
       orderBy: { displayOrder: 'asc' },
     });
+
+    try {
+      await this.redis.set(
+        cacheKey,
+        JSON.stringify(categories),
+        RedisTTL.CATEGORY_CACHE_SECONDS,
+      );
+    } catch {
+      // Ignore Redis write errors
+    }
+
+    return categories;
   }
 
   /**
@@ -199,7 +235,9 @@ export class CatalogService {
       throw new NotFoundException(`Category '${idOrSlug}' not found`);
     }
 
-    const enrichedServices = await this.attachServiceStats(category.Service || []);
+    const enrichedServices = await this.attachServiceStats(
+      category.Service || [],
+    );
 
     return {
       ...category,
@@ -219,7 +257,10 @@ export class CatalogService {
     limit?: number;
   }) {
     const page = Math.max(1, params.page ? Number(params.page) : 1);
-    const limit = Math.min(50, Math.max(1, params.limit ? Number(params.limit) : 5));
+    const limit = Math.min(
+      50,
+      Math.max(1, params.limit ? Number(params.limit) : 5),
+    );
     const skip = (page - 1) * limit;
 
     const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;

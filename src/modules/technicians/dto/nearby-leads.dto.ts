@@ -11,12 +11,17 @@ export class GetNearbyLeadsQueryDto {
   @Max(20)
   limit?: number = 5;
 
-  @ApiPropertyOptional({ description: 'Pagination cursor for subsequent page fetches' })
+  @ApiPropertyOptional({
+    description: 'Pagination cursor for subsequent page fetches',
+  })
   @IsOptional()
   @IsString()
   cursor?: string;
 
-  @ApiPropertyOptional({ enum: ['nearest', 'highest_price'], default: 'nearest' })
+  @ApiPropertyOptional({
+    enum: ['nearest', 'highest_price'],
+    default: 'nearest',
+  })
   @IsOptional()
   @IsString()
   sort?: string = 'nearest';

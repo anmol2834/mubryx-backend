@@ -19,7 +19,8 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 function getCustomerId(user: any): string {
   const id = user?.userId || user?.sub || user?.id;
-  if (!id) throw new UnauthorizedException('Invalid or missing user context in token');
+  if (!id)
+    throw new UnauthorizedException('Invalid or missing user context in token');
   return id;
 }
 
@@ -39,10 +40,7 @@ export class BookingController {
    */
   @Post()
   @HttpCode(HttpStatus.OK)
-  async createBooking(
-    @CurrentUser() user: any,
-    @Body() dto: CreateBookingDto,
-  ) {
+  async createBooking(@CurrentUser() user: any, @Body() dto: CreateBookingDto) {
     const customerId = getCustomerId(user);
     return this.bookingService.createBooking(customerId, dto);
   }
@@ -85,10 +83,7 @@ export class BookingController {
    * Get booking details by internal ID (includes status history).
    */
   @Get(':id')
-  async getBookingById(
-    @CurrentUser() user: any,
-    @Param('id') id: string,
-  ) {
+  async getBookingById(@CurrentUser() user: any, @Param('id') id: string) {
     const customerId = getCustomerId(user);
     return this.bookingService.getBookingById(customerId, id);
   }
@@ -120,7 +115,11 @@ export class BookingController {
     @Body() body?: { bookingItemId?: string },
   ) {
     const technicianUserId = getCustomerId(user);
-    return this.assignmentService.acceptBooking(technicianUserId, id, body?.bookingItemId);
+    return this.assignmentService.acceptBooking(
+      technicianUserId,
+      id,
+      body?.bookingItemId,
+    );
   }
 
   /**
@@ -134,7 +133,11 @@ export class BookingController {
     @Param('itemId') itemId: string,
   ) {
     const technicianUserId = getCustomerId(user);
-    return this.assignmentService.acceptBooking(technicianUserId, itemId, itemId);
+    return this.assignmentService.acceptBooking(
+      technicianUserId,
+      itemId,
+      itemId,
+    );
   }
 
   /**
@@ -149,7 +152,11 @@ export class BookingController {
     @Body() body?: { bookingItemId?: string },
   ) {
     const technicianUserId = getCustomerId(user);
-    return this.assignmentService.rejectBooking(technicianUserId, id, body?.bookingItemId);
+    return this.assignmentService.rejectBooking(
+      technicianUserId,
+      id,
+      body?.bookingItemId,
+    );
   }
 
   /**
@@ -163,6 +170,10 @@ export class BookingController {
     @Param('itemId') itemId: string,
   ) {
     const technicianUserId = getCustomerId(user);
-    return this.assignmentService.rejectBooking(technicianUserId, itemId, itemId);
+    return this.assignmentService.rejectBooking(
+      technicianUserId,
+      itemId,
+      itemId,
+    );
   }
 }

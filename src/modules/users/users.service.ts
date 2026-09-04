@@ -6,11 +6,11 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async findById(id: string) {
-    const user = await this.prisma.user.findUnique({ 
+    const user = await this.prisma.user.findUnique({
       where: { id },
       include: { customerProfile: true },
     });
-    
+
     if (!user) {
       throw new NotFoundException('User not found');
     }
@@ -26,7 +26,10 @@ export class UsersService {
     };
   }
 
-  async updateProfile(userId: string, data: { fullName?: string; email?: string; avatar?: string }) {
+  async updateProfile(
+    userId: string,
+    data: { fullName?: string; email?: string; avatar?: string },
+  ) {
     // Use a transaction if we need to update related tables, but since name/email are on User model:
     const updatedUser = await this.prisma.user.update({
       where: { id: userId },

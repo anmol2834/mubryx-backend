@@ -20,7 +20,10 @@ export class TokenService {
   /**
    * Generates new access and refresh tokens, storing the session in PostgreSQL.
    */
-  async generateTokens(user: User, deviceInfo?: string): Promise<{ accessToken: string; refreshToken: string }> {
+  async generateTokens(
+    user: User,
+    deviceInfo?: string,
+  ): Promise<{ accessToken: string; refreshToken: string }> {
     // 1. Generate access token
     const accessToken = this.jwtService.sign({
       sub: user.id,
@@ -29,7 +32,10 @@ export class TokenService {
 
     // 2. Generate secure random string for refresh token
     const refreshToken = crypto.randomBytes(40).toString('hex');
-    const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(refreshToken)
+      .digest('hex');
 
     // 3. Calculate expiry dates
     const jwtExp = this.config.get<string>('JWT_REFRESH_EXPIRES_IN', '7d');
@@ -59,12 +65,18 @@ export class TokenService {
     return { accessToken, refreshToken };
   }
 
-  async rotateTokens(oldRefreshToken: string, deviceInfo?: string): Promise<{ accessToken: string; refreshToken: string }> {
+  async rotateTokens(
+    oldRefreshToken: string,
+    deviceInfo?: string,
+  ): Promise<{ accessToken: string; refreshToken: string }> {
     if (typeof oldRefreshToken !== 'string') {
       throw new UnauthorizedException('Invalid token format');
     }
 
-    const tokenHash = crypto.createHash('sha256').update(oldRefreshToken).digest('hex');
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(oldRefreshToken)
+      .digest('hex');
 
     // Find valid refresh token
     const tokenRecord = await this.prisma.refreshToken.findUnique({
@@ -72,7 +84,13 @@ export class TokenService {
       include: { session: true, user: true },
     });
 
-    if (!tokenRecord || tokenRecord.isRevoked || tokenRecord.expiresAt < new Date() || !tokenRecord.session || !tokenRecord.session.isActive) {
+    if (
+      !tokenRecord ||
+      tokenRecord.isRevoked ||
+      tokenRecord.expiresAt < new Date() ||
+      !tokenRecord.session ||
+      !tokenRecord.session.isActive
+    ) {
       if (tokenRecord && !tokenRecord.isRevoked) {
         // If someone uses an expired but unrevoked token, revoke it
         await this.revokeToken(oldRefreshToken);
@@ -96,8 +114,11 @@ export class TokenService {
    * Revokes a refresh token (and invalidates its session).
    */
   async revokeToken(refreshToken: string): Promise<void> {
-    const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(refreshToken)
+      .digest('hex');
+
     const tokenRecord = await this.prisma.refreshToken.findUnique({
       where: { tokenHash },
     });

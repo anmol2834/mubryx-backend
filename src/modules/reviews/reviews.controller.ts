@@ -40,7 +40,9 @@ export class ReviewsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Submit compulsory review for booking to unlock Happy Code' })
+  @ApiOperation({
+    summary: 'Submit compulsory review for booking to unlock Happy Code',
+  })
   async submitReview(
     @CurrentUser() user: any,
     @Param('id') bookingId: string,
@@ -73,9 +75,7 @@ export class ReviewsController {
   @Public()
   @Get('technicians/:technicianId/reviews')
   @ApiOperation({ summary: 'Get public reviews for a technician' })
-  async getTechnicianReviews(
-    @Param('technicianId') technicianId: string,
-  ) {
+  async getTechnicianReviews(@Param('technicianId') technicianId: string) {
     return this.reviewsService.getTechnicianReviews(technicianId);
   }
 
@@ -85,7 +85,9 @@ export class ReviewsController {
    */
   @Public()
   @Get('services/:serviceId/reviews')
-  @ApiOperation({ summary: 'Get public customer reviews for a specific service' })
+  @ApiOperation({
+    summary: 'Get public customer reviews for a specific service',
+  })
   async getServiceReviews(
     @Param('serviceId') serviceId: string,
     @Query('page') page?: string,

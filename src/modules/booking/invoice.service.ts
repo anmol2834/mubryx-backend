@@ -1,10 +1,24 @@
-import { Injectable, Logger, Inject, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  Inject,
+  Optional,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
-import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../infrastructure/storage/storage.provider';
 import { PdfInvoiceService } from './pdf-invoice.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
-
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
+import {
+  QUEUE_NAMES,
+  JOB_NAMES,
+} from '../../infrastructure/queues/queues.constants';
 
 @Injectable()
 export class InvoiceService {
@@ -15,13 +29,54 @@ export class InvoiceService {
     private readonly pdfInvoiceService: PdfInvoiceService,
     private readonly realtimeService: RealtimeService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
+    @Optional()
+    @InjectQueue(QUEUE_NAMES.INVOICE)
+    private readonly invoiceQueue?: Queue,
   ) {}
+
+  /**
+   * Asynchronously queues invoice generation in BullMQ background worker (non-blocking).
+   * Falls back to non-blocking promise if queue is unavailable.
+   */
+  async queueInvoiceGeneration(bookingId: string): Promise<void> {
+    try {
+      if (this.invoiceQueue) {
+        await this.invoiceQueue.add(
+          JOB_NAMES.GENERATE_INVOICE,
+          { bookingId },
+          {
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 2000 },
+            removeOnComplete: true,
+          },
+        );
+        this.logger.log(
+          `[InvoiceService] Queued invoice generation job for booking ${bookingId}`,
+        );
+        return;
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `[InvoiceService] Failed to queue invoice into BullMQ: ${err?.message}. Executing async fallback.`,
+      );
+    }
+
+    // Resilient fallback: asynchronous execution without blocking caller
+    this.generateAndUploadInvoice(bookingId).catch((err) => {
+      this.logger.error(
+        `[InvoiceService] Async invoice fallback failed for booking ${bookingId}: ${err?.message}`,
+        err?.stack,
+      );
+    });
+  }
 
   /**
    * Generates a legal A4 PDF invoice, uploads it to Wasabi S3, and updates the Booking DB record.
    * Is idempotent: if an invoiceUrl already exists, skips generation and returns existing metadata.
    */
-  async generateAndUploadInvoice(bookingId: string): Promise<{ invoiceNumber: string; invoiceUrl: string }> {
+  async generateAndUploadInvoice(
+    bookingId: string,
+  ): Promise<{ invoiceNumber: string; invoiceUrl: string }> {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
@@ -33,15 +88,22 @@ export class InvoiceService {
     });
 
     if (!booking) {
-      throw new NotFoundException(`Booking '${bookingId}' not found for invoice generation`);
+      throw new NotFoundException(
+        `Booking '${bookingId}' not found for invoice generation`,
+      );
     }
 
     // Idempotency check: Never regenerate if invoice already exists
     if (booking.invoiceUrl && booking.invoiceNumber) {
-      this.logger.log(`Invoice already exists for booking ${bookingId}: ${booking.invoiceNumber}`);
+      this.logger.log(
+        `Invoice already exists for booking ${bookingId}: ${booking.invoiceNumber}`,
+      );
       let signedUrl = booking.invoiceUrl;
       try {
-        signedUrl = await this.storageProvider.getSignedUrl(booking.invoiceUrl, 604800);
+        signedUrl = await this.storageProvider.getSignedUrl(
+          booking.invoiceUrl,
+          604800,
+        );
       } catch {
         // Fallback
       }
@@ -82,14 +144,20 @@ export class InvoiceService {
       customerAddress: booking.snapshotAddress || 'N/A',
       placeOfSupply: `${booking.snapshotCity || 'Ahmedabad'}, ${booking.snapshotState || 'Gujarat'} (24)`,
       sparePartsTotal,
-      technicianName: booking.technician?.fullName || booking.technician?.user?.name || null,
+      technicianName:
+        booking.technician?.fullName || booking.technician?.user?.name || null,
     };
 
-    this.logger.log(`Generating PDF invoice for booking ${bookingId} (${invoiceNumber})...`);
-    const pdfBuffer = await this.pdfInvoiceService.generateInvoicePdf(preparedBooking);
+    this.logger.log(
+      `Generating PDF invoice for booking ${bookingId} (${invoiceNumber})...`,
+    );
+    const pdfBuffer =
+      await this.pdfInvoiceService.generateInvoicePdf(preparedBooking);
 
     const objectKey = `invoices/${booking.id}/${invoiceNumber}.pdf`;
-    this.logger.log(`Uploading invoice PDF to Wasabi storage (${objectKey})...`);
+    this.logger.log(
+      `Uploading invoice PDF to Wasabi storage (${objectKey})...`,
+    );
 
     const publicUrl = await this.storageProvider.upload({
       key: objectKey,
@@ -108,23 +176,32 @@ export class InvoiceService {
 
     let signedInvoiceUrl = publicUrl;
     try {
-      signedInvoiceUrl = await this.storageProvider.getSignedUrl(objectKey, 604800);
+      signedInvoiceUrl = await this.storageProvider.getSignedUrl(
+        objectKey,
+        604800,
+      );
     } catch {
       // Fallback
     }
 
-    this.logger.log(`Successfully generated and saved invoice for booking ${bookingId}: ${signedInvoiceUrl}`);
+    this.logger.log(
+      `Successfully generated and saved invoice for booking ${bookingId}: ${signedInvoiceUrl}`,
+    );
 
     // Emit real-time socket event with presigned URL
-    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.INVOICE_READY, {
+    this.realtimeService.emitBookingEvent(
       bookingId,
-      bookingNumber: booking.bookingNumber,
-      customerId: booking.customerId,
-      status: booking.status,
-      invoiceNumber,
-      invoiceUrl: signedInvoiceUrl,
-      updatedAt: new Date().toISOString(),
-    });
+      REALTIME_EVENTS.BOOKING.INVOICE_READY,
+      {
+        bookingId,
+        bookingNumber: booking.bookingNumber,
+        customerId: booking.customerId,
+        status: booking.status,
+        invoiceNumber,
+        invoiceUrl: signedInvoiceUrl,
+        updatedAt: new Date().toISOString(),
+      },
+    );
 
     return {
       invoiceNumber,

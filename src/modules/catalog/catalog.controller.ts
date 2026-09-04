@@ -8,7 +8,10 @@ export class CatalogController {
 
   @Public()
   @Get('catalog/home')
-  @Header('Cache-Control', 'public, max-age=60, s-maxage=86400, stale-while-revalidate=604800')
+  @Header(
+    'Cache-Control',
+    'public, max-age=60, s-maxage=86400, stale-while-revalidate=604800',
+  )
   async getHomeCatalog() {
     return this.catalogService.getHomeCatalog();
   }

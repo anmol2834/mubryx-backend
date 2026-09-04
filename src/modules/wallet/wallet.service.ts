@@ -29,8 +29,13 @@ export class WalletService {
   /**
    * Recharge the wallet with a specified amount (used for testing or payment gateways).
    */
-  async rechargeWallet(technicianId: string, amount: number, referenceId?: string) {
-    if (amount <= 0) throw new BadRequestException('Amount must be greater than zero');
+  async rechargeWallet(
+    technicianId: string,
+    amount: number,
+    referenceId?: string,
+  ) {
+    if (amount <= 0)
+      throw new BadRequestException('Amount must be greater than zero');
 
     return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       let wallet = await tx.technicianWallet.findUnique({
@@ -45,7 +50,8 @@ export class WalletService {
 
       const cleanAmount = Math.round(amount * 100) / 100;
       const balanceBefore = Math.round(wallet.availableBalance * 100) / 100;
-      const balanceAfter = Math.round((balanceBefore + cleanAmount) * 100) / 100;
+      const balanceAfter =
+        Math.round((balanceBefore + cleanAmount) * 100) / 100;
 
       const updatedWallet = await tx.technicianWallet.update({
         where: { id: wallet.id },
@@ -74,23 +80,30 @@ export class WalletService {
    * Validates if the technician has enough balance to accept a job.
    * Does NOT deduct or reserve any funds.
    */
-  async validateEligibility(technicianId: string, amount: number, txClient?: any) {
+  async validateEligibility(
+    technicianId: string,
+    amount: number,
+    txClient?: any,
+  ) {
     if (amount <= 0) return true;
 
     const prismaClient = txClient || this.prisma;
-    
+
     const validateLogic = async (tx: Prisma.TransactionClient) => {
       const wallet = await tx.technicianWallet.findUnique({
         where: { technicianId },
       });
 
       if (!wallet) {
-        throw new BadRequestException('Wallet not found. Please recharge first.');
+        throw new BadRequestException(
+          'Wallet not found. Please recharge first.',
+        );
       }
 
       if (wallet.availableBalance < amount) {
         throw new BadRequestException({
-          message: 'Insufficient wallet balance to accept this job. Please recharge.',
+          message:
+            'Insufficient wallet balance to accept this job. Please recharge.',
           requiredAmount: amount,
           currentBalance: wallet.availableBalance,
         });
@@ -109,7 +122,12 @@ export class WalletService {
   /**
    * Charges commission and platform dues directly from available balance (used for Cash on Service).
    */
-  async chargeCommission(technicianId: string, amount: number, bookingId: string, txClient?: any) {
+  async chargeCommission(
+    technicianId: string,
+    amount: number,
+    bookingId: string,
+    txClient?: any,
+  ) {
     if (amount <= 0) return null;
 
     const chargeLogic = async (tx: Prisma.TransactionClient) => {
@@ -118,10 +136,11 @@ export class WalletService {
       });
 
       if (!wallet) throw new BadRequestException('Wallet not found');
-      
+
       const cleanAmount = Math.round(amount * 100) / 100;
-      const balanceBefore = Math.round(wallet.availableBalance * 100) / 100; 
-      const balanceAfter = Math.round((balanceBefore - cleanAmount) * 100) / 100;
+      const balanceBefore = Math.round(wallet.availableBalance * 100) / 100;
+      const balanceAfter =
+        Math.round((balanceBefore - cleanAmount) * 100) / 100;
 
       const updatedWallet = await tx.technicianWallet.update({
         where: { id: wallet.id },
@@ -155,7 +174,12 @@ export class WalletService {
   /**
    * Adds earnings to the wallet (e.g., 80% share for completed job).
    */
-  async addEarning(technicianId: string, amount: number, bookingId: string, txClient?: any) {
+  async addEarning(
+    technicianId: string,
+    amount: number,
+    bookingId: string,
+    txClient?: any,
+  ) {
     if (amount <= 0) return null;
 
     const earningLogic = async (tx: Prisma.TransactionClient) => {
@@ -167,7 +191,8 @@ export class WalletService {
 
       const cleanAmount = Math.round(amount * 100) / 100;
       const balanceBefore = Math.round(wallet.availableBalance * 100) / 100;
-      const balanceAfter = Math.round((balanceBefore + cleanAmount) * 100) / 100;
+      const balanceAfter =
+        Math.round((balanceBefore + cleanAmount) * 100) / 100;
 
       const updatedWallet = await tx.technicianWallet.update({
         where: { id: wallet.id },
@@ -198,12 +223,15 @@ export class WalletService {
     }
   }
 
-
-
   /**
    * Adds the final commission and GST to the Admin Wallet.
    */
-  async addAdminSettlement(commission: number, tax: number, bookingId: string, txClient?: any) {
+  async addAdminSettlement(
+    commission: number,
+    tax: number,
+    bookingId: string,
+    txClient?: any,
+  ) {
     const totalAmount = commission + tax;
     if (totalAmount <= 0) return null;
 

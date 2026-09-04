@@ -6,6 +6,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
 import { RedisModule } from './infrastructure/redis/redis.module';
+import { QueuesModule } from './infrastructure/queues/queues.module';
 import { HealthModule } from './modules/health/health.module';
 import { UsersModule } from './modules/users/users.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -40,10 +41,26 @@ import configuration from './config/configuration';
           process.env.NODE_ENV !== 'production'
             ? { target: 'pino-pretty', options: { singleLine: true } }
             : undefined,
+        redact: {
+          paths: [
+            'req.headers.authorization',
+            'req.headers.cookie',
+            'req.headers["x-refresh-token"]',
+            'req.headers["x-access-token"]',
+            'req.body.password',
+            'req.body.token',
+            'req.body.otp',
+            'req.body.refreshToken',
+            'req.body.accessToken',
+          ],
+          censor: '[REDACTED]',
+        },
       },
+      forRoutes: ['{*path}'],
     }),
     PrismaModule,
     RedisModule,
+    QueuesModule,
     StorageModule,
     RealtimeModule,
     HealthModule,
@@ -63,5 +80,4 @@ import configuration from './config/configuration';
   controllers: [AppController],
   providers: [AppService],
 })
-
 export class AppModule {}

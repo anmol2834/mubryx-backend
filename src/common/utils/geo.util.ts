@@ -54,7 +54,10 @@ export function canonicalCity(rawCity?: string | null): string {
  * Validates whether two city representations refer to the same administrative municipality.
  * Robust against variations like "Surat, Gujarat" vs "Surat", or "Sola, Ahmedabad" vs "Ahmedabad".
  */
-export function isCityMatch(cityA?: string | null, cityB?: string | null): boolean {
+export function isCityMatch(
+  cityA?: string | null,
+  cityB?: string | null,
+): boolean {
   if (!cityA || !cityB) return false;
 
   const cA = canonicalCity(cityA);
@@ -83,7 +86,10 @@ export function isCityMatch(cityA?: string | null, cityB?: string | null): boole
 /**
  * Validates state alignment when both are present.
  */
-export function isStateMatch(stateA?: string | null, stateB?: string | null): boolean {
+export function isStateMatch(
+  stateA?: string | null,
+  stateB?: string | null,
+): boolean {
   if (!stateA || !stateB) return true; // If one is not specified, do not reject
   const normA = normalizeCity(stateA);
   const normB = normalizeCity(stateB);

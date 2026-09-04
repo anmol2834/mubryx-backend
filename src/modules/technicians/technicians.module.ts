@@ -11,7 +11,13 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { BookingModule } from '../booking/booking.module';
 
 @Module({
-  imports: [AuthModule, StorageModule, WalletModule, NotificationsModule, BookingModule],
+  imports: [
+    AuthModule,
+    StorageModule,
+    WalletModule,
+    NotificationsModule,
+    BookingModule,
+  ],
   controllers: [TechniciansController, TechnicianBookingController],
   providers: [TechniciansService, TechnicianBookingService],
   exports: [TechniciansService],

@@ -13,7 +13,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: configService.get<string>('jwt.accessSecret') || 'default-secret',
+      secretOrKey:
+        configService.get<string>('jwt.accessSecret') || 'default-secret',
     });
   }
 
@@ -30,7 +31,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
 
     if (!user) {
-      throw new UnauthorizedException('User account no longer exists or session is invalid');
+      throw new UnauthorizedException(
+        'User account no longer exists or session is invalid',
+      );
     }
 
     return {

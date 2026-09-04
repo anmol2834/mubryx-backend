@@ -17,7 +17,7 @@ import { SocketAuthMiddleware } from './middleware/socket-auth.middleware';
       useFactory: (config: ConfigService) => ({
         secret: config.get<string>('jwt.accessSecret') || 'default-secret',
         signOptions: {
-          expiresIn: (config.get('jwt.accessExpiresIn') || '15m') as any,
+          expiresIn: config.get('jwt.accessExpiresIn') || '15m',
         },
       }),
       inject: [ConfigService],

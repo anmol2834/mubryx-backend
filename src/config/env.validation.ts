@@ -49,7 +49,17 @@ export const envValidationSchema = Joi.object({
     otherwise: Joi.optional(),
   }),
 
-  SMS_PROVIDER: Joi.string().valid('mock', 'msg91', 'twilio', 'shreesms', 'stpl', 'smartping', '2factor').default('mock'),
+  SMS_PROVIDER: Joi.string()
+    .valid(
+      'mock',
+      'msg91',
+      'twilio',
+      'shreesms',
+      'stpl',
+      'smartping',
+      '2factor',
+    )
+    .default('mock'),
   MSG91_AUTH_KEY: Joi.string().when('SMS_PROVIDER', {
     is: 'msg91',
     then: Joi.required(),

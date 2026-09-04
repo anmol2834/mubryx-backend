@@ -5,7 +5,7 @@ import {
   SmsConfigurationError,
   SmsProviderError,
   SmsTimeoutError,
-  SmsUnavailableError
+  SmsUnavailableError,
 } from './errors';
 
 @Injectable()
@@ -18,15 +18,19 @@ export class Msg91OtpProvider implements OtpProvider {
   constructor(private readonly config: ConfigService) {
     this.authKey = this.config.get<string>('MSG91_AUTH_KEY') || '';
     this.templateId = this.config.get<string>('MSG91_TEMPLATE_ID') || '';
-    
+
     if (!this.authKey) {
-      this.logger.error('MSG91_AUTH_KEY is not defined in the environment variables.');
+      this.logger.error(
+        'MSG91_AUTH_KEY is not defined in the environment variables.',
+      );
     }
   }
 
   async sendOtp(phone: string, otp: string, template?: string): Promise<void> {
     if (!this.authKey) {
-      throw new SmsConfigurationError('SMS Provider configuration error: MSG91 Auth Key missing');
+      throw new SmsConfigurationError(
+        'SMS Provider configuration error: MSG91 Auth Key missing',
+      );
     }
 
     // You can also use the dynamic template if provided, else fallback to MSG91_TEMPLATE_ID
@@ -39,7 +43,10 @@ export class Msg91OtpProvider implements OtpProvider {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10000);
       try {
-        response = await fetch(url, { method: 'GET', signal: controller.signal });
+        response = await fetch(url, {
+          method: 'GET',
+          signal: controller.signal,
+        });
       } finally {
         clearTimeout(timeout);
       }
@@ -48,7 +55,9 @@ export class Msg91OtpProvider implements OtpProvider {
       if (errMessage.includes('abort') || errMessage.includes('timeout')) {
         throw new SmsTimeoutError('Provider timeout while sending SMS');
       }
-      throw new SmsUnavailableError(`Network error communicating with MSG91: ${errMessage}`);
+      throw new SmsUnavailableError(
+        `Network error communicating with MSG91: ${errMessage}`,
+      );
     }
 
     let data: any;

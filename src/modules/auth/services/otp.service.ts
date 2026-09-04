@@ -1,4 +1,10 @@
-import { Injectable, Inject, BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import {
+  Injectable,
+  Inject,
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
@@ -10,6 +16,7 @@ export class OtpService {
   private readonly otpExpiresSec: number;
   private readonly otpCooldownSec: number;
   private readonly otpMaxAttempts: number;
+  private readonly hashSecret: string;
 
   constructor(
     private readonly redisService: RedisService,
@@ -17,14 +24,58 @@ export class OtpService {
     private readonly templateResolver: TemplateResolver,
     @Inject(OTP_PROVIDER) private readonly otpProvider: OtpProvider,
   ) {
-    this.otpExpiresSec = this.config.get<number>('CUSTOMER_OTP_EXPIRES_SECONDS', 300);
-    this.otpCooldownSec = this.config.get<number>('CUSTOMER_OTP_RESEND_COOLDOWN_SECONDS', 30);
-    this.otpMaxAttempts = this.config.get<number>('CUSTOMER_OTP_MAX_ATTEMPTS', 5);
+    this.otpExpiresSec = this.config.get<number>(
+      'CUSTOMER_OTP_EXPIRES_SECONDS',
+      300,
+    );
+    this.otpCooldownSec = this.config.get<number>(
+      'CUSTOMER_OTP_RESEND_COOLDOWN_SECONDS',
+      30,
+    );
+    this.otpMaxAttempts = this.config.get<number>(
+      'CUSTOMER_OTP_MAX_ATTEMPTS',
+      5,
+    );
+    this.hashSecret =
+      this.config.get<string>('OTP_HASH_SECRET') ||
+      'mubryx_otp_hash_secret_key';
   }
 
-  private getOtpKey(phone: string) { return `customer:otp:${phone}`; }
-  private getCooldownKey(phone: string) { return `customer:otp:cooldown:${phone}`; }
-  private getAttemptsKey(phone: string) { return `customer:otp:attempts:${phone}`; }
+  private getOtpKey(
+    phone: string,
+    actor: string = 'customer',
+    purpose: string = 'login',
+  ) {
+    return `otp:${actor.toLowerCase()}:${purpose.toLowerCase()}:${phone}`;
+  }
+
+  private getCooldownKey(
+    phone: string,
+    actor: string = 'customer',
+    purpose: string = 'login',
+  ) {
+    return `otp:cooldown:${actor.toLowerCase()}:${purpose.toLowerCase()}:${phone}`;
+  }
+
+  private getAttemptsKey(
+    phone: string,
+    actor: string = 'customer',
+    purpose: string = 'login',
+  ) {
+    return `otp:attempts:${actor.toLowerCase()}:${purpose.toLowerCase()}:${phone}`;
+  }
+
+  private hashOtp(
+    otp: string,
+    phone: string,
+    actor: string = 'customer',
+    purpose: string = 'login',
+  ): string {
+    return crypto
+      .createHmac('sha256', this.hashSecret)
+      .update(`${otp}:${phone}:${actor.toLowerCase()}:${purpose.toLowerCase()}`)
+      .digest('hex');
+  }
 
   /**
    * Generates and sends a random 6-digit OTP, enforcing cooldown and deduplication.
@@ -33,69 +84,113 @@ export class OtpService {
     phone: string,
     actor: ActorType = 'CUSTOMER',
     purpose: OtpPurpose = 'LOGIN',
-  ): Promise<{ expiresIn: number; resendAvailableIn: number }> {
-    const cooldownKey = this.getCooldownKey(phone);
-    const inCooldown = await this.redisService.get(cooldownKey);
+  ): Promise<{
+    expiresIn: number;
+    resendAvailableIn: number;
+    devOtp?: string;
+  }> {
+    const cooldownKey = this.getCooldownKey(phone, actor, purpose);
 
-    if (inCooldown) {
+    // Acquire atomic cooldown lock via Redis NX
+    const client = this.redisService.getClient();
+    const lockAcquired = await client.set(
+      cooldownKey,
+      '1',
+      'EX',
+      this.otpCooldownSec,
+      'NX',
+    );
+
+    if (!lockAcquired) {
       const ttl = await this.redisService.ttl(cooldownKey);
-      throw new HttpException(`Please wait ${ttl} seconds before requesting another OTP.`, HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        `Please wait ${ttl > 0 ? ttl : this.otpCooldownSec} seconds before requesting another OTP.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
-    // Generate a secure random 6-digit OTP number
-    const otpValue = crypto.randomInt(100000, 1000000).toString();
+    // Generate a secure random 6-digit OTP number (or use dev OTP if configured in dev/test)
+    const devOtp = this.config.get<string>('CUSTOMER_DEV_OTP');
+    const isDevOrTest = this.config.get<string>('NODE_ENV') !== 'production';
+    const otpValue =
+      isDevOrTest && devOtp
+        ? devOtp
+        : crypto.randomInt(100000, 1000000).toString();
 
     // Resolve SMS template
     const templateName = this.templateResolver.resolve(actor, purpose);
 
-    // Reset attempts and save OTP in Redis
-    const otpKey = this.getOtpKey(phone);
-    const attemptsKey = this.getAttemptsKey(phone);
-    
-    await this.redisService.set(otpKey, otpValue, this.otpExpiresSec);
-    await this.redisService.set(attemptsKey, '0', this.otpExpiresSec);
-    
-    // Set cooldown to prevent spam
-    await this.redisService.set(cooldownKey, '1', this.otpCooldownSec);
+    // Save hashed OTP in Redis
+    const otpKey = this.getOtpKey(phone, actor, purpose);
+    const attemptsKey = this.getAttemptsKey(phone, actor, purpose);
+    const hashedOtp = this.hashOtp(otpValue, phone, actor, purpose);
 
-    // Call SMS provider (ShreeSMS)
+    await this.redisService.set(otpKey, hashedOtp, this.otpExpiresSec);
+    await this.redisService.set(attemptsKey, '0', this.otpExpiresSec);
+
+    // Call SMS provider
     await this.otpProvider.sendOtp(phone, otpValue, templateName);
 
     return {
       expiresIn: this.otpExpiresSec,
       resendAvailableIn: this.otpCooldownSec,
+      ...(isDevOrTest && devOtp ? { devOtp } : {}),
     };
   }
 
   /**
    * Verifies the OTP, enforcing attempt limits.
    */
-  async verifyOtp(phone: string, code: string, actor?: string, purpose?: string): Promise<boolean> {
-    const otpKey = this.getOtpKey(phone);
-    const attemptsKey = this.getAttemptsKey(phone);
-
-    const storedOtp = await this.redisService.get(otpKey);
-    if (!storedOtp) {
-      throw new BadRequestException('OTP expired or invalid');
-    }
+  async verifyOtp(
+    phone: string,
+    code: string,
+    actor: ActorType = 'CUSTOMER',
+    purpose: OtpPurpose = 'LOGIN',
+  ): Promise<boolean> {
+    const act = actor || 'CUSTOMER';
+    const purp = purpose || 'LOGIN';
+    const otpKey = this.getOtpKey(phone, act, purp);
+    const attemptsKey = this.getAttemptsKey(phone, act, purp);
 
     const attemptsStr = await this.redisService.get(attemptsKey);
-    let attempts = parseInt(attemptsStr || '0', 10);
+    const attempts = parseInt(attemptsStr || '0', 10);
 
     if (attempts >= this.otpMaxAttempts) {
       await this.redisService.del(otpKey);
-      throw new HttpException('Too many invalid attempts. Please request a new OTP.', HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        'Too many invalid attempts. Please request a new OTP.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
-    if (storedOtp !== code) {
-      attempts += 1;
-      await this.redisService.set(attemptsKey, attempts.toString(), this.otpExpiresSec);
-      throw new BadRequestException(`Invalid OTP. You have ${this.otpMaxAttempts - attempts} attempts left.`);
+    const storedHash = await this.redisService.get(otpKey);
+    if (!storedHash) {
+      throw new BadRequestException('OTP expired or invalid');
+    }
+
+    const inputHash = this.hashOtp(code, phone, act, purp);
+
+    if (storedHash !== inputHash) {
+      const newAttempts = await this.redisService.incr(attemptsKey);
+      if (newAttempts >= this.otpMaxAttempts) {
+        await this.redisService.del(otpKey);
+        throw new HttpException(
+          'Too many invalid attempts. Please request a new OTP.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      throw new BadRequestException(
+        `Invalid OTP. You have ${this.otpMaxAttempts - newAttempts} attempts left.`,
+      );
     }
 
     // Success - clear OTP state
-    await this.redisService.del(otpKey, attemptsKey, this.getCooldownKey(phone));
-    
+    await this.redisService.del(
+      otpKey,
+      attemptsKey,
+      this.getCooldownKey(phone, act, purp),
+    );
+
     return true;
   }
 }

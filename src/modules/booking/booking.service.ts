@@ -8,14 +8,14 @@ import {
   InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
-import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../infrastructure/storage/storage.provider';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { CancelBookingDto } from './dto/cancel-booking.dto';
-import {
-  BookingStatus,
-  PaymentMethod,
-} from '../../generated/prisma/client';
+import { BookingStatus, PaymentMethod } from '../../generated/prisma/client';
 import { extractCityFromAddress } from '../../common/utils/geo.util';
 
 // ─── Status Machine ───────────────────────────────────────────────────────────
@@ -45,8 +45,13 @@ function generateOTP(): string {
   return crypto.randomInt(1000, 10000).toString();
 }
 
-function calculatePricing(items: Array<{ unitPrice: number; quantity: number }>) {
-  const subtotal = Math.round(items.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0) * 100) / 100;
+function calculatePricing(
+  items: Array<{ unitPrice: number; quantity: number }>,
+) {
+  const subtotal =
+    Math.round(
+      items.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0) * 100,
+    ) / 100;
   const discount = 0;
   const taxable = Math.round((subtotal - discount) * 100) / 100;
   const tax = Math.round(taxable * 0.18 * 100) / 100;
@@ -54,7 +59,10 @@ function calculatePricing(items: Array<{ unitPrice: number; quantity: number }>)
   return { subtotal, discount, tax, totalAmount };
 }
 
-async function formatBookingResponse(booking: any, storageProvider?: StorageProvider) {
+async function formatBookingResponse(
+  booking: any,
+  storageProvider?: StorageProvider,
+) {
   let signedPhoto = booking.technician?.profilePhoto || null;
   if (signedPhoto && storageProvider) {
     try {
@@ -67,7 +75,10 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
   let signedInvoiceUrl = booking.invoiceUrl || null;
   if (signedInvoiceUrl && storageProvider) {
     try {
-      signedInvoiceUrl = await storageProvider.getSignedUrl(signedInvoiceUrl, 604800);
+      signedInvoiceUrl = await storageProvider.getSignedUrl(
+        signedInvoiceUrl,
+        604800,
+      );
     } catch {
       // Fallback
     }
@@ -111,7 +122,11 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
         ? {
             id: item.technician.id,
             fullName: item.technician.fullName,
-            phone: (item.technician as any).contact || item.technician.phone || item.technician.user?.phone || null,
+            phone:
+              item.technician.contact ||
+              item.technician.phone ||
+              item.technician.user?.phone ||
+              null,
             profilePhoto: item.technician.profilePhoto,
             rating: item.technician.rating,
           }
@@ -135,10 +150,16 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
       ? {
           id: booking.technician.id,
           fullName: booking.technician.fullName,
-          phone: (booking.technician as any).contact || booking.technician.phone || booking.technician.user?.phone || null,
+          phone:
+            booking.technician.contact ||
+            booking.technician.phone ||
+            booking.technician.user?.phone ||
+            null,
           profilePhoto: signedPhoto,
           rating: booking.technician.rating,
-          experience: booking.technician.experienceYears ? `${booking.technician.experienceYears} yrs exp` : '3+ yrs exp',
+          experience: booking.technician.experienceYears
+            ? `${booking.technician.experienceYears} yrs exp`
+            : '3+ yrs exp',
           completedJobs: booking.technician.totalRatings || 42,
         }
       : null,
@@ -148,8 +169,14 @@ async function formatBookingResponse(booking: any, storageProvider?: StorageProv
           name: booking.technician.fullName || 'Technician',
           photo: signedPhoto,
           profilePhoto: signedPhoto,
-          phone: (booking.technician as any).contact || booking.technician.phone || booking.technician.user?.phone || null,
-          rating: booking.technician.rating ? String(booking.technician.rating) : '4.9',
+          phone:
+            booking.technician.contact ||
+            booking.technician.phone ||
+            booking.technician.user?.phone ||
+            null,
+          rating: booking.technician.rating
+            ? String(booking.technician.rating)
+            : '4.9',
           completedJobs: booking.technician.totalRatings || 42,
           distance: '2.5 km',
           isTopRated: true,
@@ -185,7 +212,9 @@ export class BookingService {
   // ─── Create Booking ─────────────────────────────────────────────────────────
 
   async createBooking(customerId: string, dto: CreateBookingDto) {
-    this.logger.log(`[createBooking] Starting for customer=${customerId} idempotency=${dto.idempotencyKey}`);
+    this.logger.log(
+      `[createBooking] Starting for customer=${customerId} idempotency=${dto.idempotencyKey}`,
+    );
 
     // ── 1. Idempotency check ───────────────────────────────────────────────────
     const existing = await this.prisma.booking.findUnique({
@@ -195,9 +224,13 @@ export class BookingService {
 
     if (existing) {
       if (existing.customerId !== customerId) {
-        throw new ForbiddenException('Idempotency key belongs to a different customer.');
+        throw new ForbiddenException(
+          'Idempotency key belongs to a different customer.',
+        );
       }
-      this.logger.warn(`[createBooking] Idempotent retry detected. Returning existing booking ${existing.bookingNumber}`);
+      this.logger.warn(
+        `[createBooking] Idempotent retry detected. Returning existing booking ${existing.bookingNumber}`,
+      );
       return { alreadyCreated: true, ...formatBookingResponse(existing) };
     }
 
@@ -267,7 +300,9 @@ export class BookingService {
     );
 
     if (unavailableServices.length > 0) {
-      const names = unavailableServices.map((i) => i.service?.title ?? i.serviceId).join(', ');
+      const names = unavailableServices
+        .map((i) => i.service?.title ?? i.serviceId)
+        .join(', ');
       throw new BadRequestException({
         message: `The following services are no longer available: ${names}. Please remove them from your cart.`,
         errorCode: 'BOOKING_SERVICE_UNAVAILABLE',
@@ -304,7 +339,9 @@ export class BookingService {
       attempts++;
     }
 
-    this.logger.log(`[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Total=₹${pricing.totalAmount}`);
+    this.logger.log(
+      `[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Total=₹${pricing.totalAmount}`,
+    );
 
     // ── 8. Transactional booking creation ─────────────────────────────────────
     let newBooking: any;
@@ -323,7 +360,8 @@ export class BookingService {
             snapshotLabel: address.label,
             snapshotAddress: address.completeAddress,
             snapshotLandmark: address.landmark ?? null,
-            snapshotCity: (address.city?.trim() || extractCityFromAddress(address) || null),
+            snapshotCity:
+              address.city?.trim() || extractCityFromAddress(address) || null,
             snapshotState: address.state?.trim() ?? null,
             snapshotPostalCode: address.postalCode?.trim() ?? null,
             serviceLatitude: address.latitude ?? null,
@@ -341,7 +379,7 @@ export class BookingService {
             status: 'TECHNICIAN_SEARCHING',
 
             // Payment
-            paymentMethod: (dto.paymentMethod as PaymentMethod),
+            paymentMethod: dto.paymentMethod,
             paymentStatus: 'PENDING',
 
             // Pricing
@@ -393,7 +431,10 @@ export class BookingService {
         return booking;
       });
     } catch (err: any) {
-      this.logger.error(`[createBooking] Transaction failed for customer=${customerId}`, err?.stack);
+      this.logger.error(
+        `[createBooking] Transaction failed for customer=${customerId}`,
+        err?.stack,
+      );
 
       // Prisma unique constraint violation → idempotency race condition
       if (err?.code === 'P2002') {
@@ -402,7 +443,10 @@ export class BookingService {
           include: { items: true },
         });
         if (retryExisting) {
-          return { alreadyCreated: true, ...formatBookingResponse(retryExisting) };
+          return {
+            alreadyCreated: true,
+            ...formatBookingResponse(retryExisting),
+          };
         }
       }
 
@@ -418,30 +462,39 @@ export class BookingService {
       include: { items: true },
     });
 
-    this.logger.log(`[createBooking] SUCCESS. booking=${bookingNumber} customer=${customerId}`);
+    this.logger.log(
+      `[createBooking] SUCCESS. booking=${bookingNumber} customer=${customerId}`,
+    );
 
     const formatted = formatBookingResponse(fullBooking);
 
     // Emit real-time event after DB transaction successfully commits
-    this.realtimeService.emitBookingEvent(newBooking.id, REALTIME_EVENTS.BOOKING.CREATED, {
-      bookingId: newBooking.id,
-      bookingNumber: newBooking.bookingNumber,
-      customerId: newBooking.customerId,
-      status: newBooking.status,
-      totalAmount: newBooking.totalAmount,
-      serviceAddress: {
-        label: newBooking.snapshotLabel,
-        completeAddress: newBooking.snapshotAddress,
-        city: newBooking.snapshotCity,
-        latitude: newBooking.serviceLatitude,
-        longitude: newBooking.serviceLongitude,
+    this.realtimeService.emitBookingEvent(
+      newBooking.id,
+      REALTIME_EVENTS.BOOKING.CREATED,
+      {
+        bookingId: newBooking.id,
+        bookingNumber: newBooking.bookingNumber,
+        customerId: newBooking.customerId,
+        status: newBooking.status,
+        totalAmount: newBooking.totalAmount,
+        serviceAddress: {
+          label: newBooking.snapshotLabel,
+          completeAddress: newBooking.snapshotAddress,
+          city: newBooking.snapshotCity,
+          latitude: newBooking.serviceLatitude,
+          longitude: newBooking.serviceLongitude,
+        },
+        updatedAt: newBooking.updatedAt.toISOString(),
       },
-      updatedAt: newBooking.updatedAt.toISOString(),
-    });
+    );
 
     // Fire and forget dispatch engine
     this.dispatchService.dispatchBooking(newBooking.id).catch((err) => {
-      this.logger.error(`[createBooking] Dispatch engine failed for booking=${newBooking.id}`, err?.stack);
+      this.logger.error(
+        `[createBooking] Dispatch engine failed for booking=${newBooking.id}`,
+        err?.stack,
+      );
     });
 
     return formatted;
@@ -476,7 +529,12 @@ export class BookingService {
       };
     } else if (filter?.tab === 'completed') {
       where.status = {
-        in: ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'] as BookingStatus[],
+        in: [
+          'SERVICE_COMPLETED',
+          'COMPLETED',
+          'CANCELLED',
+          'FAILED',
+        ] as BookingStatus[],
       };
     }
 
@@ -521,7 +579,10 @@ export class BookingService {
       });
     }
 
-    const formatted = await formatBookingResponse(booking, this.storageProvider);
+    const formatted = await formatBookingResponse(
+      booking,
+      this.storageProvider,
+    );
     return {
       ...formatted,
       statusHistory: booking.statusHistory.map((h: any) => ({
@@ -535,7 +596,11 @@ export class BookingService {
 
   // ─── Cancel Booking ─────────────────────────────────────────────────────────
 
-  async cancelBooking(customerId: string, bookingId: string, dto?: CancelBookingDto) {
+  async cancelBooking(
+    customerId: string,
+    bookingId: string,
+    dto?: CancelBookingDto,
+  ) {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: { items: true },
@@ -586,7 +651,9 @@ export class BookingService {
       });
     });
 
-    this.logger.log(`[cancelBooking] booking=${booking.bookingNumber} cancelled by customer=${customerId}`);
+    this.logger.log(
+      `[cancelBooking] booking=${booking.bookingNumber} cancelled by customer=${customerId}`,
+    );
 
     const updated = await this.prisma.booking.findUnique({
       where: { id: bookingId },
@@ -596,15 +663,19 @@ export class BookingService {
     const formatted = formatBookingResponse(updated);
 
     // Emit real-time cancellation event after DB transaction commits
-    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.CANCELLED, {
+    this.realtimeService.emitBookingEvent(
       bookingId,
-      bookingNumber: booking.bookingNumber,
-      customerId: booking.customerId,
-      technicianId: booking.technicianId,
-      status: 'CANCELLED',
-      previousStatus,
-      updatedAt: new Date().toISOString(),
-    });
+      REALTIME_EVENTS.BOOKING.CANCELLED,
+      {
+        bookingId,
+        bookingNumber: booking.bookingNumber,
+        customerId: booking.customerId,
+        technicianId: booking.technicianId,
+        status: 'CANCELLED',
+        previousStatus,
+        updatedAt: new Date().toISOString(),
+      },
+    );
 
     return formatted;
   }
@@ -678,13 +749,17 @@ export class BookingService {
       dispatchExpiresAt: dispatch.expiresAt,
       dispatchId: dispatch.id,
       // Normalised fields consumed by IncomingBookingModal
-      serviceSummary: booking.items[0]?.serviceTitleSnapshot ?? 'Service Request',
+      serviceSummary:
+        booking.items[0]?.serviceTitleSnapshot ?? 'Service Request',
       totalAmount: booking.totalAmount,
       distanceKm: dispatch.distanceKm,
       customerArea: booking.snapshotCity ?? 'Nearby',
-      bookingItemId: booking.items.find(
-        (i) => i.dispatches?.[0]?.technicianId === technician.id
-      )?.id ?? booking.items[0]?.id ?? null,
+      bookingItemId:
+        booking.items.find(
+          (i) => i.dispatches?.[0]?.technicianId === technician.id,
+        )?.id ??
+        booking.items[0]?.id ??
+        null,
     };
   }
 }

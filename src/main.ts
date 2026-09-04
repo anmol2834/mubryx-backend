@@ -1,5 +1,8 @@
 import { NestFactory } from '@nestjs/core';
-import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+import {
+  FastifyAdapter,
+  NestFastifyApplication,
+} from '@nestjs/platform-fastify';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from '@fastify/helmet';
 import fastifyMultipart from '@fastify/multipart';
@@ -13,9 +16,21 @@ import { TransformInterceptor } from './common/interceptors/transform.intercepto
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 async function bootstrap() {
+  const fastifyAdapter = new FastifyAdapter({
+    logger: false,
+    requestIdHeader: 'x-request-id',
+    genReqId: (req: any) => {
+      return (
+        (req.headers['x-request-id'] as string) ||
+        `req_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
+      );
+    },
+    keepAliveTimeout: 65000,
+  });
+
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ logger: false }),
+    fastifyAdapter,
     { bufferLogs: true },
   );
 
@@ -23,7 +38,6 @@ async function bootstrap() {
   const logger = app.get(Logger);
   app.useLogger(logger);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await app.register(helmet as any);
 
   // Register static file serving for public folder
@@ -32,14 +46,15 @@ async function bootstrap() {
     prefix: '/public/', // Serves as /public/checkout.html
   });
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await app.register(fastifyMultipart as any, {
     limits: {
       fileSize: 10 * 1024 * 1024, // 10MB limit
     },
   });
 
-  const corsOrigins = configService.get<string>('CORS_ORIGIN')?.split(',') || ['*'];
+  const corsOrigins = configService.get<string>('CORS_ORIGIN')?.split(',') || [
+    '*',
+  ];
   app.enableCors({
     origin: corsOrigins.includes('*') ? '*' : corsOrigins,
     credentials: true,

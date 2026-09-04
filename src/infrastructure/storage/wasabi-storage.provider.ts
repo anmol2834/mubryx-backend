@@ -25,7 +25,8 @@ export class WasabiStorageProvider implements StorageProvider {
       this.configService.get<string>('storage.wasabi.endpoint') ||
       'https://s3.ap-southeast-1.wasabisys.com';
     const region =
-      this.configService.get<string>('storage.wasabi.region') || 'ap-southeast-1';
+      this.configService.get<string>('storage.wasabi.region') ||
+      'ap-southeast-1';
     const accessKeyId =
       this.configService.get<string>('storage.wasabi.accessKey') || '';
     const secretAccessKey =
@@ -61,16 +62,26 @@ export class WasabiStorageProvider implements StorageProvider {
         err?.name === 'NotFound' ||
         err?.name === 'NoSuchBucket'
       ) {
-        this.logger.log(`Bucket "${this.bucket}" does not exist. Creating bucket on Wasabi...`);
+        this.logger.log(
+          `Bucket "${this.bucket}" does not exist. Creating bucket on Wasabi...`,
+        );
         try {
-          await this.s3Client.send(new CreateBucketCommand({ Bucket: this.bucket }));
-          this.logger.log(`Successfully created bucket "${this.bucket}" on Wasabi.`);
+          await this.s3Client.send(
+            new CreateBucketCommand({ Bucket: this.bucket }),
+          );
+          this.logger.log(
+            `Successfully created bucket "${this.bucket}" on Wasabi.`,
+          );
           this.bucketChecked = true;
         } catch (createErr: any) {
-          this.logger.error(`Failed to create bucket "${this.bucket}": ${createErr?.message}`);
+          this.logger.error(
+            `Failed to create bucket "${this.bucket}": ${createErr?.message}`,
+          );
         }
       } else {
-        this.logger.warn(`HeadBucket check for "${this.bucket}" encountered warning: ${err?.message}`);
+        this.logger.warn(
+          `HeadBucket check for "${this.bucket}" encountered warning: ${err?.message}`,
+        );
         // Mark as checked to prevent infinite retry loops if bucket permissions allow Put but not Head
         this.bucketChecked = true;
       }
@@ -90,7 +101,9 @@ export class WasabiStorageProvider implements StorageProvider {
     await this.s3Client.send(command);
 
     const publicUrl = `${this.endpoint.replace(/\/$/, '')}/${this.bucket}/${options.key.replace(/^\//, '')}`;
-    this.logger.log(`[WASABI SUCCESS] File uploaded to Wasabi S3: ${publicUrl}`);
+    this.logger.log(
+      `[WASABI SUCCESS] File uploaded to Wasabi S3: ${publicUrl}`,
+    );
     return publicUrl;
   }
 
@@ -111,7 +124,9 @@ export class WasabiStorageProvider implements StorageProvider {
     });
 
     await this.s3Client.send(command);
-    this.logger.log(`[WASABI DELETE] Deleted object key from Wasabi S3: ${objectKey}`);
+    this.logger.log(
+      `[WASABI DELETE] Deleted object key from Wasabi S3: ${objectKey}`,
+    );
   }
 
   async getSignedUrl(key: string, expiresInSeconds = 3600): Promise<string> {
@@ -136,7 +151,9 @@ export class WasabiStorageProvider implements StorageProvider {
       Key: objectKey,
     });
 
-    return getSignedUrl(this.s3Client, command, { expiresIn: expiresInSeconds });
+    return getSignedUrl(this.s3Client, command, {
+      expiresIn: expiresInSeconds,
+    });
   }
 
   async exists(key: string): Promise<boolean> {

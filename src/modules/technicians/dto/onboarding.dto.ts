@@ -1,5 +1,11 @@
 import { Gender } from '../../../generated/prisma/client';
-import { IsArray, IsEnum, IsNumber, IsOptional, IsString } from 'class-validator';
+import {
+  IsArray,
+  IsEnum,
+  IsNumber,
+  IsOptional,
+  IsString,
+} from 'class-validator';
 
 export class UpdateBasicInfoDto {
   @IsOptional()

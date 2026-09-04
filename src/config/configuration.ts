@@ -22,7 +22,10 @@ export default () => ({
   },
   security: {
     bcryptRounds: parseInt(process.env['BCRYPT_ROUNDS'] ?? '12', 10),
-    corsOrigins: (process.env['CORS_ORIGINS'] ?? '').split(',').map((o) => o.trim()).filter(Boolean),
+    corsOrigins: (process.env['CORS_ORIGINS'] ?? '')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean),
   },
   rateLimit: {
     ttl: parseInt(process.env['RATE_LIMIT_TTL'] ?? '60000', 10),
@@ -43,7 +46,9 @@ export default () => ({
   },
   firebase: {
     serviceAccountKey: process.env['FIREBASE_SERVICE_ACCOUNT_KEY'],
-    serviceAccountPath: process.env['FIREBASE_SERVICE_ACCOUNT_PATH'] || process.env['GOOGLE_APPLICATION_CREDENTIALS'],
+    serviceAccountPath:
+      process.env['FIREBASE_SERVICE_ACCOUNT_PATH'] ||
+      process.env['GOOGLE_APPLICATION_CREDENTIALS'],
     projectId: process.env['FIREBASE_PROJECT_ID'] || 'mubryx-alliance',
     clientEmail: process.env['FIREBASE_CLIENT_EMAIL'],
     privateKey: process.env['FIREBASE_PRIVATE_KEY'],

@@ -1,7 +1,18 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { App, initializeApp, cert, getApps, ServiceAccount } from 'firebase-admin/app';
-import { getMessaging, Message, MulticastMessage, SendResponse } from 'firebase-admin/messaging';
+import {
+  App,
+  initializeApp,
+  cert,
+  getApps,
+  ServiceAccount,
+} from 'firebase-admin/app';
+import {
+  getMessaging,
+  Message,
+  MulticastMessage,
+  SendResponse,
+} from 'firebase-admin/messaging';
 import * as fs from 'fs';
 
 export interface FcmNotificationPayload {
@@ -46,10 +57,18 @@ export class FirebaseAdminService implements OnModuleInit {
         return;
       }
 
-      const serviceAccountKey = this.configService.get<string>('firebase.serviceAccountKey');
-      const serviceAccountPath = this.configService.get<string>('firebase.serviceAccountPath');
-      const projectId = this.configService.get<string>('firebase.projectId') || 'mubryx-alliance';
-      const clientEmail = this.configService.get<string>('firebase.clientEmail');
+      const serviceAccountKey = this.configService.get<string>(
+        'firebase.serviceAccountKey',
+      );
+      const serviceAccountPath = this.configService.get<string>(
+        'firebase.serviceAccountPath',
+      );
+      const projectId =
+        this.configService.get<string>('firebase.projectId') ||
+        'mubryx-alliance';
+      const clientEmail = this.configService.get<string>(
+        'firebase.clientEmail',
+      );
       const privateKey = this.configService.get<string>('firebase.privateKey');
 
       let credentialObj: ServiceAccount | null = null;
@@ -70,16 +89,22 @@ export class FirebaseAdminService implements OnModuleInit {
         } catch {
           // Attempt base64 decoding if raw string is not JSON
           try {
-            const decoded = Buffer.from(serviceAccountKey, 'base64').toString('utf8');
+            const decoded = Buffer.from(serviceAccountKey, 'base64').toString(
+              'utf8',
+            );
             parsed = JSON.parse(decoded);
           } catch (e) {
-            this.logger.warn('Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY JSON/Base64 string');
+            this.logger.warn(
+              'Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY JSON/Base64 string',
+            );
           }
         }
 
         if (parsed) {
           credentialObj = parsed as ServiceAccount;
-          this.logger.log('Firebase Admin initialized with inline service account key');
+          this.logger.log(
+            'Firebase Admin initialized with inline service account key',
+          );
         }
       }
 
@@ -89,10 +114,15 @@ export class FirebaseAdminService implements OnModuleInit {
             try {
               const fileContent = fs.readFileSync(filePath, 'utf8');
               credentialObj = JSON.parse(fileContent) as ServiceAccount;
-              this.logger.log(`Firebase Admin initialized with key file at ${filePath}`);
+              this.logger.log(
+                `Firebase Admin initialized with key file at ${filePath}`,
+              );
               break;
             } catch (fileErr) {
-              this.logger.warn(`Failed to read Firebase key file at ${filePath}:`, fileErr);
+              this.logger.warn(
+                `Failed to read Firebase key file at ${filePath}:`,
+                fileErr,
+              );
             }
           }
         }
@@ -105,7 +135,9 @@ export class FirebaseAdminService implements OnModuleInit {
           clientEmail,
           privateKey: formattedKey,
         };
-        this.logger.log(`Firebase Admin initialized with clientEmail credentials for ${projectId}`);
+        this.logger.log(
+          `Firebase Admin initialized with clientEmail credentials for ${projectId}`,
+        );
       }
 
       if (credentialObj) {
@@ -113,7 +145,9 @@ export class FirebaseAdminService implements OnModuleInit {
           credential: cert(credentialObj),
           projectId,
         });
-        this.logger.log(`Firebase Admin SDK successfully initialized for project: ${projectId}`);
+        this.logger.log(
+          `Firebase Admin SDK successfully initialized for project: ${projectId}`,
+        );
       } else {
         this.isMockMode = true;
         this.logger.warn(
@@ -122,7 +156,10 @@ export class FirebaseAdminService implements OnModuleInit {
       }
     } catch (err: any) {
       this.isMockMode = true;
-      this.logger.error('[FirebaseAdminService] Initialization error (falling back to mock mode):', err?.message);
+      this.logger.error(
+        '[FirebaseAdminService] Initialization error (falling back to mock mode):',
+        err?.message,
+      );
     }
   }
 
@@ -133,7 +170,10 @@ export class FirebaseAdminService implements OnModuleInit {
   /**
    * Sends a push notification to a single native FCM device token.
    */
-  async sendToDevice(pushToken: string, payload: FcmNotificationPayload): Promise<FcmSendResult> {
+  async sendToDevice(
+    pushToken: string,
+    payload: FcmNotificationPayload,
+  ): Promise<FcmSendResult> {
     if (!pushToken || typeof pushToken !== 'string') {
       return { success: false, isInvalidToken: true, error: 'Invalid token' };
     }
@@ -149,7 +189,8 @@ export class FirebaseAdminService implements OnModuleInit {
       const stringifiedData: Record<string, string> = {};
       if (payload.data) {
         for (const [key, value] of Object.entries(payload.data)) {
-          stringifiedData[key] = typeof value === 'string' ? value : JSON.stringify(value);
+          stringifiedData[key] =
+            typeof value === 'string' ? value : JSON.stringify(value);
         }
       }
 
@@ -161,11 +202,11 @@ export class FirebaseAdminService implements OnModuleInit {
         },
         data: stringifiedData,
         android: {
-          priority: (payload.priority === 'normal' ? 'normal' : 'high') as any,
+          priority: payload.priority === 'normal' ? 'normal' : 'high',
           notification: {
             channelId: payload.channelId || 'booking_requests',
             sound: 'default',
-            priority: (payload.priority === 'normal' ? 'default' : 'max') as any,
+            priority: payload.priority === 'normal' ? 'default' : 'max',
             defaultSound: true,
             defaultVibrateTimings: true,
           },
@@ -173,7 +214,9 @@ export class FirebaseAdminService implements OnModuleInit {
       };
 
       const messageId = await getMessaging(this.app).send(message);
-      this.logger.debug(`[FCM] Successfully sent messageId: ${messageId} to token ${pushToken.substring(0, 10)}...`);
+      this.logger.debug(
+        `[FCM] Successfully sent messageId: ${messageId} to token ${pushToken.substring(0, 10)}...`,
+      );
       return { success: true, messageId };
     } catch (error: any) {
       const errorCode = error?.code || error?.errorInfo?.code;
@@ -183,9 +226,14 @@ export class FirebaseAdminService implements OnModuleInit {
         errorCode === 'messaging/invalid-argument';
 
       if (isInvalid) {
-        this.logger.warn(`[FCM] Device token is invalid or unregistered: ${pushToken.substring(0, 10)}...`);
+        this.logger.warn(
+          `[FCM] Device token is invalid or unregistered: ${pushToken.substring(0, 10)}...`,
+        );
       } else {
-        this.logger.error(`[FCM] Failed to send push message to token ${pushToken.substring(0, 10)}...:`, error?.message);
+        this.logger.error(
+          `[FCM] Failed to send push message to token ${pushToken.substring(0, 10)}...:`,
+          error?.message,
+        );
       }
 
       return {
@@ -225,7 +273,8 @@ export class FirebaseAdminService implements OnModuleInit {
     const stringifiedData: Record<string, string> = {};
     if (payload.data) {
       for (const [key, value] of Object.entries(payload.data)) {
-        stringifiedData[key] = typeof value === 'string' ? value : JSON.stringify(value);
+        stringifiedData[key] =
+          typeof value === 'string' ? value : JSON.stringify(value);
       }
     }
 
@@ -242,11 +291,11 @@ export class FirebaseAdminService implements OnModuleInit {
         },
         data: stringifiedData,
         android: {
-          priority: (payload.priority === 'normal' ? 'normal' : 'high') as any,
+          priority: payload.priority === 'normal' ? 'normal' : 'high',
           notification: {
             channelId: payload.channelId || 'booking_requests',
             sound: 'default',
-            priority: (payload.priority === 'normal' ? 'default' : 'max') as any,
+            priority: payload.priority === 'normal' ? 'default' : 'max',
             defaultSound: true,
             defaultVibrateTimings: true,
           },
@@ -254,7 +303,9 @@ export class FirebaseAdminService implements OnModuleInit {
       };
 
       try {
-        const batchResponse = await getMessaging(this.app).sendEachForMulticast(multicastMessage);
+        const batchResponse = await getMessaging(this.app).sendEachForMulticast(
+          multicastMessage,
+        );
         successCount += batchResponse.successCount;
         failureCount += batchResponse.failureCount;
 

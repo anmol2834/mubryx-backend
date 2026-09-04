@@ -23,8 +23,14 @@ export class NotificationsService {
    * Fully idempotent: updates existing records or reassigns ownership cleanly.
    */
   async registerDevice(userId: string, data: RegisterDeviceDto) {
-    if (!data?.pushToken || typeof data.pushToken !== 'string' || data.pushToken.trim().length < 10) {
-      this.logger.warn(`Invalid device push token received from user ${userId}: ${data?.pushToken}`);
+    if (
+      !data?.pushToken ||
+      typeof data.pushToken !== 'string' ||
+      data.pushToken.trim().length < 10
+    ) {
+      this.logger.warn(
+        `Invalid device push token received from user ${userId}: ${data?.pushToken}`,
+      );
       return { success: false, message: 'Invalid token format' };
     }
 
@@ -37,9 +43,18 @@ export class NotificationsService {
 
       if (existingToken) {
         // Skip redundant database updates if token is already active for this user within the last 5 minutes
-        const isRecent = existingToken.updatedAt && (Date.now() - existingToken.updatedAt.getTime() < 300000);
-        if (existingToken.userId === userId && existingToken.isActive && isRecent) {
-          return { success: true, message: 'Device token already registered and active' };
+        const isRecent =
+          existingToken.updatedAt &&
+          Date.now() - existingToken.updatedAt.getTime() < 300000;
+        if (
+          existingToken.userId === userId &&
+          existingToken.isActive &&
+          isRecent
+        ) {
+          return {
+            success: true,
+            message: 'Device token already registered and active',
+          };
         }
 
         await this.prisma.devicePushToken.update({
@@ -54,7 +69,9 @@ export class NotificationsService {
             updatedAt: new Date(),
           },
         });
-        this.logger.log(`[NotificationsService] Reactivated/updated push token for user ${userId}`);
+        this.logger.log(
+          `[NotificationsService] Reactivated/updated push token for user ${userId}`,
+        );
       } else {
         await this.prisma.devicePushToken.create({
           data: {
@@ -67,7 +84,9 @@ export class NotificationsService {
             lastSeenAt: new Date(),
           },
         });
-        this.logger.log(`[NotificationsService] Created new device push token for user ${userId}`);
+        this.logger.log(
+          `[NotificationsService] Created new device push token for user ${userId}`,
+        );
       }
 
       return { success: true, message: 'Device registered successfully' };
@@ -96,7 +115,9 @@ export class NotificationsService {
             updatedAt: new Date(),
           },
         });
-        this.logger.log(`[NotificationsService] Deactivated push token for user ${userId}`);
+        this.logger.log(
+          `[NotificationsService] Deactivated push token for user ${userId}`,
+        );
       } else if (data?.deviceId) {
         await this.prisma.devicePushToken.updateMany({
           where: {
@@ -115,7 +136,10 @@ export class NotificationsService {
 
       return { success: true, message: 'Device deactivated successfully' };
     } catch (err: any) {
-      this.logger.error(`[NotificationsService] Error deactivating device for user ${userId}:`, err?.message);
+      this.logger.error(
+        `[NotificationsService] Error deactivating device for user ${userId}:`,
+        err?.message,
+      );
       return { success: false, message: 'Failed to deactivate device' };
     }
   }
@@ -139,10 +163,13 @@ export class NotificationsService {
       });
 
       if (!tokens.length) {
-        this.logger.warn(`[NotificationsService] No active device tokens found for user ${userId}`);
+        this.logger.warn(
+          `[NotificationsService] No active device tokens found for user ${userId}`,
+        );
         return {
           success: false,
-          message: 'No active device push tokens found for this account. Please open the app and grant notification permissions.',
+          message:
+            'No active device push tokens found for this account. Please open the app and grant notification permissions.',
           tokensCount: 0,
           isMockMode: !this.firebaseAdmin.isReady(),
         };
@@ -164,13 +191,16 @@ export class NotificationsService {
 
       // 1. Dispatch to native FCM tokens
       if (nativeFcmTokens.length > 0) {
-        const result = await this.firebaseAdmin.sendToMultipleDevices(nativeFcmTokens, {
-          title,
-          body,
-          data: customData,
-          channelId: 'booking_requests',
-          priority: 'high',
-        });
+        const result = await this.firebaseAdmin.sendToMultipleDevices(
+          nativeFcmTokens,
+          {
+            title,
+            body,
+            data: customData,
+            channelId: 'booking_requests',
+            priority: 'high',
+          },
+        );
 
         fcmSuccessCount = result.successCount;
         fcmFailureCount = result.failureCount;
@@ -201,9 +231,12 @@ export class NotificationsService {
 
         for (const chunk of chunks) {
           try {
-            const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            const ticketChunk =
+              await this.expo.sendPushNotificationsAsync(chunk);
             tickets.push(...ticketChunk);
-            expoSuccessCount += ticketChunk.filter((t) => t.status === 'ok').length;
+            expoSuccessCount += ticketChunk.filter(
+              (t) => t.status === 'ok',
+            ).length;
           } catch (error) {
             this.logger.error(`Error sending Expo test push chunk:`, error);
           }
@@ -236,7 +269,10 @@ export class NotificationsService {
         },
       };
     } catch (err: any) {
-      this.logger.error(`[NotificationsService] Error sending test notification:`, err?.message);
+      this.logger.error(
+        `[NotificationsService] Error sending test notification:`,
+        err?.message,
+      );
       return {
         success: false,
         message: 'Failed to send test push notification',
@@ -257,14 +293,22 @@ export class NotificationsService {
       });
 
       if (!tokens.length) {
-        this.logger.debug(`No active push tokens found for user ${technicianUserId}`);
+        this.logger.debug(
+          `No active push tokens found for user ${technicianUserId}`,
+        );
         return;
       }
 
-      const distanceText = payload.distanceKm ? `${payload.distanceKm} km away` : 'Nearby';
-      const cityText = payload.customerArea || payload.serviceLocation?.city || 'Nearby';
-      const amountText = payload.totalAmount ? `₹${payload.totalAmount}` : 'New Request';
-      const serviceTitle = payload.serviceSummary || payload.categoryName || 'Service Request';
+      const distanceText = payload.distanceKm
+        ? `${payload.distanceKm} km away`
+        : 'Nearby';
+      const cityText =
+        payload.customerArea || payload.serviceLocation?.city || 'Nearby';
+      const amountText = payload.totalAmount
+        ? `₹${payload.totalAmount}`
+        : 'New Request';
+      const serviceTitle =
+        payload.serviceSummary || payload.categoryName || 'Service Request';
       const title = '🚨 NEW SERVICE REQUEST';
       const body = `${serviceTitle} • ${distanceText} • ${cityText} • ${amountText}`;
       const fcmData = {
@@ -293,13 +337,16 @@ export class NotificationsService {
 
       // 1. Native Android FCM Dispatch
       if (nativeFcmTokens.length > 0) {
-        const result = await this.firebaseAdmin.sendToMultipleDevices(nativeFcmTokens, {
-          title,
-          body,
-          data: fcmData,
-          channelId: 'booking_requests',
-          priority: 'high',
-        });
+        const result = await this.firebaseAdmin.sendToMultipleDevices(
+          nativeFcmTokens,
+          {
+            title,
+            body,
+            data: fcmData,
+            channelId: 'booking_requests',
+            priority: 'high',
+          },
+        );
 
         this.logger.log(
           `[NotificationsService] FCM dispatch for user ${technicianUserId}: ${result.successCount} succeeded, ${result.failureCount} failed`,
@@ -319,27 +366,34 @@ export class NotificationsService {
 
       // 2. Expo Push Dispatch (if any legacy Expo tokens exist)
       if (expoTokens.length > 0) {
-        const messages: ExpoPushMessage[] = expoTokens.map((to) => ({
-          to,
-          sound: 'default',
-          title,
-          body,
-          data: fcmData,
-          channelId: 'booking_requests',
-          priority: 'high',
-          ttl: 60,
-          categoryId: 'booking_requests',
-        } as any));
+        const messages: ExpoPushMessage[] = expoTokens.map(
+          (to) =>
+            ({
+              to,
+              sound: 'default',
+              title,
+              body,
+              data: fcmData,
+              channelId: 'booking_requests',
+              priority: 'high',
+              ttl: 60,
+              categoryId: 'booking_requests',
+            }) as any,
+        );
 
         const chunks = this.expo.chunkPushNotifications(messages);
         const tickets = [];
 
         for (const chunk of chunks) {
           try {
-            const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            const ticketChunk =
+              await this.expo.sendPushNotificationsAsync(chunk);
             tickets.push(...ticketChunk);
           } catch (error) {
-            this.logger.error(`Error sending Expo push chunk to user ${technicianUserId}:`, error);
+            this.logger.error(
+              `Error sending Expo push chunk to user ${technicianUserId}:`,
+              error,
+            );
           }
         }
 
@@ -347,14 +401,22 @@ export class NotificationsService {
       }
     } catch (error: any) {
       // Non-fatal catch to ensure business logic is never broken by push delivery issues
-      this.logger.error(`[NotificationsService] Non-fatal error sending booking request push:`, error?.message);
+      this.logger.error(
+        `[NotificationsService] Non-fatal error sending booking request push:`,
+        error?.message,
+      );
     }
   }
 
   /**
    * Dispatches lifecycle booking updates (assignment changes, cancellation, customer notes).
    */
-  async sendBookingUpdate(technicianUserId: string, title: string, body: string, payload: any) {
+  async sendBookingUpdate(
+    technicianUserId: string,
+    title: string,
+    body: string,
+    payload: any,
+  ) {
     try {
       const tokens = await this.prisma.devicePushToken.findMany({
         where: { userId: technicianUserId, isActive: true },
@@ -375,13 +437,16 @@ export class NotificationsService {
 
       // 1. Native Android FCM Dispatch
       if (nativeFcmTokens.length > 0) {
-        const result = await this.firebaseAdmin.sendToMultipleDevices(nativeFcmTokens, {
-          title,
-          body,
-          data: payload,
-          channelId: 'booking_updates',
-          priority: 'high',
-        });
+        const result = await this.firebaseAdmin.sendToMultipleDevices(
+          nativeFcmTokens,
+          {
+            title,
+            body,
+            data: payload,
+            channelId: 'booking_updates',
+            priority: 'high',
+          },
+        );
 
         if (result.invalidTokens && result.invalidTokens.length > 0) {
           await this.prisma.devicePushToken.updateMany({
@@ -408,7 +473,8 @@ export class NotificationsService {
 
         for (const chunk of chunks) {
           try {
-            const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            const ticketChunk =
+              await this.expo.sendPushNotificationsAsync(chunk);
             tickets.push(...ticketChunk);
           } catch (error) {
             this.logger.error(`Error sending Expo push update chunk:`, error);
@@ -418,16 +484,24 @@ export class NotificationsService {
         this.processTickets(tickets, tokens);
       }
     } catch (error: any) {
-      this.logger.error(`[NotificationsService] Non-fatal error sending booking update push:`, error?.message);
+      this.logger.error(
+        `[NotificationsService] Non-fatal error sending booking update push:`,
+        error?.message,
+      );
     }
   }
 
   private async processTickets(tickets: any[], tokens: any[]) {
     tickets.forEach(async (ticket, index) => {
-      if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
+      if (
+        ticket.status === 'error' &&
+        ticket.details?.error === 'DeviceNotRegistered'
+      ) {
         const token = tokens[index];
         if (token) {
-          this.logger.log(`Marking token ${token.pushToken} as inactive due to DeviceNotRegistered.`);
+          this.logger.log(
+            `Marking token ${token.pushToken} as inactive due to DeviceNotRegistered.`,
+          );
           await this.prisma.devicePushToken.update({
             where: { pushToken: token.pushToken },
             data: { isActive: false },

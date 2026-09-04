@@ -13,7 +13,10 @@ import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.consta
 import { BookingStatus, BookingSparePart } from '../../generated/prisma/client';
 import { WalletService } from '../wallet/wallet.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { STORAGE_PROVIDER, StorageProvider } from '../../infrastructure/storage/storage.provider';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../infrastructure/storage/storage.provider';
 import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
 import * as crypto from 'crypto';
 
@@ -45,7 +48,7 @@ export class TechnicianBookingService {
 
   async getTechnicianBookings(userId: string, tab?: 'active' | 'completed') {
     const technician = await this.getTechnicianProfile(userId);
-    
+
     let statusFilter: any = {};
     if (tab === 'active') {
       statusFilter = {
@@ -55,7 +58,7 @@ export class TechnicianBookingService {
           'TECHNICIAN_ON_THE_WAY',
           'TECHNICIAN_ARRIVED',
           'SERVICE_STARTED',
-          'PAYMENT_PENDING'
+          'PAYMENT_PENDING',
         ],
       };
     } else if (tab === 'completed') {
@@ -70,7 +73,9 @@ export class TechnicianBookingService {
           { technicianId: technician.id },
           { items: { some: { technicianId: technician.id } } },
         ],
-        ...(Object.keys(statusFilter).length > 0 ? { status: statusFilter } : {}),
+        ...(Object.keys(statusFilter).length > 0
+          ? { status: statusFilter }
+          : {}),
       },
       include: {
         customer: true,
@@ -82,8 +87,14 @@ export class TechnicianBookingService {
 
     return bookings.map((booking) => {
       const bLat = booking.serviceLatitude ?? booking.address?.latitude ?? null;
-      const bLng = booking.serviceLongitude ?? booking.address?.longitude ?? null;
-      const distanceKm = calculateHaversineDistanceKm(technician.latitude, technician.longitude, bLat, bLng);
+      const bLng =
+        booking.serviceLongitude ?? booking.address?.longitude ?? null;
+      const distanceKm = calculateHaversineDistanceKm(
+        technician.latitude,
+        technician.longitude,
+        bLat,
+        bLng,
+      );
       return {
         ...booking,
         distanceKm,
@@ -119,7 +130,12 @@ export class TechnicianBookingService {
 
     const bLat = booking.serviceLatitude ?? booking.address?.latitude ?? null;
     const bLng = booking.serviceLongitude ?? booking.address?.longitude ?? null;
-    const distanceKm = calculateHaversineDistanceKm(technician.latitude, technician.longitude, bLat, bLng);
+    const distanceKm = calculateHaversineDistanceKm(
+      technician.latitude,
+      technician.longitude,
+      bLat,
+      bLng,
+    );
 
     return {
       ...booking,
@@ -127,7 +143,12 @@ export class TechnicianBookingService {
     };
   }
 
-  async updateBookingStatus(userId: string, bookingId: string, nextStatus: BookingStatus, otp?: string) {
+  async updateBookingStatus(
+    userId: string,
+    bookingId: string,
+    nextStatus: BookingStatus,
+    otp?: string,
+  ) {
     const technician = await this.getTechnicianProfile(userId);
 
     const booking = await this.prisma.booking.findUnique({
@@ -149,7 +170,9 @@ export class TechnicianBookingService {
       }
       // Strict backend validation against the actual OTP stored in the DB.
       if (!booking.otp || otp !== booking.otp) {
-        throw new BadRequestException('Invalid OTP. Please ask the customer for the 4-digit code.');
+        throw new BadRequestException(
+          'Invalid OTP. Please ask the customer for the 4-digit code.',
+        );
       }
     }
 
@@ -160,10 +183,14 @@ export class TechnicianBookingService {
         );
       }
       if (!otp) {
-        throw new BadRequestException('Happy Code is required to complete service');
+        throw new BadRequestException(
+          'Happy Code is required to complete service',
+        );
       }
       if (otp !== booking.happyCode) {
-        throw new BadRequestException('Invalid Happy Code. Please ask the customer for the 4-digit code shown on their review modal.');
+        throw new BadRequestException(
+          'Invalid Happy Code. Please ask the customer for the 4-digit code shown on their review modal.',
+        );
       }
     }
 
@@ -173,17 +200,25 @@ export class TechnicianBookingService {
         where: { id: bookingId, status: booking.status },
         data: {
           status: nextStatus,
-          ...(nextStatus === 'SERVICE_STARTED' ? { startedAt: new Date() } : {}),
-          ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED' ? { completedAt: new Date() } : {}),
+          ...(nextStatus === 'SERVICE_STARTED'
+            ? { startedAt: new Date() }
+            : {}),
+          ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED'
+            ? { completedAt: new Date() }
+            : {}),
         },
       });
 
       if (!updatedCount || updatedCount.count === 0) {
-        const checkBooking = await tx.booking.findUnique({ where: { id: bookingId } });
+        const checkBooking = await tx.booking.findUnique({
+          where: { id: bookingId },
+        });
         if (checkBooking && checkBooking.status === nextStatus) {
           return checkBooking;
         }
-        throw new ConflictException('Booking status was already changed by another request');
+        throw new ConflictException(
+          'Booking status was already changed by another request',
+        );
       }
 
       const b = await tx.booking.findUnique({ where: { id: bookingId } });
@@ -197,17 +232,33 @@ export class TechnicianBookingService {
           include: { spareParts: true },
         });
 
-        const sparePartsTotal = fullBooking?.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0) || 0;
+        const sparePartsTotal =
+          fullBooking?.spareParts.reduce(
+            (sum, part) => sum + part.unitPrice * part.quantity,
+            0,
+          ) || 0;
         const commissionableAmount = b.subtotal + sparePartsTotal;
-        
-        const companyCommission = Math.round(commissionableAmount * 0.20 * 100) / 100;
-        const technicianEarnings = Math.round((commissionableAmount - companyCommission) * 100) / 100;
+
+        const companyCommission =
+          Math.round(commissionableAmount * 0.2 * 100) / 100;
+        const technicianEarnings =
+          Math.round((commissionableAmount - companyCommission) * 100) / 100;
 
         // Add technician earnings directly to available balance
-        await this.walletService.addEarning(technician.id, technicianEarnings, bookingId, tx);
+        await this.walletService.addEarning(
+          technician.id,
+          technicianEarnings,
+          bookingId,
+          tx,
+        );
 
         // Save GST (tax) and company commission to the Admin Wallet separately
-        await this.walletService.addAdminSettlement(companyCommission, b.tax, bookingId, tx);
+        await this.walletService.addAdminSettlement(
+          companyCommission,
+          b.tax,
+          bookingId,
+          tx,
+        );
       }
 
       await tx.bookingStatusHistory.create({
@@ -224,14 +275,16 @@ export class TechnicianBookingService {
       return b;
     });
 
-    // Auto-generate legal PDF invoice and upload to Wasabi S3 on service completion
-    let invoiceData: { invoiceNumber?: string; invoiceUrl?: string } = {};
+    // Auto-generate legal PDF invoice asynchronously via BullMQ on service completion
     if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
-      try {
-        invoiceData = await this.invoiceService.generateAndUploadInvoice(bookingId);
-      } catch (invoiceErr: any) {
-        this.logger.error(`Failed to generate PDF invoice for booking ${bookingId}:`, invoiceErr);
-      }
+      this.invoiceService
+        .queueInvoiceGeneration(bookingId)
+        .catch((invoiceErr: any) => {
+          this.logger.error(
+            `Failed to queue PDF invoice for booking ${bookingId}:`,
+            invoiceErr,
+          );
+        });
     }
 
     const techName = technician.user?.name || 'Your technician';
@@ -244,45 +297,60 @@ export class TechnicianBookingService {
       }
     }
 
-    let signedInvoiceUrl = invoiceData.invoiceUrl || (updatedBooking as any)?.invoiceUrl || null;
+    let signedInvoiceUrl = (updatedBooking as any)?.invoiceUrl || null;
     if (signedInvoiceUrl) {
       try {
-        signedInvoiceUrl = await this.storageProvider.getSignedUrl(signedInvoiceUrl, 604800);
+        signedInvoiceUrl = await this.storageProvider.getSignedUrl(
+          signedInvoiceUrl,
+          604800,
+        );
       } catch {
         // keep original
       }
     }
 
-    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.STATUS_CHANGED, {
+    this.realtimeService.emitBookingEvent(
       bookingId,
-      bookingNumber: booking.bookingNumber,
-      customerId: booking.customerId,
-      technicianId: technician.id,
-      status: nextStatus,
-      previousStatus: booking.status,
-      happyCode: updatedBooking!.happyCode, // Pass happy code to customer track service
-      invoiceNumber: invoiceData.invoiceNumber || (updatedBooking as any)?.invoiceNumber || null,
-      invoiceUrl: signedInvoiceUrl,
-      estimatedArrival: '~15 min',
-      engineer: {
-        id: technician.id,
-        name: techName,
-        photo: signedPhoto,
-        profilePhoto: signedPhoto,
-        phone: (technician as any).contact || technician.user?.phone || (technician as any).phone || null,
-        rating: technician.rating ? String(technician.rating) : '4.9',
-        completedJobs: technician.totalRatings || 42,
-        distance: '2.5 km',
-        isTopRated: true,
+      REALTIME_EVENTS.BOOKING.STATUS_CHANGED,
+      {
+        bookingId,
+        bookingNumber: booking.bookingNumber,
+        customerId: booking.customerId,
+        technicianId: technician.id,
+        status: nextStatus,
+        previousStatus: booking.status,
+        happyCode: updatedBooking.happyCode, // Pass happy code to customer track service
+        invoiceNumber: (updatedBooking as any)?.invoiceNumber || null,
+        invoiceUrl: signedInvoiceUrl,
+        estimatedArrival: '~15 min',
+        engineer: {
+          id: technician.id,
+          name: techName,
+          photo: signedPhoto,
+          profilePhoto: signedPhoto,
+          phone:
+            (technician as any).contact ||
+            technician.user?.phone ||
+            (technician as any).phone ||
+            null,
+          rating: technician.rating ? String(technician.rating) : '4.9',
+          completedJobs: technician.totalRatings || 42,
+          distance: '2.5 km',
+          isTopRated: true,
+        },
+        technician: {
+          id: technician.id,
+          fullName: techName,
+          phone:
+            (technician as any).contact ||
+            technician.user?.phone ||
+            (technician as any).phone ||
+            null,
+          profilePhoto: signedPhoto,
+        },
+        updatedAt: new Date().toISOString(),
       },
-      technician: {
-        id: technician.id,
-        fullName: techName,
-        phone: (technician as any).contact || technician.user?.phone || (technician as any).phone || null,
-        profilePhoto: signedPhoto,
-      },
-      updatedAt: new Date().toISOString(),
-    });
+    );
 
     // Asynchronous non-blocking push notification to customer
     if (booking.customerId) {
@@ -319,21 +387,32 @@ export class TechnicianBookingService {
           technicianName: techName,
         })
         .catch((err) => {
-          this.logger.warn(`Failed to dispatch customer push notification: ${err?.message}`);
+          this.logger.warn(
+            `Failed to dispatch customer push notification: ${err?.message}`,
+          );
         });
     }
 
     // After any terminal status transition, invalidate the technician's performance cache
     // so the UI reflects updated metrics (jobsCompleted, completionRate) in realtime
-    const terminalStatuses: string[] = ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'];
+    const terminalStatuses: string[] = [
+      'SERVICE_COMPLETED',
+      'COMPLETED',
+      'CANCELLED',
+      'FAILED',
+    ];
     if (terminalStatuses.includes(nextStatus)) {
-      this.realtimeService.emitToTechnician(userId, REALTIME_EVENTS.TECHNICIAN.PERFORMANCE_UPDATED, {
-        technicianId: technician.id,
-        triggeredBy: 'booking_status_change',
-        bookingId,
-        newStatus: nextStatus,
-        updatedAt: new Date().toISOString(),
-      });
+      this.realtimeService.emitToTechnician(
+        userId,
+        REALTIME_EVENTS.TECHNICIAN.PERFORMANCE_UPDATED,
+        {
+          technicianId: technician.id,
+          triggeredBy: 'booking_status_change',
+          bookingId,
+          newStatus: nextStatus,
+          updatedAt: new Date().toISOString(),
+        },
+      );
     }
 
     return this.getTechnicianBookingById(userId, bookingId);
@@ -359,7 +438,9 @@ export class TechnicianBookingService {
     }
 
     if (booking.status !== 'SERVICE_STARTED') {
-      throw new BadRequestException('Cannot request review unless service is in progress (SERVICE_STARTED)');
+      throw new BadRequestException(
+        'Cannot request review unless service is in progress (SERVICE_STARTED)',
+      );
     }
 
     // Atomic Happy Code generation if not already generated
@@ -384,7 +465,8 @@ export class TechnicianBookingService {
       };
     }
 
-    const techName = technician.fullName || technician.user?.name || 'Your technician';
+    const techName =
+      technician.fullName || technician.user?.name || 'Your technician';
     let signedPhoto = technician.profilePhoto || null;
     if (signedPhoto) {
       try {
@@ -423,7 +505,11 @@ export class TechnicianBookingService {
     };
 
     // Emit real-time event to customer so bottom sheet modal opens automatically
-    this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.REVIEW_REQUESTED, realTimePayload);
+    this.realtimeService.emitBookingEvent(
+      bookingId,
+      REALTIME_EVENTS.BOOKING.REVIEW_REQUESTED,
+      realTimePayload,
+    );
 
     // Asynchronous non-blocking push notification to customer
     if (booking.customerId) {
@@ -440,14 +526,17 @@ export class TechnicianBookingService {
           },
         )
         .catch((err) => {
-          this.logger.warn(`Failed to dispatch customer review request push notification: ${err?.message}`);
+          this.logger.warn(
+            `Failed to dispatch customer review request push notification: ${err?.message}`,
+          );
         });
     }
 
     return {
       success: true,
       reviewRequested: true,
-      message: 'Review request sent to customer in real-time. Waiting for customer review...',
+      message:
+        'Review request sent to customer in real-time. Waiting for customer review...',
     };
   }
 
@@ -464,7 +553,9 @@ export class TechnicianBookingService {
     }
 
     if (booking.status !== 'SERVICE_STARTED') {
-      throw new BadRequestException('Cannot generate Happy Code unless service is started');
+      throw new BadRequestException(
+        'Cannot generate Happy Code unless service is started',
+      );
     }
 
     if (booking.happyCode) {
@@ -487,10 +578,21 @@ export class TechnicianBookingService {
     return { happyCode };
   }
 
-  async addSparePart(userId: string, bookingId: string, item: { name: string; category?: string; unitPrice: number; quantity: number }) {
+  async addSparePart(
+    userId: string,
+    bookingId: string,
+    item: {
+      name: string;
+      category?: string;
+      unitPrice: number;
+      quantity: number;
+    },
+  ) {
     const technician = await this.getTechnicianProfile(userId);
 
-    const booking = await this.prisma.booking.findUnique({ where: { id: bookingId } });
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+    });
     if (!booking || booking.technicianId !== technician.id) {
       throw new ForbiddenException('You do not have access to this booking');
     }
@@ -512,8 +614,15 @@ export class TechnicianBookingService {
   async removeSparePart(userId: string, bookingId: string, partId: string) {
     const technician = await this.getTechnicianProfile(userId);
 
-    const part = await this.prisma.bookingSparePart.findUnique({ where: { id: partId }, include: { booking: true } });
-    if (!part || part.booking.technicianId !== technician.id || part.bookingId !== bookingId) {
+    const part = await this.prisma.bookingSparePart.findUnique({
+      where: { id: partId },
+      include: { booking: true },
+    });
+    if (
+      !part ||
+      part.booking.technicianId !== technician.id ||
+      part.bookingId !== bookingId
+    ) {
       throw new ForbiddenException('You do not have access to this spare part');
     }
 
@@ -522,11 +631,23 @@ export class TechnicianBookingService {
     return { success: true };
   }
 
-  async updateSparePartQuantity(userId: string, bookingId: string, partId: string, quantity: number) {
+  async updateSparePartQuantity(
+    userId: string,
+    bookingId: string,
+    partId: string,
+    quantity: number,
+  ) {
     const technician = await this.getTechnicianProfile(userId);
 
-    const part = await this.prisma.bookingSparePart.findUnique({ where: { id: partId }, include: { booking: true } });
-    if (!part || part.booking.technicianId !== technician.id || part.bookingId !== bookingId) {
+    const part = await this.prisma.bookingSparePart.findUnique({
+      where: { id: partId },
+      include: { booking: true },
+    });
+    if (
+      !part ||
+      part.booking.technicianId !== technician.id ||
+      part.bookingId !== bookingId
+    ) {
       throw new ForbiddenException('You do not have access to this spare part');
     }
 
@@ -546,10 +667,24 @@ export class TechnicianBookingService {
     });
     if (!booking) return;
 
-    const subtotal = Math.round(booking.items.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0) * 100) / 100;
-    const sparePartsTotal = Math.round(booking.spareParts.reduce((sum, part) => sum + (part.unitPrice * part.quantity), 0) * 100) / 100;
+    const subtotal =
+      Math.round(
+        booking.items.reduce(
+          (sum, item) => sum + item.unitPrice * item.quantity,
+          0,
+        ) * 100,
+      ) / 100;
+    const sparePartsTotal =
+      Math.round(
+        booking.spareParts.reduce(
+          (sum, part) => sum + part.unitPrice * part.quantity,
+          0,
+        ) * 100,
+      ) / 100;
     const tax = Math.round((subtotal + sparePartsTotal) * 0.18 * 100) / 100;
-    const totalAmount = Math.round((subtotal + sparePartsTotal + tax - booking.discount) * 100) / 100;
+    const totalAmount =
+      Math.round((subtotal + sparePartsTotal + tax - booking.discount) * 100) /
+      100;
 
     await this.prisma.booking.update({
       where: { id: bookingId },

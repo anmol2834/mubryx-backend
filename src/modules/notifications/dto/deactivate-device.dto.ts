@@ -12,7 +12,8 @@ export class DeactivateDeviceDto {
   pushToken?: string;
 
   @ApiPropertyOptional({
-    description: 'Unique device hardware identifier to deactivate all tokens for this device',
+    description:
+      'Unique device hardware identifier to deactivate all tokens for this device',
     example: 'Pixel 8 Pro (TQ3A.230901.001)',
   })
   @IsString()

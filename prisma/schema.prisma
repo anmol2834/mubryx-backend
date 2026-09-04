@@ -159,6 +159,9 @@ model TechnicianProfile {
   wallet           TechnicianWallet?
 
   @@index([onboardingStatus])
+  @@index([isOnline])
+  @@index([isOnline, onboardingStatus])
+  @@index([currentCity])
   @@map("technician_profiles")
 }
 
@@ -234,6 +237,8 @@ model Category {
   placement         CategoryPlacement   @default(NONE)
   Service           Service[]
   technicianProfiles TechnicianProfile[] @relation("TechnicianSkills")
+
+  @@index([displayOrder])
 }
 
 model Service {
@@ -262,6 +267,11 @@ model Service {
   cartItems     CartItem[]
   bookingItems  BookingItem[]
   reviews       Review[]
+
+  @@index([categoryId])
+  @@index([isActive])
+  @@index([categoryId, isActive])
+  @@index([isPopular, isActive])
 }
 
 enum CartStatus {

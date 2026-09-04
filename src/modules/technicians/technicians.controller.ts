@@ -12,9 +12,17 @@ import {
   Req,
   BadRequestException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+} from '@nestjs/swagger';
 import { TechniciansService } from './technicians.service';
-import { TechnicianRequestOtpDto, TechnicianVerifyOtpDto } from './dto/auth.dto';
+import {
+  TechnicianRequestOtpDto,
+  TechnicianVerifyOtpDto,
+} from './dto/auth.dto';
 import {
   UpdateBasicInfoDto,
   UpdateSkillsDto,
@@ -22,7 +30,10 @@ import {
   UpdateStatusDto,
   UpdateLocationDto,
 } from './dto/onboarding.dto';
-import { GetNearbyLeadsQueryDto, PaginatedNearbyLeadsResponseDto } from './dto/nearby-leads.dto';
+import {
+  GetNearbyLeadsQueryDto,
+  PaginatedNearbyLeadsResponseDto,
+} from './dto/nearby-leads.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { DocumentType } from '../../generated/prisma/client';
@@ -60,7 +71,10 @@ export class TechniciansController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Get('dashboard/p0')
-  @ApiOperation({ summary: 'Get P0 immediate technician dashboard data (Profile basic info, Active job, Today summary)' })
+  @ApiOperation({
+    summary:
+      'Get P0 immediate technician dashboard data (Profile basic info, Active job, Today summary)',
+  })
   async getP0Dashboard(@CurrentUser() user: any) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.getP0Dashboard(userId);
@@ -69,7 +83,10 @@ export class TechniciansController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Get('dashboard/p1')
-  @ApiOperation({ summary: 'Get P1 non-blocking technician metrics (Earnings, Rating, Acceptance rate)' })
+  @ApiOperation({
+    summary:
+      'Get P1 non-blocking technician metrics (Earnings, Rating, Acceptance rate)',
+  })
   async getP1Dashboard(@CurrentUser() user: any) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.getP1Dashboard(userId);
@@ -78,7 +95,9 @@ export class TechniciansController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Get('onboarding/profile')
-  @ApiOperation({ summary: 'Get current technician profile and onboarding status' })
+  @ApiOperation({
+    summary: 'Get current technician profile and onboarding status',
+  })
   async getProfile(@CurrentUser() user: any) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.getProfile(userId);
@@ -87,7 +106,10 @@ export class TechniciansController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Get('performance')
-  @ApiOperation({ summary: 'Get authenticated technician performance metrics (backend-authoritative, no hardcoded values)' })
+  @ApiOperation({
+    summary:
+      'Get authenticated technician performance metrics (backend-authoritative, no hardcoded values)',
+  })
   async getPerformance(@CurrentUser() user: any) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.getPerformance(userId);
@@ -97,7 +119,10 @@ export class TechniciansController {
   @UseGuards(JwtAuthGuard)
   @Patch('onboarding/basic-info')
   @ApiOperation({ summary: 'Update basic information' })
-  async updateBasicInfo(@CurrentUser() user: any, @Body() dto: UpdateBasicInfoDto) {
+  async updateBasicInfo(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateBasicInfoDto,
+  ) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.updateBasicInfo(userId, dto);
   }
@@ -105,7 +130,9 @@ export class TechniciansController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Post('onboarding/documents')
-  @ApiOperation({ summary: 'Upload a technician verification document directly' })
+  @ApiOperation({
+    summary: 'Upload a technician verification document directly',
+  })
   async uploadDocument(@CurrentUser() user: any, @Req() req: FastifyRequest) {
     const userId = getUserIdFromUser(user);
 
@@ -119,7 +146,9 @@ export class TechniciansController {
     }
 
     const rawType = (data.fields as any)?.documentType;
-    const documentType = (typeof rawType === 'object' ? rawType?.value : rawType) as DocumentType;
+    const documentType = (
+      typeof rawType === 'object' ? rawType?.value : rawType
+    ) as DocumentType;
 
     if (!documentType) {
       throw new BadRequestException('documentType field is required');
@@ -137,7 +166,10 @@ export class TechniciansController {
   @UseGuards(JwtAuthGuard)
   @Post('onboarding/profile-photo')
   @ApiOperation({ summary: 'Upload a technician profile photo directly' })
-  async uploadProfilePhoto(@CurrentUser() user: any, @Req() req: FastifyRequest) {
+  async uploadProfilePhoto(
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
     const userId = getUserIdFromUser(user);
 
     if (!req.isMultipart || !req.isMultipart()) {
@@ -170,7 +202,10 @@ export class TechniciansController {
   @UseGuards(JwtAuthGuard)
   @Put('onboarding/experience')
   @ApiOperation({ summary: 'Update work experience history' })
-  async updateExperience(@CurrentUser() user: any, @Body() dto: UpdateExperienceDto) {
+  async updateExperience(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateExperienceDto,
+  ) {
     const userId = getUserIdFromUser(user);
     return this.techniciansService.updateExperience(userId, dto);
   }
@@ -191,25 +226,40 @@ export class TechniciansController {
   @ApiOperation({ summary: 'Update technician online/offline status' })
   async updateStatus(@CurrentUser() user: any, @Body() dto: UpdateStatusDto) {
     const userId = getUserIdFromUser(user);
-    return this.techniciansService.updateStatus(userId, dto.status === 'online');
+    return this.techniciansService.updateStatus(
+      userId,
+      dto.status === 'online',
+    );
   }
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Patch('location')
   @ApiOperation({ summary: 'Update technician GPS location' })
-  async updateLocation(@CurrentUser() user: any, @Body() dto: UpdateLocationDto) {
+  async updateLocation(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateLocationDto,
+  ) {
     const userId = getUserIdFromUser(user);
     if (dto.latitude === undefined || dto.longitude === undefined) {
       throw new BadRequestException('Latitude and longitude are required');
     }
-    return this.techniciansService.updateLocation(userId, dto.latitude, dto.longitude, dto.city, dto.state);
+    return this.techniciansService.updateLocation(
+      userId,
+      dto.latitude,
+      dto.longitude,
+      dto.city,
+      dto.state,
+    );
   }
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Get('nearby-leads')
-  @ApiOperation({ summary: 'Get nearby incoming bookings for technician with cursor pagination & filtering' })
+  @ApiOperation({
+    summary:
+      'Get nearby incoming bookings for technician with cursor pagination & filtering',
+  })
   @ApiResponse({ status: 200, type: PaginatedNearbyLeadsResponseDto })
   async getNearbyLeads(
     @CurrentUser() user: any,
@@ -237,7 +287,10 @@ export class TechniciansController {
   @UseGuards(JwtAuthGuard)
   @Patch('notifications/:id/read')
   @ApiOperation({ summary: 'Mark notification as read' })
-  async markNotificationRead(@CurrentUser() user: any, @Req() req: FastifyRequest) {
+  async markNotificationRead(
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
     const userId = getUserIdFromUser(user);
     const notificationId = (req.params as any).id;
     return this.techniciansService.markNotificationRead(userId, notificationId);

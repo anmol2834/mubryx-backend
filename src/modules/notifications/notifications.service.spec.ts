@@ -1,7 +1,9 @@
 jest.mock('expo-server-sdk', () => {
   class MockExpo {
     static isExpoPushToken(token: string) {
-      return typeof token === 'string' && token.startsWith('ExponentPushToken[');
+      return (
+        typeof token === 'string' && token.startsWith('ExponentPushToken[')
+      );
     }
     chunkPushNotifications(messages: any[]) {
       return [messages];
@@ -60,7 +62,7 @@ describe('NotificationsService (Enterprise FCM)', () => {
     it('should reject invalid or too short push token', async () => {
       const result = await service.registerDevice('user-1', {
         pushToken: 'short',
-      } as any);
+      });
 
       expect(result.success).toBe(false);
       expect(prisma.devicePushToken.findUnique).not.toHaveBeenCalled();
@@ -151,7 +153,11 @@ describe('NotificationsService (Enterprise FCM)', () => {
 
     it('should dispatch test push to registered native FCM tokens', async () => {
       prisma.devicePushToken.findMany.mockResolvedValue([
-        { pushToken: 'fcm-token-test-1234567890', platform: 'android', isActive: true },
+        {
+          pushToken: 'fcm-token-test-1234567890',
+          platform: 'android',
+          isActive: true,
+        },
       ]);
 
       firebaseAdmin.sendToMultipleDevices.mockResolvedValue({
@@ -181,8 +187,16 @@ describe('NotificationsService (Enterprise FCM)', () => {
   describe('sendBookingRequest via FCM', () => {
     it('should dispatch to native FCM tokens and deactivate reported invalid tokens', async () => {
       prisma.devicePushToken.findMany.mockResolvedValue([
-        { pushToken: 'fcm-valid-token-1234567890', platform: 'android', isActive: true },
-        { pushToken: 'fcm-dead-token-1234567890', platform: 'android', isActive: true },
+        {
+          pushToken: 'fcm-valid-token-1234567890',
+          platform: 'android',
+          isActive: true,
+        },
+        {
+          pushToken: 'fcm-dead-token-1234567890',
+          platform: 'android',
+          isActive: true,
+        },
       ]);
 
       firebaseAdmin.sendToMultipleDevices.mockResolvedValue({

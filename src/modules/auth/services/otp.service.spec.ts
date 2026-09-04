@@ -66,48 +66,80 @@ describe('OtpService', () => {
       // Mock lock acquisition success
       redisService.getClient().set.mockResolvedValue('OK');
 
-      const result = await service.requestOtp('9999999999', 'CUSTOMER', 'LOGIN');
+      const result = await service.requestOtp(
+        '9999999999',
+        'CUSTOMER',
+        'LOGIN',
+      );
 
       expect(result.devOtp).toBe('123456');
       expect(redisService.getClient().set).toHaveBeenCalledWith(
-        'otp:cooldown:customer:login:9999999999', '1', 'EX', 30, 'NX'
+        'otp:cooldown:customer:login:9999999999',
+        '1',
+        'EX',
+        30,
+        'NX',
       );
-      expect(otpProvider.sendOtp).toHaveBeenCalledWith('9999999999', '123456', 'mock_template');
-      
-      const expectedHash = crypto.createHmac('sha256', 'test_secret')
-        .update('123456:9999999999:customer:login').digest('hex');
-      
-      expect(redisService.set).toHaveBeenCalledWith('otp:customer:login:9999999999', expectedHash, 300);
-      expect(redisService.set).toHaveBeenCalledWith('otp:attempts:customer:login:9999999999', '0', 300);
+      expect(otpProvider.sendOtp).toHaveBeenCalledWith(
+        '9999999999',
+        '123456',
+        'mock_template',
+      );
+
+      const expectedHash = crypto
+        .createHmac('sha256', 'test_secret')
+        .update('123456:9999999999:customer:login')
+        .digest('hex');
+
+      expect(redisService.set).toHaveBeenCalledWith(
+        'otp:customer:login:9999999999',
+        expectedHash,
+        300,
+      );
+      expect(redisService.set).toHaveBeenCalledWith(
+        'otp:attempts:customer:login:9999999999',
+        '0',
+        300,
+      );
     });
 
     it('should throw an exception if concurrent lock fails (already in cooldown)', async () => {
       redisService.getClient().set.mockResolvedValue(null);
       redisService.ttl.mockResolvedValue(15);
 
-      await expect(service.requestOtp('9999999999', 'CUSTOMER', 'LOGIN'))
-        .rejects.toThrow(HttpException);
+      await expect(
+        service.requestOtp('9999999999', 'CUSTOMER', 'LOGIN'),
+      ).rejects.toThrow(HttpException);
     });
   });
 
   describe('verifyOtp', () => {
     it('should verify successfully with correctly hashed OTP', async () => {
-      const correctHash = crypto.createHmac('sha256', 'test_secret')
-        .update('123456:9999999999:customer:login').digest('hex');
+      const correctHash = crypto
+        .createHmac('sha256', 'test_secret')
+        .update('123456:9999999999:customer:login')
+        .digest('hex');
 
       redisService.get.mockImplementation((key: string) => {
         if (key.includes('attempts')) return '0';
         return correctHash;
       });
 
-      const result = await service.verifyOtp('9999999999', '123456', 'CUSTOMER', 'LOGIN');
+      const result = await service.verifyOtp(
+        '9999999999',
+        '123456',
+        'CUSTOMER',
+        'LOGIN',
+      );
       expect(result).toBe(true);
       expect(redisService.del).toHaveBeenCalled(); // Should clear OTP state
     });
 
     it('should throw BadRequestException for incorrect OTP and increment attempts', async () => {
-      const correctHash = crypto.createHmac('sha256', 'test_secret')
-        .update('123456:9999999999:customer:login').digest('hex');
+      const correctHash = crypto
+        .createHmac('sha256', 'test_secret')
+        .update('123456:9999999999:customer:login')
+        .digest('hex');
 
       redisService.get.mockImplementation((key: string) => {
         if (key.includes('attempts')) return '0';
@@ -117,10 +149,13 @@ describe('OtpService', () => {
       redisService.incr.mockResolvedValue(1);
       redisService.ttl.mockResolvedValue(290);
 
-      await expect(service.verifyOtp('9999999999', '654321', 'CUSTOMER', 'LOGIN'))
-        .rejects.toThrow(BadRequestException);
-        
-      expect(redisService.incr).toHaveBeenCalledWith('otp:attempts:customer:login:9999999999');
+      await expect(
+        service.verifyOtp('9999999999', '654321', 'CUSTOMER', 'LOGIN'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(redisService.incr).toHaveBeenCalledWith(
+        'otp:attempts:customer:login:9999999999',
+      );
     });
 
     it('should delete OTP and throw HttpException when max attempts reached', async () => {
@@ -129,10 +164,13 @@ describe('OtpService', () => {
         return 'some_hash';
       });
 
-      await expect(service.verifyOtp('9999999999', '654321', 'CUSTOMER', 'LOGIN'))
-        .rejects.toThrow(HttpException);
+      await expect(
+        service.verifyOtp('9999999999', '654321', 'CUSTOMER', 'LOGIN'),
+      ).rejects.toThrow(HttpException);
 
-      expect(redisService.del).toHaveBeenCalledWith('otp:customer:login:9999999999');
+      expect(redisService.del).toHaveBeenCalledWith(
+        'otp:customer:login:9999999999',
+      );
     });
   });
 });

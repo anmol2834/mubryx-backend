@@ -1,21 +1,35 @@
-import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  OnModuleInit,
+  OnModuleDestroy,
+  Logger,
+} from '@nestjs/common';
 import { PrismaClient } from '../generated/prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 @Injectable()
-export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+export class PrismaService
+  extends PrismaClient
+  implements OnModuleInit, OnModuleDestroy
+{
   private readonly logger = new Logger(PrismaService.name);
 
   constructor() {
     const connectionString = process.env.DATABASE_URL;
-    const pool = new Pool({ 
+    const pool = new Pool({
       connectionString,
-      ssl: process.env.NODE_ENV === 'production' || connectionString?.includes('neon.tech') ? { rejectUnauthorized: false } : undefined,
+      ssl:
+        process.env.NODE_ENV === 'production' ||
+        connectionString?.includes('neon.tech')
+          ? { rejectUnauthorized: false }
+          : undefined,
     });
-    
+
     // Catch idle connection errors to prevent unhandled process crashes
-    pool.on('error', (err) => this.logger.error('Unexpected error on idle pg client', err));
+    pool.on('error', (err) =>
+      this.logger.error('Unexpected error on idle pg client', err),
+    );
 
     const adapter = new PrismaPg(pool);
     super({ adapter });

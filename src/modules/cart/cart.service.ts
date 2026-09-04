@@ -21,7 +21,7 @@ export class CartService {
   private formatCartResponse(cart: any) {
     const items = (cart.items || []).map((item: any) => {
       const uPrice = item.unitPrice ?? item.service?.price ?? 0;
-      const lTotal = item.lineTotal ?? (uPrice * item.quantity);
+      const lTotal = item.lineTotal ?? uPrice * item.quantity;
       return {
         id: item.id,
         cartId: item.cartId,
@@ -55,8 +55,14 @@ export class CartService {
       };
     });
 
-    const itemCount = items.reduce((sum: number, i: any) => sum + i.quantity, 0);
-    const subtotal = items.reduce((sum: number, item: any) => sum + item.lineTotal, 0);
+    const itemCount = items.reduce(
+      (sum: number, i: any) => sum + i.quantity,
+      0,
+    );
+    const subtotal = items.reduce(
+      (sum: number, item: any) => sum + item.lineTotal,
+      0,
+    );
     const tax = Math.round(subtotal * 0.18);
     const total = subtotal + tax;
 
@@ -117,7 +123,9 @@ export class CartService {
         });
       } catch (err: any) {
         if (err?.code === 'P2003') {
-          throw new UnauthorizedException('User account no longer exists or session is invalid');
+          throw new UnauthorizedException(
+            'User account no longer exists or session is invalid',
+          );
         }
         throw err;
       }
@@ -234,22 +242,44 @@ export class CartService {
    * Update item quantity in active cart.
    * Resilient: accepts either cartItem.id OR serviceId.
    */
-  async updateCartItem(customerId: string, cartItemIdOrServiceId: string, dto: UpdateCartItemDto) {
-    const activeCart = await this.getOrCreateActiveCart(customerId);
+  async updateCartItem(
+    customerId: string,
+    cartItemIdOrServiceId: string,
+    dto: UpdateCartItemDto,
+  ) {
+    const cart = await this.prisma.cart.findFirst({
+      where: { customerId, status: 'ACTIVE' },
+      select: { id: true, version: true },
+    });
 
-    const item = (activeCart.items || []).find(
-      (i: any) => i.id === cartItemIdOrServiceId || i.serviceId === cartItemIdOrServiceId,
-    );
+    if (!cart) {
+      throw new NotFoundException('Active cart not found');
+    }
+
+    if (
+      dto.expectedVersion !== undefined &&
+      cart.version !== dto.expectedVersion
+    ) {
+      throw new ConflictException('Cart version conflict. Please retry.');
+    }
+
+    const item = await this.prisma.cartItem.findFirst({
+      where: {
+        cartId: cart.id,
+        OR: [
+          { id: cartItemIdOrServiceId },
+          { serviceId: cartItemIdOrServiceId },
+        ],
+      },
+      include: { service: true },
+    });
 
     if (!item) {
       throw new NotFoundException('Cart item not found in active cart');
     }
 
-    if (dto.expectedVersion !== undefined && activeCart.version !== dto.expectedVersion) {
-      throw new ConflictException('Cart version conflict. Please retry.');
-    }
-
-    const unitPrice = item.service?.discountPrice ?? item.service?.price ?? item.unitPrice;
+    const unitPrice =
+      item.service?.discountPrice ?? item.service?.price ?? item.unitPrice;
     const newQty = dto.quantity;
     const lineTotal = unitPrice * newQty;
 
@@ -264,7 +294,7 @@ export class CartService {
       });
 
       await tx.cart.update({
-        where: { id: activeCart.id },
+        where: { id: cart.id },
         data: {
           version: { increment: 1 },
           lastActivityAt: new Date(),
@@ -272,7 +302,7 @@ export class CartService {
       });
 
       const updatedCart = await tx.cart.findUnique({
-        where: { id: activeCart.id },
+        where: { id: cart.id },
         include: {
           items: {
             include: { service: true },
@@ -291,12 +321,19 @@ export class CartService {
    * Idempotent & Race-Condition Safe: returns active cart formatted cleanly if item was already removed (200 OK).
    */
   async removeCartItem(customerId: string, cartItemIdOrServiceId: string) {
-    const activeCart = await this.getOrCreateActiveCart(customerId);
+    const cart = await this.prisma.cart.findFirst({
+      where: { customerId, status: 'ACTIVE' },
+      select: { id: true },
+    });
+
+    if (!cart) {
+      return this.getOrCreateActiveCart(customerId);
+    }
 
     return this.prisma.$transaction(async (tx) => {
       await tx.cartItem.deleteMany({
         where: {
-          cartId: activeCart.id,
+          cartId: cart.id,
           OR: [
             { id: cartItemIdOrServiceId },
             { serviceId: cartItemIdOrServiceId },
@@ -305,7 +342,7 @@ export class CartService {
       });
 
       await tx.cart.update({
-        where: { id: activeCart.id },
+        where: { id: cart.id },
         data: {
           version: { increment: 1 },
           lastActivityAt: new Date(),
@@ -313,7 +350,7 @@ export class CartService {
       });
 
       const updatedCart = await tx.cart.findUnique({
-        where: { id: activeCart.id },
+        where: { id: cart.id },
         include: {
           items: {
             include: { service: true },

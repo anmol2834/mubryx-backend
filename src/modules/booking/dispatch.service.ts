@@ -25,7 +25,9 @@ export class DispatchService {
   ) {}
 
   async dispatchBooking(bookingId: string) {
-    this.logger.log(`[DispatchService] Starting dispatch for booking=${bookingId}`);
+    this.logger.log(
+      `[DispatchService] Starting dispatch for booking=${bookingId}`,
+    );
 
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
@@ -43,7 +45,11 @@ export class DispatchService {
       return;
     }
 
-    const eligibleBookingStatuses = ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'];
+    const eligibleBookingStatuses = [
+      'TECHNICIAN_SEARCHING',
+      'PENDING_MATCHING',
+      'PARTIALLY_ASSIGNED',
+    ];
     if (!eligibleBookingStatuses.includes(booking.status)) {
       this.logger.log(
         `[DispatchService] Booking ${bookingId} is in status ${booking.status}. Skipping dispatch.`,
@@ -52,17 +58,23 @@ export class DispatchService {
     }
 
     if (!booking.serviceLatitude || !booking.serviceLongitude) {
-      this.logger.error(`[DispatchService] Booking ${bookingId} lacks service coordinates`);
+      this.logger.error(
+        `[DispatchService] Booking ${bookingId} lacks service coordinates`,
+      );
       return;
     }
 
     // Identify items that still require technician matching
     const unassignedItems = booking.items.filter(
-      (item) => item.status === 'PENDING_MATCHING' || item.status === 'TECHNICIAN_SEARCHING',
+      (item) =>
+        item.status === 'PENDING_MATCHING' ||
+        item.status === 'TECHNICIAN_SEARCHING',
     );
 
     if (unassignedItems.length === 0) {
-      this.logger.log(`[DispatchService] No unassigned items needing dispatch for booking=${bookingId}`);
+      this.logger.log(
+        `[DispatchService] No unassigned items needing dispatch for booking=${bookingId}`,
+      );
       return;
     }
 
@@ -118,7 +130,10 @@ export class DispatchService {
         // Strict Tier 1: Administrative City Lock
         // A technician in Ahmedabad MUST NEVER receive a booking in Surat
         if (bookingCity) {
-          if (!tech.currentCity || !isCityMatch(bookingCity, tech.currentCity)) {
+          if (
+            !tech.currentCity ||
+            !isCityMatch(bookingCity, tech.currentCity)
+          ) {
             this.logger.debug(
               `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): city mismatch (booking=${bookingCity}, tech=${tech.currentCity ?? 'none'})`,
             );
@@ -183,7 +198,8 @@ export class DispatchService {
         });
 
         const itemTax = Math.round(item.lineTotal * 0.18 * 100) / 100;
-        const itemTotalWithTax = Math.round((item.lineTotal + itemTax) * 100) / 100;
+        const itemTotalWithTax =
+          Math.round((item.lineTotal + itemTax) * 100) / 100;
 
         const payload = {
           type: 'booking:incoming',
@@ -233,10 +249,26 @@ export class DispatchService {
 
         // Only emit live socket modal/request events if technician is online
         if (match.tech.isOnline) {
-          this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:incoming', payload);
-          this.realtimeService.emitToTechnician(match.tech.id, 'booking:incoming', payload);
-          this.realtimeService.emitToTechnician(match.tech.user.id, 'booking:dispatch_offer', payload);
-          this.realtimeService.emitToTechnician(match.tech.id, 'booking:dispatch_offer', payload);
+          this.realtimeService.emitToTechnician(
+            match.tech.user.id,
+            'booking:incoming',
+            payload,
+          );
+          this.realtimeService.emitToTechnician(
+            match.tech.id,
+            'booking:incoming',
+            payload,
+          );
+          this.realtimeService.emitToTechnician(
+            match.tech.user.id,
+            'booking:dispatch_offer',
+            payload,
+          );
+          this.realtimeService.emitToTechnician(
+            match.tech.id,
+            'booking:dispatch_offer',
+            payload,
+          );
           this.realtimeService.emitNotification(match.tech.user.id, {
             id: dispatch.id,
             userId: match.tech.user.id,
@@ -249,7 +281,10 @@ export class DispatchService {
         }
 
         // Always dispatch background OS push notification & inbox record for history
-        this.notificationsService.sendBookingRequest(match.tech.user.id, payload);
+        this.notificationsService.sendBookingRequest(
+          match.tech.user.id,
+          payload,
+        );
 
         this.logger.log(
           `[DispatchService] Emitted booking:incoming & notification for itemId=${item.id} to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`,

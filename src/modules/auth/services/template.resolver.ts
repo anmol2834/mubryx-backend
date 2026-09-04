@@ -17,11 +17,13 @@ export class TemplateResolver {
   resolve(actor: string | ActorType, purpose: string | OtpPurpose): string {
     const internalKey = `${actor.toUpperCase()}_${purpose.toUpperCase()}`;
     const envKey = `TWOFACTOR_TEMPLATE_${internalKey}`;
-    
+
     const templateName = this.configService.get<string>(envKey);
 
     if (!templateName) {
-      this.logger.error(`Missing SMS template configuration for ${internalKey}. Please set ${envKey} in environment variables.`);
+      this.logger.error(
+        `Missing SMS template configuration for ${internalKey}. Please set ${envKey} in environment variables.`,
+      );
       throw new Error(`SMS Template for ${internalKey} is not configured.`);
     }
 

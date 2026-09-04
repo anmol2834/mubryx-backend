@@ -1,4 +1,8 @@
-import { Injectable, BadRequestException, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { OtpService } from './services/otp.service';
 import { TokenService } from './services/token.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -27,7 +31,12 @@ export class AuthService {
     };
   }
 
-  async verifyOtp(phone: string, code: string, fullName?: string, deviceInfo?: string) {
+  async verifyOtp(
+    phone: string,
+    code: string,
+    fullName?: string,
+    deviceInfo?: string,
+  ) {
     const normalizedPhone = normalizeIndianPhoneNumber(phone);
     if (!normalizedPhone) {
       throw new BadRequestException('Invalid Indian mobile number');
@@ -54,7 +63,11 @@ export class AuthService {
       await this.prisma.customerProfile.create({
         data: { userId: user.id },
       });
-    } else if (fullName && fullName.trim().length > 0 && (!user.name || user.name.trim() === '' || user.name === 'User')) {
+    } else if (
+      fullName &&
+      fullName.trim().length > 0 &&
+      (!user.name || user.name.trim() === '' || user.name === 'User')
+    ) {
       user = await this.prisma.user.update({
         where: { id: user.id },
         data: { name: fullName.trim() },
@@ -62,7 +75,8 @@ export class AuthService {
     }
 
     // If user's name is missing, empty, or placeholder 'User', they are considered "new" for profile completion purposes
-    const needsProfileCompletion = !user.name || user.name.trim() === '' || user.name === 'User';
+    const needsProfileCompletion =
+      !user.name || user.name.trim() === '' || user.name === 'User';
 
     // 2. Generate Tokens
     const tokens = await this.tokenService.generateTokens(user, deviceInfo);
@@ -81,7 +95,8 @@ export class AuthService {
   }
 
   async refreshTokens(refreshToken: string, deviceInfo?: string) {
-    if (!refreshToken) throw new UnauthorizedException('Refresh token is required');
+    if (!refreshToken)
+      throw new UnauthorizedException('Refresh token is required');
     return this.tokenService.rotateTokens(refreshToken, deviceInfo);
   }
 

@@ -11,8 +11,8 @@ export const RedisKeys = {
 } as const;
 
 export const RedisTTL = {
-  OTP_SECONDS: 300,           // 5 minutes
-  OTP_COOLDOWN_SECONDS: 60,   // 1 minute resend cooldown
+  OTP_SECONDS: 300, // 5 minutes
+  OTP_COOLDOWN_SECONDS: 60, // 1 minute resend cooldown
   OTP_MAX_ATTEMPTS: 5,
   SESSION_SECONDS: 60 * 60 * 24 * 30, // 30 days
   USER_CACHE_SECONDS: 300,

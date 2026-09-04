@@ -51,12 +51,22 @@ import { JwtStrategy } from '../../common/strategies/jwt.strategy';
           return twoFactorOtpProvider;
         } else if (smsProvider === 'msg91') {
           return msg91OtpProvider;
-        } else if (smsProvider === 'shreesms' || smsProvider === 'stpl' || smsProvider === 'smartping') {
+        } else if (
+          smsProvider === 'shreesms' ||
+          smsProvider === 'stpl' ||
+          smsProvider === 'smartping'
+        ) {
           return shreeSmsOtpProvider;
         }
         return developmentOtpProvider;
       },
-      inject: [ConfigService, TwoFactorOtpProvider, Msg91OtpProvider, ShreeSmsOtpProvider, DevelopmentOtpProvider],
+      inject: [
+        ConfigService,
+        TwoFactorOtpProvider,
+        Msg91OtpProvider,
+        ShreeSmsOtpProvider,
+        DevelopmentOtpProvider,
+      ],
     },
   ],
   exports: [AuthService, OtpService, TokenService, JwtModule],

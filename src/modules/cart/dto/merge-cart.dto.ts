@@ -1,4 +1,12 @@
-import { IsArray, ValidateNested, IsString, IsNotEmpty, IsInt, Min, IsOptional } from 'class-validator';
+import {
+  IsArray,
+  ValidateNested,
+  IsString,
+  IsNotEmpty,
+  IsInt,
+  Min,
+  IsOptional,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class GuestCartItemDto {

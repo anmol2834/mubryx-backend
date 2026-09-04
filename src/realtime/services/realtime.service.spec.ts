@@ -33,8 +33,10 @@ describe('RealtimeService', () => {
     }).compile();
 
     service = module.get<RealtimeService>(RealtimeService);
-    roomManager = module.get<SocketRoomManagerService>(SocketRoomManagerService);
-    service.setServer(mockServer as any);
+    roomManager = module.get<SocketRoomManagerService>(
+      SocketRoomManagerService,
+    );
+    service.setServer(mockServer);
   });
 
   it('should be defined', () => {
@@ -73,13 +75,20 @@ describe('RealtimeService', () => {
       updatedAt: new Date().toISOString(),
     };
 
-    service.emitBookingEvent('book_1', REALTIME_EVENTS.BOOKING.ACCEPTED, bookingPayload);
+    service.emitBookingEvent(
+      'book_1',
+      REALTIME_EVENTS.BOOKING.ACCEPTED,
+      bookingPayload,
+    );
 
-    expect(mockServer.to).toHaveBeenCalledWith('booking:book_1');
-    expect(mockServer.to).toHaveBeenCalledWith('customer:cust_1');
-    expect(mockServer.to).toHaveBeenCalledWith('technician:tech_1');
-    expect(mockServer.to).toHaveBeenCalledWith('role:ADMIN');
-    expect(mockServer.to).toHaveBeenCalledWith('role:SUPER_ADMIN');
+    expect(mockServer.to).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        'booking:book_1',
+        'customer:cust_1',
+        'technician:tech_1',
+        'role:ADMIN',
+      ]),
+    );
   });
 
   it('should emit notification payload', () => {

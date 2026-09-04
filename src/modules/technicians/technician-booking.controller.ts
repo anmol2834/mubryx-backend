@@ -31,7 +31,9 @@ function getUserIdFromUser(user: any): string {
 @UseGuards(JwtAuthGuard)
 @Controller('technicians/bookings')
 export class TechnicianBookingController {
-  constructor(private readonly technicianBookingService: TechnicianBookingService) {}
+  constructor(
+    private readonly technicianBookingService: TechnicianBookingService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List technician active and completed bookings' })
@@ -44,11 +46,10 @@ export class TechnicianBookingController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get details of a specific booking assigned to technician' })
-  async getBookingById(
-    @CurrentUser() user: any,
-    @Param('id') id: string,
-  ) {
+  @ApiOperation({
+    summary: 'Get details of a specific booking assigned to technician',
+  })
+  async getBookingById(@CurrentUser() user: any, @Param('id') id: string) {
     const userId = getUserIdFromUser(user);
     return this.technicianBookingService.getTechnicianBookingById(userId, id);
   }
@@ -65,16 +66,20 @@ export class TechnicianBookingController {
     if (!status) {
       throw new BadRequestException('Status is required');
     }
-    return this.technicianBookingService.updateBookingStatus(userId, id, status, otp);
+    return this.technicianBookingService.updateBookingStatus(
+      userId,
+      id,
+      status,
+      otp,
+    );
   }
 
   @Post(':id/request-review')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Request customer review when technician clicks End Service' })
-  async requestReview(
-    @CurrentUser() user: any,
-    @Param('id') id: string,
-  ) {
+  @ApiOperation({
+    summary: 'Request customer review when technician clicks End Service',
+  })
+  async requestReview(@CurrentUser() user: any, @Param('id') id: string) {
     const userId = getUserIdFromUser(user);
     return this.technicianBookingService.requestReview(userId, id);
   }
@@ -82,10 +87,7 @@ export class TechnicianBookingController {
   @Post(':id/generate-happy-code')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Generate Happy Code for booking completion' })
-  async generateHappyCode(
-    @CurrentUser() user: any,
-    @Param('id') id: string,
-  ) {
+  async generateHappyCode(@CurrentUser() user: any, @Param('id') id: string) {
     const userId = getUserIdFromUser(user);
     return this.technicianBookingService.generateHappyCode(userId, id);
   }
@@ -96,7 +98,13 @@ export class TechnicianBookingController {
   async addSparePart(
     @CurrentUser() user: any,
     @Param('id') id: string,
-    @Body() item: { name: string; category?: string; unitPrice: number; quantity: number },
+    @Body()
+    item: {
+      name: string;
+      category?: string;
+      unitPrice: number;
+      quantity: number;
+    },
   ) {
     const userId = getUserIdFromUser(user);
     if (!item.name || item.unitPrice === undefined || !item.quantity) {
@@ -117,7 +125,12 @@ export class TechnicianBookingController {
     if (quantity === undefined || quantity < 1) {
       throw new BadRequestException('Invalid quantity');
     }
-    return this.technicianBookingService.updateSparePartQuantity(userId, id, partId, quantity);
+    return this.technicianBookingService.updateSparePartQuantity(
+      userId,
+      id,
+      partId,
+      quantity,
+    );
   }
 
   @Delete(':id/spare-parts/:partId')
