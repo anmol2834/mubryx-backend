@@ -26,6 +26,12 @@ async function bootstrap() {
       );
     },
     keepAliveTimeout: 65000,
+    rewriteUrl: (req: any) => {
+      if (req.url && req.url.includes('//')) {
+        return req.url.replace(/\/{2,}/g, '/');
+      }
+      return req.url;
+    },
   });
 
   const app = await NestFactory.create<NestFastifyApplication>(

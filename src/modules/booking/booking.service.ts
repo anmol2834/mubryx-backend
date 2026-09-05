@@ -184,6 +184,15 @@ async function formatBookingResponse(
       : null,
     otp: booking.otp ?? null,
     happyCode: booking.happyCode ?? null,
+    review: booking.review
+      ? {
+          id: booking.review.id,
+          rating: booking.review.rating,
+          comment: booking.review.comment,
+          suggestion: booking.review.suggestion,
+        }
+      : null,
+    isReviewed: Boolean(booking.review),
     cancelledAt: booking.cancelledAt ?? null,
     cancellationReason: booking.cancellationReason ?? null,
     createdAt: booking.createdAt,
@@ -543,6 +552,7 @@ export class BookingService {
       include: {
         items: { include: { technician: { include: { user: true } } } },
         technician: { include: { user: true } },
+        review: true,
       },
       orderBy: { createdAt: 'desc' },
       take: 50,
@@ -561,6 +571,7 @@ export class BookingService {
       include: {
         items: { include: { technician: { include: { user: true } } } },
         technician: { include: { user: true } },
+        review: true,
         statusHistory: { orderBy: { createdAt: 'asc' } },
       },
     });

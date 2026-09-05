@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  UnauthorizedException,
   Inject,
   Logger,
 } from '@nestjs/common';
@@ -63,7 +64,12 @@ export class TechniciansService {
       throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    await this.otpService.verifyOtp(normalizedPhone, dto.code);
+    await this.otpService.verifyOtp(
+      normalizedPhone,
+      dto.code,
+      'TECHNICIAN',
+      'LOGIN',
+    );
 
     let user = await this.prisma.user.findUnique({
       where: { phone: normalizedPhone },
@@ -117,6 +123,13 @@ export class TechniciansService {
       refreshToken: tokens.refreshToken,
       onboardingStatus: profile.onboardingStatus,
     };
+  }
+
+  async refreshTokens(refreshToken: string, deviceInfo?: string) {
+    if (!refreshToken) {
+      throw new UnauthorizedException('Refresh token is required');
+    }
+    return this.tokenService.rotateTokens(refreshToken, deviceInfo);
   }
 
   async getProfile(userId: string) {

@@ -37,11 +37,11 @@ export class AuthController {
 
   @Post('refresh')
   async refresh(
-    @Body() body: { token?: string } | undefined,
+    @Body() body: { token?: string; refreshToken?: string } | undefined,
     @Headers('authorization') authHeader: string,
     @Headers('user-agent') userAgent: string,
   ) {
-    let token = body?.token;
+    let token = body?.token || body?.refreshToken;
     if (!token && authHeader && authHeader.startsWith('Bearer ')) {
       token = authHeader.split(' ')[1];
     }

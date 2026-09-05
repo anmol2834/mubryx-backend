@@ -11,6 +11,8 @@ import {
   UseGuards,
   Req,
   BadRequestException,
+  Headers,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -66,6 +68,25 @@ export class TechniciansController {
   @ApiResponse({ status: 200, description: 'OTP verified successfully' })
   async verifyOtp(@Body() dto: TechnicianVerifyOtpDto) {
     return this.techniciansService.verifyOtp(dto);
+  }
+
+  @Post('auth/refresh')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Refresh technician auth token' })
+  @ApiResponse({ status: 200, description: 'Tokens refreshed successfully' })
+  async refresh(
+    @Body() body: { token?: string; refreshToken?: string } | undefined,
+    @Headers('authorization') authHeader: string,
+    @Headers('user-agent') userAgent: string,
+  ) {
+    let token = body?.token || body?.refreshToken;
+    if (!token && authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.split(' ')[1];
+    }
+    if (!token) {
+      throw new UnauthorizedException('Refresh token not provided');
+    }
+    return this.techniciansService.refreshTokens(token, userAgent);
   }
 
   @ApiBearerAuth()
