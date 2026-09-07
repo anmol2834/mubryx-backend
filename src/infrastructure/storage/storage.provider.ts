@@ -5,11 +5,11 @@ export interface UploadOptions {
   isPrivate?: boolean;
 }
 
-export interface StorageProvider {
-  upload(options: UploadOptions): Promise<string>;
-  delete(key: string): Promise<void>;
-  getSignedUrl(key: string, expiresInSeconds?: number): Promise<string>;
-  exists(key: string): Promise<boolean>;
+export abstract class StorageProvider {
+  abstract upload(options: UploadOptions): Promise<string>;
+  abstract delete(key: string): Promise<void>;
+  abstract getSignedUrl(key: string, expiresInSeconds?: number): Promise<string>;
+  abstract exists(key: string): Promise<boolean>;
 }
 
 export const STORAGE_PROVIDER = 'STORAGE_PROVIDER';

@@ -154,8 +154,7 @@ export class WasabiStorageProvider implements StorageProvider {
       return cached.url;
     }
 
-    await this.ensureBucketExists();
-
+    // Presigning an S3 URL is purely offline HMAC signature generation; no remote bucket call needed.
     const command = new GetObjectCommand({
       Bucket: this.bucket,
       Key: objectKey,

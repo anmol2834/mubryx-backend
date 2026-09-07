@@ -111,6 +111,10 @@ async function formatBookingResponse(
       serviceId: item.serviceId,
       title: item.serviceTitleSnapshot,
       category: item.categoryNameSnapshot ?? null,
+      categoryName: item.service?.Category?.name ?? item.categoryNameSnapshot ?? null,
+      categorySlug: item.service?.Category?.slug ?? null,
+      categoryImage: item.service?.Category?.image ?? null,
+      serviceImage: item.service?.image ?? null,
       duration: item.durationSnapshot ?? null,
       quantity: item.quantity,
       unitPrice: Math.round((item.unitPrice || 0) * 100) / 100,
@@ -138,6 +142,10 @@ async function formatBookingResponse(
       cancelledAt: item.cancelledAt ?? null,
       cancellationReason: item.cancellationReason ?? null,
     })),
+    serviceImage: booking.items?.[0]?.service?.image ?? null,
+    categoryImage: booking.items?.[0]?.service?.Category?.image ?? null,
+    categorySlug: booking.items?.[0]?.service?.Category?.slug ?? null,
+    categoryName: booking.items?.[0]?.service?.Category?.name ?? booking.items?.[0]?.categoryNameSnapshot ?? null,
     pricing: {
       subtotal: Math.round((booking.subtotal || 0) * 100) / 100,
       discount: Math.round((booking.discount || 0) * 100) / 100,
@@ -550,7 +558,12 @@ export class BookingService {
     const bookings = await this.prisma.booking.findMany({
       where,
       include: {
-        items: { include: { technician: { include: { user: true } } } },
+        items: {
+          include: {
+            service: { include: { Category: true } },
+            technician: { include: { user: true } },
+          },
+        },
         technician: { include: { user: true } },
         review: true,
       },
@@ -569,7 +582,12 @@ export class BookingService {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
-        items: { include: { technician: { include: { user: true } } } },
+        items: {
+          include: {
+            service: { include: { Category: true } },
+            technician: { include: { user: true } },
+          },
+        },
         technician: { include: { user: true } },
         review: true,
         statusHistory: { orderBy: { createdAt: 'asc' } },
