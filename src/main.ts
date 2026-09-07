@@ -44,6 +44,22 @@ async function bootstrap() {
   const logger = app.get(Logger);
   app.useLogger(logger);
 
+  process.on('uncaughtException', (err: any) => {
+    if (err?.code === 'ECONNRESET' || err?.message?.includes('ECONNRESET')) {
+      logger.warn(`Network socket reset (ECONNRESET) intercepted gracefully: ${err.message}`);
+      return;
+    }
+    logger.error('Uncaught Exception:', err);
+  });
+
+  process.on('unhandledRejection', (reason: any) => {
+    if (reason?.code === 'ECONNRESET' || reason?.message?.includes('ECONNRESET')) {
+      logger.warn(`Network socket rejection (ECONNRESET) intercepted gracefully: ${reason.message}`);
+      return;
+    }
+    logger.error('Unhandled Rejection:', reason);
+  });
+
   await app.register(helmet as any);
 
   // Register static file serving for public folder

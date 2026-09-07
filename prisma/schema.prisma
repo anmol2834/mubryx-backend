@@ -474,6 +474,7 @@ model Booking {
   @@index([createdAt])
   @@index([scheduledAt])
   @@index([technicianId])
+  @@index([technicianId, status])
   @@map("bookings")
 }
 
@@ -555,6 +556,8 @@ model BookingDispatch {
   @@index([bookingItemId])
   @@index([status])
   @@index([expiresAt])
+  @@index([bookingId, technicianId])
+  @@index([technicianId, status])
   @@map("booking_dispatches")
 }
 

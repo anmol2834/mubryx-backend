@@ -374,7 +374,21 @@ export class AssignmentService {
       },
     );
 
-    return updatedBooking;
+    // Fetch full booking with items & service relations for immediate client hydration
+    const fullBooking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        items: {
+          include: {
+            service: { include: { Category: true } },
+            technician: { include: { user: true } },
+          },
+        },
+        technician: { include: { user: true } },
+      },
+    });
+
+    return fullBooking || updatedBooking;
   }
 
   async rejectBooking(

@@ -602,10 +602,22 @@ export class BookingService {
     }
 
     if (booking.customerId !== customerId) {
-      throw new ForbiddenException({
-        message: 'You do not have access to this booking.',
-        errorCode: 'BOOKING_ACCESS_DENIED',
+      // Allow access if caller is the assigned technician
+      const techProfile = await this.prisma.technicianProfile.findUnique({
+        where: { userId: customerId },
       });
+      const isAssigned =
+        techProfile &&
+        (booking.technicianId === techProfile.id ||
+          booking.technician?.userId === customerId ||
+          booking.items?.some((i: any) => i.technicianId === techProfile.id));
+
+      if (!isAssigned) {
+        throw new ForbiddenException({
+          message: 'You do not have access to this booking.',
+          errorCode: 'BOOKING_ACCESS_DENIED',
+        });
+      }
     }
 
     const formatted = await formatBookingResponse(
@@ -732,7 +744,8 @@ export class BookingService {
       include: {
         items: {
           include: {
-            technician: true,
+            service: { include: { Category: true } },
+            technician: { include: { user: true } },
             dispatches: {
               where: { technicianId: technician.id },
               orderBy: { createdAt: 'desc' },
@@ -740,7 +753,7 @@ export class BookingService {
             },
           },
         },
-        technician: true,
+        technician: { include: { user: true } },
       },
     });
 
@@ -769,7 +782,10 @@ export class BookingService {
 
     // 4. Return technician-safe booking view
     // Include dispatch status so the frontend knows whether acceptance is still possible
-    const formatted = formatBookingResponse(booking);
+    const formatted = await formatBookingResponse(
+      booking,
+      this.storageProvider,
+    );
 
     return {
       ...formatted,

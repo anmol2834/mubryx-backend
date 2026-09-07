@@ -220,9 +220,19 @@ export class CatalogService {
    * Fetch single category by ID or slug with dynamic service stats
    */
   async getCategoryByIdOrSlug(idOrSlug: string) {
+    const slugAliases: Record<string, string> = {
+      ac: 'ac-repair',
+      geyser: 'geyser-repair',
+      television: 'tv-repair',
+      tv: 'tv-repair',
+      dispenser: 'water-dispenser',
+      cooler: 'air-cooler',
+    };
+    const resolved = slugAliases[idOrSlug.toLowerCase()] || idOrSlug;
+
     const category = await this.prisma.category.findFirst({
       where: {
-        OR: [{ id: idOrSlug }, { slug: idOrSlug }],
+        OR: [{ id: idOrSlug }, { slug: idOrSlug }, { slug: resolved }],
       },
       include: {
         Service: {

@@ -38,12 +38,18 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         maxRetriesPerRequest: 3,
         tls: { rejectUnauthorized: false }, // Explicitly allow Upstash TLS
         family: 4, // Force IPv4 to avoid Upstash IPv6 resolution issues
+        keepAlive: 10000,
+        connectTimeout: 20000,
+        retryStrategy: (times) => Math.min(times * 100, 3000),
       });
     }
 
     this.client.on('connect', () => this.logger.log('Redis connected'));
-    this.client.on('error', (err: Error) => {
-      console.error('--- EXACT REDIS ERROR ---', err);
+    this.client.on('error', (err: any) => {
+      if (err?.code === 'ECONNRESET' || err?.message?.includes('ECONNRESET')) {
+        this.logger.warn(`Redis TLS connection reset: ${err.message}. Reconnecting...`);
+        return;
+      }
       this.logger.error('Redis error', err.stack);
     });
   }

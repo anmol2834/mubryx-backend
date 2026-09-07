@@ -37,6 +37,9 @@ import { QUEUE_NAMES } from './queues.constants';
               tls: isTls ? { rejectUnauthorized: false } : undefined,
               family: 4,
               maxRetriesPerRequest: null,
+              keepAlive: 10000,
+              connectTimeout: 20000,
+              retryStrategy: (times: number) => Math.min(times * 100, 3000),
             },
           };
         } catch {
