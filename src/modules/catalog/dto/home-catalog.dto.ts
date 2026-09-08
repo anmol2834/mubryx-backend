@@ -8,6 +8,7 @@ export class HomeCategoryDto {
   displayOrder!: number;
   isActive!: boolean;
   placement!: string;
+  parentId?: string | null;
   bgColor?: string | null;
   iconBg?: string | null;
   iconColor?: string | null;

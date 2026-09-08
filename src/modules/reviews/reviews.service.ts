@@ -345,10 +345,23 @@ export class ReviewsService {
   /**
    * Get all public reviews submitted for a specific service with fast pagination.
    */
+  /**
+   * Get all public reviews submitted for a specific service with fast pagination & Redis caching.
+   */
   async getServiceReviews(serviceId: string, page = 1, limit = 10) {
     const pageNum = Math.max(1, page);
     const limitNum = Math.min(50, Math.max(1, limit));
     const skip = (pageNum - 1) * limitNum;
+
+    const cacheKey = `reviews:service:${serviceId}:${pageNum}:${limitNum}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Safe fallback to DB
+    }
 
     const whereCondition = {
       OR: [{ serviceId }, { booking: { items: { some: { serviceId } } } }],
@@ -395,7 +408,7 @@ export class ReviewsService {
       technicianName: r.technician?.fullName || 'Technician',
     }));
 
-    return {
+    const result = {
       reviews: formatted,
       total: totalCount,
       page: pageNum,
@@ -403,5 +416,9 @@ export class ReviewsService {
       totalPages: Math.ceil(totalCount / limitNum),
       hasMore: pageNum * limitNum < totalCount,
     };
+
+    this.redis.set(cacheKey, JSON.stringify(result), 600).catch(() => {});
+
+    return result;
   }
 }

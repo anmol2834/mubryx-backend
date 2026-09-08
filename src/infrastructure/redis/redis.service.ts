@@ -32,64 +32,123 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       const RedisMock = require('ioredis-mock');
       this.client = new RedisMock();
     } else {
+      const isTls = (url || '').startsWith('rediss://');
       this.client = new Redis(url as string, {
         lazyConnect: false,
         enableReadyCheck: true,
         maxRetriesPerRequest: 3,
-        tls: { rejectUnauthorized: false }, // Explicitly allow Upstash TLS
-        family: 4, // Force IPv4 to avoid Upstash IPv6 resolution issues
+        tls: isTls ? { rejectUnauthorized: false } : undefined,
+        family: 4,
         keepAlive: 10000,
-        connectTimeout: 20000,
+        connectTimeout: 5000,
+        commandTimeout: 3000,
+        enableOfflineQueue: false, // Fail fast on cache misses during disconnect rather than hanging HTTP requests
         retryStrategy: (times) => Math.min(times * 100, 3000),
       });
     }
 
-    this.client.on('connect', () => this.logger.log('Redis connected'));
+    let isConnected = false;
+    this.client.on('connect', () => {
+      if (!isConnected) {
+        isConnected = true;
+        this.logger.log('Redis connected successfully');
+      }
+    });
+
+    this.client.on('close', () => {
+      isConnected = false;
+    });
+
     this.client.on('error', (err: any) => {
       if (err?.code === 'ECONNRESET' || err?.message?.includes('ECONNRESET')) {
-        this.logger.warn(`Redis TLS connection reset: ${err.message}. Reconnecting...`);
+        this.logger.warn(`Redis connection reset: ${err.message}. Reconnecting...`);
         return;
       }
-      this.logger.error('Redis error', err.stack);
+      if (err?.message?.includes('max requests limit exceeded')) {
+        this.logger.error('Redis quota exceeded. Operating in cache-bypass mode.');
+        return;
+      }
+      this.logger.warn(`Redis notice: ${err.message}`);
     });
   }
 
   async onModuleDestroy(): Promise<void> {
-    await this.client.quit();
+    try {
+      await this.client.quit();
+    } catch {
+      this.client.disconnect();
+    }
     this.logger.log('Redis disconnected');
   }
 
   async get(key: string): Promise<string | null> {
-    return this.client.get(key);
+    try {
+      return await this.client.get(key);
+    } catch {
+      return null;
+    }
+  }
+
+  async mget(...keys: string[]): Promise<(string | null)[]> {
+    if (!keys || keys.length === 0) return [];
+    try {
+      return await this.client.mget(...keys);
+    } catch {
+      return new Array(keys.length).fill(null);
+    }
   }
 
   async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
-    if (ttlSeconds) {
-      await this.client.set(key, value, 'EX', ttlSeconds);
-    } else {
-      await this.client.set(key, value);
+    try {
+      if (ttlSeconds) {
+        await this.client.set(key, value, 'EX', ttlSeconds);
+      } else {
+        await this.client.set(key, value);
+      }
+    } catch {
+      // Safe no-op on cache write failure
     }
   }
 
   async del(...keys: string[]): Promise<void> {
-    if (keys.length > 0) await this.client.del(...keys);
+    try {
+      if (keys.length > 0) await this.client.del(...keys);
+    } catch {
+      // Safe no-op
+    }
   }
 
   async exists(key: string): Promise<boolean> {
-    const result = await this.client.exists(key);
-    return result === 1;
+    try {
+      const result = await this.client.exists(key);
+      return result === 1;
+    } catch {
+      return false;
+    }
   }
 
   async incr(key: string): Promise<number> {
-    return this.client.incr(key);
+    try {
+      return await this.client.incr(key);
+    } catch {
+      return 1;
+    }
   }
 
   async expire(key: string, ttlSeconds: number): Promise<void> {
-    await this.client.expire(key, ttlSeconds);
+    try {
+      await this.client.expire(key, ttlSeconds);
+    } catch {
+      // Safe no-op
+    }
   }
 
   async ttl(key: string): Promise<number> {
-    return this.client.ttl(key);
+    try {
+      return await this.client.ttl(key);
+    } catch {
+      return -1;
+    }
   }
 
   getClient(): Redis {

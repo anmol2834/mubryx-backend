@@ -14,13 +14,18 @@ export class CatalogService {
    * Helper to attach dynamic real-time review statistics (averageRating, reviewCount, hasReviews)
    * to one or more services, with 10-minute Redis caching.
    */
+  /**
+   * Helper to attach dynamic real-time review statistics (averageRating, reviewCount, hasReviews)
+   * to one or more services, with 10-minute Redis caching.
+   * Uses batch `mget` to eliminate round-trip overhead.
+   */
   private async attachServiceStats(input: any): Promise<any> {
     if (!input) return input;
     const isArray = Array.isArray(input);
     const list = isArray ? input : [input];
     if (list.length === 0) return isArray ? [] : null;
 
-    const serviceIds = list.map((s) => s.id);
+    const serviceIds: string[] = list.map((s) => s.id).filter(Boolean);
 
     const cachedStatsMap = new Map<
       string,
@@ -28,61 +33,68 @@ export class CatalogService {
     >();
     const uncachedIds: string[] = [];
 
-    await Promise.all(
-      serviceIds.map(async (id) => {
+    // 1. Fetch all cached stats in a SINGLE batch command instead of N queries
+    const keys = serviceIds.map((id) => `service:stats:${id}`);
+    const cachedValues = await this.redis.mget(...keys);
+
+    serviceIds.forEach((id, idx) => {
+      const val = cachedValues[idx];
+      if (val) {
         try {
-          const cached = await this.redis.get(`service:stats:${id}`);
-          if (cached) {
-            cachedStatsMap.set(id, JSON.parse(cached));
-          } else {
-            uncachedIds.push(id);
-          }
+          cachedStatsMap.set(id, JSON.parse(val));
+          return;
         } catch {
-          uncachedIds.push(id);
+          // malformed cache fallback
         }
-      }),
-    );
+      }
+      uncachedIds.push(id);
+    });
 
+    // 2. Fetch uncached items from PostgreSQL in a single aggregation
     if (uncachedIds.length > 0) {
-      const grouped = await this.prisma.review.groupBy({
-        by: ['serviceId'],
-        where: {
-          serviceId: {
-            in: uncachedIds.filter((id): id is string => Boolean(id)),
+      try {
+        const grouped = await this.prisma.review.groupBy({
+          by: ['serviceId'],
+          where: {
+            serviceId: {
+              in: uncachedIds.filter((id): id is string => Boolean(id)),
+            },
           },
-        },
-        _avg: { rating: true },
-        _count: { id: true },
-      });
+          _avg: { rating: true },
+          _count: { id: true },
+        });
 
-      const groupedMap = new Map(
-        grouped.map((g) => [
-          g.serviceId,
-          {
-            avgRating: g._avg.rating ? Number(g._avg.rating.toFixed(1)) : null,
-            count: g._count.id || 0,
-          },
-        ]),
-      );
+        const groupedMap = new Map(
+          grouped.map((g) => [
+            g.serviceId,
+            {
+              avgRating: g._avg.rating ? Number(g._avg.rating.toFixed(1)) : null,
+              count: g._count.id || 0,
+            },
+          ]),
+        );
 
-      for (const id of uncachedIds) {
-        if (!id) continue;
-        const stats = groupedMap.get(id);
-        const reviewCount = stats ? stats.count : 0;
-        const rating = reviewCount > 0 ? stats!.avgRating : null;
-        const hasReviews = reviewCount > 0;
+        for (const id of uncachedIds) {
+          if (!id) continue;
+          const stats = groupedMap.get(id);
+          const reviewCount = stats ? stats.count : 0;
+          const rating = reviewCount > 0 ? stats!.avgRating : null;
+          const hasReviews = reviewCount > 0;
 
-        const payload = { rating, reviewCount, hasReviews };
-        cachedStatsMap.set(id, payload);
+          const payload = { rating, reviewCount, hasReviews };
+          cachedStatsMap.set(id, payload);
 
-        try {
-          await this.redis.set(
+          // Asynchronously write to Redis cache
+          this.redis.set(
             `service:stats:${id}`,
             JSON.stringify(payload),
             600,
-          );
-        } catch {
-          // Ignore Redis write errors
+          ).catch(() => {});
+        }
+      } catch {
+        // Fallback gracefully: default empty stats if DB group-by encounters any issue
+        for (const id of uncachedIds) {
+          cachedStatsMap.set(id, { rating: null, reviewCount: 0, hasReviews: false });
         }
       }
     }
@@ -109,7 +121,7 @@ export class CatalogService {
    * Strips all relational overhead and returns lightweight DTO payload.
    */
   async getHomeCatalog() {
-    const cacheKey = 'catalog:home_v1';
+    const cacheKey = 'catalog:home_v2';
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
@@ -128,6 +140,7 @@ export class CatalogService {
         image: true,
         displayOrder: true,
         placement: true,
+        parentId: true,
         bgColor: true,
         iconBg: true,
         iconColor: true,
@@ -145,6 +158,7 @@ export class CatalogService {
       displayOrder: cat.displayOrder ?? 0,
       isActive: true,
       placement: cat.placement,
+      parentId: cat.parentId ?? null,
       bgColor: cat.bgColor,
       iconBg: cat.iconBg,
       iconColor: cat.iconColor,
@@ -154,42 +168,75 @@ export class CatalogService {
       categories: formattedCategories,
     };
 
-    try {
-      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400);
-    } catch {
-      // Ignore Redis write error
-    }
+    this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400).catch(() => {});
 
     return responsePayload;
   }
 
   /**
    * Fetch complete unified catalog (categories + active services with real dynamic stats)
+   * High-speed cached endpoint with safe fallback.
    */
   async getCatalog() {
+    const cacheKey = 'catalog:unified_v2';
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis fallback to live DB
+    }
+
     const [categories, rawServices] = await Promise.all([
       this.prisma.category.findMany({
+        include: {
+          children: {
+            orderBy: { displayOrder: 'asc' },
+          },
+          parent: {
+            select: { id: true, name: true, slug: true, placement: true },
+          },
+        },
         orderBy: { displayOrder: 'asc' },
       }),
       this.prisma.service.findMany({
         where: { isActive: true },
+        include: {
+          subServices: {
+            where: { isActive: true },
+            orderBy: { price: 'asc' },
+          },
+          parent: {
+            select: { id: true, title: true, categoryId: true },
+          },
+        },
         orderBy: { title: 'asc' },
       }),
     ]);
 
     const services = await this.attachServiceStats(rawServices);
 
-    return {
+    const payload = {
       categories,
       services,
     };
+
+    // Cache compiled unified catalog for 5 minutes (300s)
+    this.redis.set(cacheKey, JSON.stringify(payload), 300).catch(() => {});
+
+    return payload;
   }
 
   /**
-   * Fetch all categories (cached via Redis Cache-Aside with 1-hour TTL)
+   * Fetch categories with optional filtering (cached via Redis Cache-Aside with 1-hour TTL)
    */
-  async getCategories() {
-    const cacheKey = RedisKeys.categoriesAll();
+  async getCategories(params?: {
+    placement?: string;
+    parentId?: string | null;
+    rootOnly?: boolean;
+  }) {
+    const cacheKey = `catalog:categories:${params?.placement || 'all'}:${params?.parentId ?? 'all'}:${params?.rootOnly ? 'root' : 'all'}`;
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
@@ -199,7 +246,32 @@ export class CatalogService {
       // Redis fallback to DB
     }
 
+    const where: any = {};
+    if (params?.placement) {
+      where.placement = params.placement;
+    }
+    if (params?.parentId !== undefined) {
+      where.parentId = params.parentId;
+    } else if (params?.rootOnly) {
+      where.parentId = null;
+    }
+
     const categories = await this.prisma.category.findMany({
+      where,
+      include: {
+        children: {
+          orderBy: { displayOrder: 'asc' },
+          include: {
+            Service: {
+              where: { isActive: true },
+              orderBy: { title: 'asc' },
+            },
+          },
+        },
+        parent: {
+          select: { id: true, name: true, slug: true, placement: true },
+        },
+      },
       orderBy: { displayOrder: 'asc' },
     });
 
@@ -217,7 +289,7 @@ export class CatalogService {
   }
 
   /**
-   * Fetch single category by ID or slug with dynamic service stats
+   * Fetch single category by ID or slug with dynamic service stats and children/parent hierarchy
    */
   async getCategoryByIdOrSlug(idOrSlug: string) {
     const slugAliases: Record<string, string> = {
@@ -236,7 +308,14 @@ export class CatalogService {
       },
       include: {
         Service: {
-          where: { isActive: true },
+          where: { isActive: true, parentId: null },
+          include: {
+            subServices: {
+              where: { isActive: true },
+              orderBy: { price: 'asc' },
+            },
+          },
+          orderBy: { title: 'asc' },
         },
       },
     });
@@ -261,6 +340,7 @@ export class CatalogService {
    */
   async getServices(params: {
     categoryId?: string;
+    parentId?: string;
     search?: string;
     isPopular?: boolean;
     page?: number;
@@ -273,7 +353,7 @@ export class CatalogService {
     );
     const skip = (page - 1) * limit;
 
-    const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
+    const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
 
     try {
       const cached = await this.redis.get(cacheKey);
@@ -291,6 +371,10 @@ export class CatalogService {
         { categoryId: params.categoryId },
         { Category: { slug: params.categoryId } },
       ];
+    }
+
+    if (params.parentId) {
+      where.parentId = params.parentId;
     }
 
     if (params.isPopular) {
@@ -311,6 +395,13 @@ export class CatalogService {
         include: {
           Category: {
             select: { id: true, name: true, slug: true },
+          },
+          subServices: {
+            where: { isActive: true },
+            orderBy: { price: 'asc' },
+          },
+          parent: {
+            select: { id: true, title: true, categoryId: true },
           },
         },
       }),
@@ -348,6 +439,13 @@ export class CatalogService {
       where: { id },
       include: {
         Category: true,
+        parent: {
+          select: { id: true, title: true, categoryId: true },
+        },
+        subServices: {
+          where: { isActive: true },
+          orderBy: { price: 'asc' },
+        },
         reviews: {
           include: {
             customer: {

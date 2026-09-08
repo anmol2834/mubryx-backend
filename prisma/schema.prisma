@@ -218,6 +218,7 @@ model TechnicianBankDetails {
 enum CategoryPlacement {
   QUICK_SERVICE
   APPLIANCE
+  CLEANING
   NONE
 }
 
@@ -235,10 +236,14 @@ model Category {
   iconBg            String?
   iconColor         String?
   placement         CategoryPlacement   @default(NONE)
+  parentId          String?
+  parent            Category?           @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children          Category[]          @relation("CategoryHierarchy")
   Service           Service[]
   technicianProfiles TechnicianProfile[] @relation("TechnicianSkills")
 
   @@index([displayOrder])
+  @@index([parentId])
 }
 
 model Service {
@@ -263,12 +268,16 @@ model Service {
   tag           String?
   tagBg         String?
   tagColor      String?
+  parentId      String?
+  parent        Service?      @relation("ServiceHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  subServices   Service[]     @relation("ServiceHierarchy")
   Category      Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   cartItems     CartItem[]
   bookingItems  BookingItem[]
   reviews       Review[]
 
   @@index([categoryId])
+  @@index([parentId])
   @@index([isActive])
   @@index([categoryId, isActive])
   @@index([isPopular, isActive])

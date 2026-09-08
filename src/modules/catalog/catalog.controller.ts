@@ -24,12 +24,20 @@ export class CatalogController {
 
   @Public()
   @Get('categories')
-  async getCategories() {
-    return this.catalogService.getCategories();
+  async getCategories(
+    @Query('placement') placement?: string,
+    @Query('parentId') parentId?: string,
+    @Query('rootOnly') rootOnly?: string,
+  ) {
+    return this.catalogService.getCategories({
+      placement,
+      parentId: parentId === 'null' ? null : parentId,
+      rootOnly: rootOnly === 'true',
+    });
   }
 
   @Public()
-  @Get('categories/:idOrSlug')
+  @Get(['categories/:idOrSlug', 'catalog/:idOrSlug'])
   async getCategoryByIdOrSlug(@Param('idOrSlug') idOrSlug: string) {
     return this.catalogService.getCategoryByIdOrSlug(idOrSlug);
   }
@@ -38,6 +46,7 @@ export class CatalogController {
   @Get('services')
   async getServices(
     @Query('categoryId') categoryId?: string,
+    @Query('parentId') parentId?: string,
     @Query('search') search?: string,
     @Query('isPopular') isPopular?: string,
     @Query('page') page?: string,
@@ -45,6 +54,7 @@ export class CatalogController {
   ) {
     return this.catalogService.getServices({
       categoryId,
+      parentId,
       search,
       isPopular: isPopular === 'true',
       page: page ? parseInt(page, 10) : undefined,

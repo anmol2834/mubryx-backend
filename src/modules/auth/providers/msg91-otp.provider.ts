@@ -20,9 +20,15 @@ export class Msg91OtpProvider implements OtpProvider {
     this.templateId = this.config.get<string>('MSG91_TEMPLATE_ID') || '';
 
     if (!this.authKey) {
-      this.logger.error(
-        'MSG91_AUTH_KEY is not defined in the environment variables.',
-      );
+      if (this.config.get<string>('SMS_PROVIDER') === 'msg91') {
+        this.logger.error(
+          'MSG91_AUTH_KEY is not defined in the environment variables.',
+        );
+      } else {
+        this.logger.debug(
+          'MSG91_AUTH_KEY not defined (inactive provider).',
+        );
+      }
     }
   }
 
