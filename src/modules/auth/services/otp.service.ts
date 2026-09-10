@@ -36,9 +36,11 @@ export class OtpService {
       'CUSTOMER_OTP_MAX_ATTEMPTS',
       5,
     );
-    this.hashSecret =
-      this.config.get<string>('OTP_HASH_SECRET') ||
-      'mubryx_otp_hash_secret_key';
+    const hashSecret = this.config.get<string>('OTP_HASH_SECRET');
+    if (!hashSecret) {
+      throw new Error('OTP_HASH_SECRET environment variable is required.');
+    }
+    this.hashSecret = hashSecret;
   }
 
   private getOtpKey(

@@ -53,6 +53,7 @@ model User {
   notifications     Notification[]
   pushTokens        DevicePushToken[]
   reviews           Review[]
+  auditLogs         AuditLog[]
 
   @@index([phone])
   @@index([role])
@@ -721,5 +722,28 @@ model Review {
   @@index([serviceId])
   @@index([serviceId, createdAt])
   @@map("reviews")
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  userId       String?
+  userPhone    String?
+  action       String
+  resourceType String
+  resourceId   String?
+  details      Json?
+  ipAddress    String?
+  userAgent    String?
+  status       String   @default("SUCCESS")
+  reason       String?
+  createdAt    DateTime @default(now())
+
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([action])
+  @@index([resourceType, resourceId])
+  @@index([createdAt])
+  @@map("audit_logs")
 }
 

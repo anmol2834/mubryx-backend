@@ -1,0 +1,66 @@
+import {
+  Controller,
+  Get,
+  Patch,
+  Param,
+  Query,
+  Body,
+  UseGuards,
+  Req,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { FastifyRequest } from 'fastify';
+import { AdminBookingsService } from '../services/admin-bookings.service';
+import { AdminBookingsQueryDto } from '../dto/admin-query.dto';
+import { AdminUpdateBookingStatusDto } from '../dto/update-booking-status.dto';
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../../common/guards/roles.guard';
+import { Roles } from '../../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { UserRole } from '../../../common/enums/user-role.enum';
+
+function getIpAndAgent(req: FastifyRequest) {
+  const ip =
+    (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+    req.ip ||
+    '127.0.0.1';
+  const userAgent = req.headers['user-agent'] || 'Unknown';
+  return { ip, userAgent };
+}
+
+@ApiTags('Admin Bookings')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@Controller('admin/bookings')
+export class AdminBookingsController {
+  constructor(private readonly bookingsService: AdminBookingsService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List and filter platform bookings' })
+  async getBookings(@Query() query: AdminBookingsQueryDto) {
+    return this.bookingsService.getBookings(query);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Get booking details by ID' })
+  async getBookingById(@Param('id') id: string) {
+    return this.bookingsService.getBookingById(id);
+  }
+
+  @Patch(':id/status')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Authoritative status update / cancellation for booking' })
+  async updateBookingStatus(
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateBookingStatusDto,
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const adminUserId = user?.userId || user?.sub || user?.id;
+    const { ip, userAgent } = getIpAndAgent(req);
+    return this.bookingsService.updateBookingStatus(id, dto, adminUserId, ip, userAgent);
+  }
+}

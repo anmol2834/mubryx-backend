@@ -607,7 +607,29 @@ export class TechniciansService {
     if (!fileData || !fileData.buffer)
       throw new BadRequestException('File payload is missing');
 
-    const ext = fileData.filename.split('.').pop() || 'png';
+    const allowedMimeTypes = [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'application/pdf',
+    ];
+    if (!allowedMimeTypes.includes(fileData.mimetype)) {
+      throw new BadRequestException(
+        'Invalid document file type. Allowed formats: JPEG, PNG, WEBP, PDF.',
+      );
+    }
+
+    const MAX_DOC_SIZE = 5 * 1024 * 1024; // 5MB
+    if (fileData.buffer.length > MAX_DOC_SIZE) {
+      throw new BadRequestException('Document file size exceeds the 5MB limit.');
+    }
+
+    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
+    const ext = ['jpeg', 'jpg', 'png', 'webp', 'pdf'].includes(rawExt)
+      ? rawExt
+      : fileData.mimetype === 'application/pdf'
+      ? 'pdf'
+      : 'png';
     const objectKey = `technicians/${profile.id}/documents/${documentType}_${Date.now()}.${ext}`;
 
     const uploadedUrl = await this.storageProvider.upload({
@@ -663,7 +685,20 @@ export class TechniciansService {
     if (!fileData || !fileData.buffer)
       throw new BadRequestException('File payload is missing');
 
-    const ext = fileData.filename.split('.').pop() || 'png';
+    const allowedPhotoMimes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedPhotoMimes.includes(fileData.mimetype)) {
+      throw new BadRequestException(
+        'Invalid profile photo type. Allowed formats: JPEG, PNG, WEBP.',
+      );
+    }
+
+    const MAX_PHOTO_SIZE = 3 * 1024 * 1024; // 3MB
+    if (fileData.buffer.length > MAX_PHOTO_SIZE) {
+      throw new BadRequestException('Profile photo size exceeds the 3MB limit.');
+    }
+
+    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
+    const ext = ['jpeg', 'jpg', 'png', 'webp'].includes(rawExt) ? rawExt : 'png';
     const objectKey = `technicians/${profile.id}/photo_${Date.now()}.${ext}`;
 
     const uploadedUrl = await this.storageProvider.upload({

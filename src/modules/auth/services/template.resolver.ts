@@ -21,10 +21,15 @@ export class TemplateResolver {
     const templateName = this.configService.get<string>(envKey);
 
     if (!templateName) {
-      this.logger.error(
-        `Missing SMS template configuration for ${internalKey}. Please set ${envKey} in environment variables.`,
-      );
-      throw new Error(`SMS Template for ${internalKey} is not configured.`);
+      // Graceful fallback for ADMIN or unconfigured combinations
+      const customerFallback = this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN');
+      if (customerFallback) {
+        this.logger.warn(
+          `SMS template for ${internalKey} not found; falling back to default login template.`,
+        );
+        return customerFallback;
+      }
+      return 'Customer Login';
     }
 
     return templateName;

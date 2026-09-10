@@ -1,15 +1,19 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 
-jest.mock('@nestjs/bullmq', () => ({
-  Processor: () => () => {},
-  WorkerHost: class MockWorkerHost {
-    process(_job: any) {
-      return Promise.resolve();
-    }
-  },
-  InjectQueue: () => () => {},
-}));
+jest.mock(
+  '@nestjs/bullmq',
+  () => ({
+    Processor: () => () => {},
+    WorkerHost: class MockWorkerHost {
+      process(_job: any) {
+        return Promise.resolve();
+      }
+    },
+    InjectQueue: () => () => {},
+  }),
+  { virtual: true },
+);
 
 import { QueryProcessorService } from './services/query-processor.service';
 import { LocationRankingService } from './services/location-ranking.service';

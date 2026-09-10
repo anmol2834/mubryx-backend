@@ -1,0 +1,258 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { AuditLogService } from './audit-log.service';
+import {
+  CreateCategoryDto,
+  UpdateCategoryDto,
+  CreateServiceDto,
+  UpdateServiceDto,
+} from '../dto/admin-catalog.dto';
+import { AdminServicesQueryDto } from '../dto/admin-query.dto';
+import { Prisma } from '../../../generated/prisma/client';
+
+@Injectable()
+export class AdminCatalogService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
+
+  async getCategories() {
+    return this.prisma.category.findMany({
+      orderBy: { displayOrder: 'asc' },
+      include: {
+        _count: { select: { Service: true } },
+      },
+    });
+  }
+
+  async createCategory(
+    dto: CreateCategoryDto,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const category = await this.prisma.category.create({
+      data: {
+        name: dto.name,
+        slug: dto.slug,
+        description: dto.description || null,
+        icon: dto.icon || null,
+        image: dto.image || null,
+        placement: dto.placement || 'NONE',
+        displayOrder: dto.displayOrder ?? 0,
+        updatedAt: new Date(),
+      },
+    });
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_CATEGORY_CREATE',
+      resourceType: 'CATEGORY',
+      resourceId: category.id,
+      details: { name: category.name, slug: category.slug },
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return category;
+  }
+
+  async updateCategory(
+    id: string,
+    dto: UpdateCategoryDto,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const existing = await this.prisma.category.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Category with ID "${id}" not found`);
+    }
+
+    const updated = await this.prisma.category.update({
+      where: { id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name }),
+        ...(dto.description !== undefined && { description: dto.description }),
+        ...(dto.icon !== undefined && { icon: dto.icon }),
+        ...(dto.image !== undefined && { image: dto.image }),
+        ...(dto.placement !== undefined && { placement: dto.placement }),
+        ...(dto.displayOrder !== undefined && { displayOrder: dto.displayOrder }),
+        updatedAt: new Date(),
+      },
+    });
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_CATEGORY_UPDATE',
+      resourceType: 'CATEGORY',
+      resourceId: id,
+      details: dto,
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return updated;
+  }
+
+  async getServices(query: AdminServicesQueryDto) {
+    const page = Math.max(1, query.page || 1);
+    const limit = Math.min(100, Math.max(1, query.limit || 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.ServiceWhereInput = {};
+
+    if (query.categoryId) {
+      where.categoryId = query.categoryId;
+    }
+
+    if (query.isActive !== undefined) {
+      where.isActive = query.isActive === 'true';
+    }
+
+    if (query.search && query.search.trim().length > 0) {
+      const s = query.search.trim();
+      where.OR = [
+        { title: { contains: s, mode: 'insensitive' } },
+        { description: { contains: s, mode: 'insensitive' } },
+      ];
+    }
+
+    const [total, items] = await Promise.all([
+      this.prisma.service.count({ where }),
+      this.prisma.service.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          Category: { select: { id: true, name: true, slug: true } },
+          _count: { select: { bookingItems: true, reviews: true } },
+        },
+      }),
+    ]);
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  async createService(
+    dto: CreateServiceDto,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const service = await this.prisma.service.create({
+      data: {
+        categoryId: dto.categoryId,
+        title: dto.title,
+        description: dto.description,
+        price: dto.price,
+        discountPrice: dto.discountPrice ?? null,
+        duration: dto.duration || '45 mins',
+        features: dto.features || [],
+        isActive: dto.isActive ?? true,
+        isPopular: dto.isPopular ?? false,
+        image: dto.image || null,
+        updatedAt: new Date(),
+      },
+      include: { Category: true },
+    });
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_SERVICE_CREATE',
+      resourceType: 'SERVICE',
+      resourceId: service.id,
+      details: { title: service.title, price: service.price },
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return service;
+  }
+
+  async updateService(
+    id: string,
+    dto: UpdateServiceDto,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const existing = await this.prisma.service.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Service with ID "${id}" not found`);
+    }
+
+    const updated = await this.prisma.service.update({
+      where: { id },
+      data: {
+        ...(dto.categoryId !== undefined && { categoryId: dto.categoryId }),
+        ...(dto.title !== undefined && { title: dto.title }),
+        ...(dto.description !== undefined && { description: dto.description }),
+        ...(dto.price !== undefined && { price: dto.price }),
+        ...(dto.discountPrice !== undefined && { discountPrice: dto.discountPrice }),
+        ...(dto.duration !== undefined && { duration: dto.duration }),
+        ...(dto.features !== undefined && { features: dto.features }),
+        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+        ...(dto.isPopular !== undefined && { isPopular: dto.isPopular }),
+        ...(dto.image !== undefined && { image: dto.image }),
+        updatedAt: new Date(),
+      },
+      include: { Category: true },
+    });
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_SERVICE_UPDATE',
+      resourceType: 'SERVICE',
+      resourceId: id,
+      details: dto,
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return updated;
+  }
+
+  async deleteService(
+    id: string,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const existing = await this.prisma.service.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Service with ID "${id}" not found`);
+    }
+
+    // Safe soft-delete: deactivate service rather than hard delete if it has bookings
+    const updated = await this.prisma.service.update({
+      where: { id },
+      data: { isActive: false, updatedAt: new Date() },
+    });
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_SERVICE_DEACTIVATE',
+      resourceType: 'SERVICE',
+      resourceId: id,
+      details: { title: existing.title },
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return { success: true, message: 'Service successfully deactivated' };
+  }
+}

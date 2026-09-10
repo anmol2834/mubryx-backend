@@ -54,11 +54,14 @@ export class AuthController {
   }
 
   @Post('logout')
-  async logout(@Headers('authorization') authHeader: string) {
-    // Client sends accessToken as Bearer in Authorization header.
-    // We simply return success — token invalidation via DB session
-    // happens server-side when the refresh token is rotated/expired.
-    // The client clears tokens locally on logout regardless.
+  async logout(
+    @Body() body: { refreshToken?: string; token?: string } | undefined,
+    @Headers('x-refresh-token') refreshHeader: string,
+  ) {
+    const token = body?.refreshToken || body?.token || refreshHeader;
+    if (token) {
+      await this.authService.logout(token);
+    }
     return { message: 'Logged out successfully' };
   }
 }

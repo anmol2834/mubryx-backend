@@ -74,12 +74,50 @@ async function bootstrap() {
     },
   });
 
-  const corsOrigins = configService.get<string>('CORS_ORIGIN')?.split(',') || [
-    '*',
-  ];
+  const rawCorsOrigins = configService.get<string>('CORS_ORIGIN');
+  const configuredOrigins = rawCorsOrigins
+    ? rawCorsOrigins.split(',').map((o) => o.trim()).filter(Boolean)
+    : [];
+
+  const trustedOrigins = [
+    'http://localhost:3000',
+    'http://localhost:3001',
+    'http://localhost:3002',
+    'http://localhost:5173',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:3001',
+    'http://127.0.0.1:3002',
+    ...configuredOrigins,
+  ].filter(Boolean);
+
   app.enableCors({
-    origin: corsOrigins.includes('*') ? '*' : corsOrigins,
+    origin: (origin, callback) => {
+      // Allow non-browser agents (mobile apps, server-to-server, curl)
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (
+        trustedOrigins.includes(origin) ||
+        (process.env.NODE_ENV !== 'production' &&
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
+      ) {
+        return callback(null, true);
+      }
+      return callback(
+        new Error(`CORS policy does not allow access from origin: ${origin}`),
+        false,
+      );
+    },
     credentials: true,
+    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-request-id',
+      'x-refresh-token',
+      'x-access-token',
+      'Accept',
+    ],
   });
 
   const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';

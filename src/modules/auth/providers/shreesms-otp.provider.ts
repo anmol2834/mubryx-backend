@@ -17,9 +17,7 @@ export class ShreeSmsOtpProvider implements OtpProvider {
   private readonly baseUrl: string;
 
   constructor(private readonly config: ConfigService) {
-    this.apiKey =
-      this.config.get<string>('SHREESMS_API_KEY') ||
-      'Sxc4Fe2Yn9Bkhw65tFhmWUByd8';
+    this.apiKey = this.config.get<string>('SHREESMS_API_KEY') || '';
     this.senderId = this.config.get<string>('SHREESMS_SENDER_ID') || 'MUBRYX';
     this.entityId =
       this.config.get<string>('SHREESMS_ENTITY_ID') || '1701176910804995763';

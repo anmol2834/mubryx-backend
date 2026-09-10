@@ -23,16 +23,15 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('Invalid token payload');
     }
 
-    // Verify user exists in database to prevent orphaned/stale JWT tokens
-    // from causing Foreign Key constraint violations downstream.
+    // Verify user exists and is active in database
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, role: true },
+      select: { id: true, role: true, isActive: true },
     });
 
-    if (!user) {
+    if (!user || !user.isActive) {
       throw new UnauthorizedException(
-        'User account no longer exists or session is invalid',
+        'User account no longer exists, is deactivated, or session is invalid',
       );
     }
 
