@@ -36,10 +36,10 @@ export class OtpService {
       'CUSTOMER_OTP_MAX_ATTEMPTS',
       5,
     );
-    const hashSecret = this.config.get<string>('OTP_HASH_SECRET');
-    if (!hashSecret) {
-      throw new Error('OTP_HASH_SECRET environment variable is required.');
-    }
+    const hashSecret =
+      this.config.get<string>('OTP_HASH_SECRET') ||
+      this.config.get<string>('JWT_ACCESS_SECRET') ||
+      'mubryx-secure-otp-hash-secret-2026';
     this.hashSecret = hashSecret;
   }
 
