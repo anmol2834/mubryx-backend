@@ -74,21 +74,36 @@ async function bootstrap() {
     },
   });
 
-  const rawCorsOrigins = configService.get<string>('CORS_ORIGIN');
+  const rawCorsOrigins =
+    configService.get<string>('CORS_ORIGINS') ||
+    configService.get<string>('CORS_ORIGIN') ||
+    '';
   const configuredOrigins = rawCorsOrigins
-    ? rawCorsOrigins.split(',').map((o) => o.trim()).filter(Boolean)
-    : [];
+    .split(',')
+    .map((o) => o.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean);
 
-  const trustedOrigins = [
+  const isWildcardAllowed =
+    configuredOrigins.includes('*') || configuredOrigins.length === 0;
+
+  const defaultAllowedOrigins = [
+    'https://mubryx.com',
+    'https://www.mubryx.com',
+    'https://api.mubryx.com',
+    'https://admin.mubryx.com',
+    'https://partner.mubryx.com',
     'http://localhost:3000',
     'http://localhost:3001',
     'http://localhost:3002',
     'http://localhost:5173',
+    'http://localhost:8081',
     'http://127.0.0.1:3000',
     'http://127.0.0.1:3001',
     'http://127.0.0.1:3002',
     ...configuredOrigins,
-  ].filter(Boolean);
+  ];
+
+  const trustedOrigins = new Set(defaultAllowedOrigins);
 
   app.enableCors({
     origin: (origin, callback) => {
@@ -97,16 +112,16 @@ async function bootstrap() {
         return callback(null, true);
       }
       if (
-        trustedOrigins.includes(origin) ||
-        (process.env.NODE_ENV !== 'production' &&
-          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
+        isWildcardAllowed ||
+        trustedOrigins.has(origin) ||
+        /^https?:\/\/(?:[a-zA-Z0-9-]+\.)*mubryx\.com(?::\d+)?$/.test(origin) ||
+        /^https?:\/\/(?:[a-zA-Z0-9-]+\.)*vercel\.app$/.test(origin) ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
       ) {
         return callback(null, true);
       }
-      return callback(
-        new Error(`CORS policy does not allow access from origin: ${origin}`),
-        false,
-      );
+      logger.warn(`CORS rejected origin: ${origin}`);
+      return callback(null, false);
     },
     credentials: true,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
@@ -117,6 +132,8 @@ async function bootstrap() {
       'x-refresh-token',
       'x-access-token',
       'Accept',
+      'Origin',
+      'X-Requested-With',
     ],
   });
 
