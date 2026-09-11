@@ -81,7 +81,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     this.logger.log('Redis disconnected');
   }
 
+  isReady(): boolean {
+    return Boolean(this.client && this.client.status === 'ready');
+  }
+
   async get(key: string): Promise<string | null> {
+    if (!this.isReady()) return null;
     try {
       return await this.client.get(key);
     } catch {
@@ -91,6 +96,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async mget(...keys: string[]): Promise<(string | null)[]> {
     if (!keys || keys.length === 0) return [];
+    if (!this.isReady()) return new Array(keys.length).fill(null);
     try {
       return await this.client.mget(...keys);
     } catch {
@@ -99,6 +105,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
+    if (!this.isReady()) return;
     try {
       if (ttlSeconds) {
         await this.client.set(key, value, 'EX', ttlSeconds);

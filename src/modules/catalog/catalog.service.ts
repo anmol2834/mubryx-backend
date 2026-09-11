@@ -178,7 +178,7 @@ export class CatalogService {
    * High-speed cached endpoint with safe fallback.
    */
   async getCatalog() {
-    const cacheKey = 'catalog:unified_v2';
+    const cacheKey = 'catalog:unified_v3';
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
@@ -197,6 +197,10 @@ export class CatalogService {
           parent: {
             select: { id: true, name: true, slug: true, placement: true },
           },
+          subCategories: {
+            where: { isActive: true },
+            orderBy: { displayOrder: 'asc' },
+          },
         },
         orderBy: { displayOrder: 'asc' },
       }),
@@ -209,6 +213,12 @@ export class CatalogService {
           },
           parent: {
             select: { id: true, title: true, categoryId: true },
+          },
+          subCategory: {
+            select: { id: true, name: true, slug: true, image: true },
+          },
+          Category: {
+            select: { id: true, name: true, slug: true },
           },
         },
         orderBy: { title: 'asc' },
@@ -268,6 +278,10 @@ export class CatalogService {
             },
           },
         },
+        subCategories: {
+          where: { isActive: true },
+          orderBy: { displayOrder: 'asc' },
+        },
         parent: {
           select: { id: true, name: true, slug: true, placement: true },
         },
@@ -289,7 +303,7 @@ export class CatalogService {
   }
 
   /**
-   * Fetch single category by ID or slug with dynamic service stats and children/parent hierarchy
+   * Fetch single category by ID or slug with dynamic service stats, subcategories, and hierarchy
    */
   async getCategoryByIdOrSlug(idOrSlug: string) {
     const slugAliases: Record<string, string> = {
@@ -307,6 +321,16 @@ export class CatalogService {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }, { slug: resolved }],
       },
       include: {
+        subCategories: {
+          where: { isActive: true },
+          orderBy: { displayOrder: 'asc' },
+          include: {
+            services: {
+              where: { isActive: true },
+              orderBy: { price: 'asc' },
+            },
+          },
+        },
         Service: {
           where: { isActive: true, parentId: null },
           include: {
@@ -336,10 +360,171 @@ export class CatalogService {
   }
 
   /**
+   * Fetch subcategories with optional filters (categoryId, vertical, search, isActive)
+   */
+  async getSubCategories(params?: {
+    categoryId?: string;
+    vertical?: string;
+    search?: string;
+    isActive?: boolean;
+    page?: number;
+    limit?: number;
+  }) {
+    const isPaginated = params?.page !== undefined || params?.limit !== undefined;
+    const page = Math.max(1, params?.page ? Number(params.page) : 1);
+    const limit = Math.min(
+      50,
+      Math.max(1, params?.limit ? Number(params.limit) : 6),
+    );
+    const skip = (page - 1) * limit;
+
+    const cacheKey = `catalog:subcategories:${params?.categoryId || 'all'}:${params?.vertical || 'all'}:${params?.search || ''}:${isPaginated ? `${page}:${limit}` : 'all'}`;
+
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis read fallback to DB
+    }
+
+    const where: any = {};
+    if (params?.isActive !== undefined) {
+      where.isActive = params.isActive;
+    } else {
+      where.isActive = true;
+    }
+
+    if (params?.categoryId) {
+      where.OR = [
+        { categoryId: params.categoryId },
+        { category: { slug: params.categoryId } },
+      ];
+    }
+
+    if (params?.vertical) {
+      where.vertical = params.vertical;
+    }
+
+    if (params?.search) {
+      where.name = { contains: params.search, mode: 'insensitive' };
+    }
+
+    if (isPaginated) {
+      const [total, rawSubCategories] = await Promise.all([
+        this.prisma.subCategory.count({ where }),
+        this.prisma.subCategory.findMany({
+          where,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            categoryId: true,
+            name: true,
+            slug: true,
+            description: true,
+            image: true,
+            icon: true,
+            iconBg: true,
+            iconColor: true,
+            bgColor: true,
+            displayOrder: true,
+            isActive: true,
+            vertical: true,
+            pricingSource: true,
+            notes: true,
+            metadata: true,
+            parentId: true,
+            category: {
+              select: { id: true, name: true, slug: true, placement: true },
+            },
+          },
+          orderBy: { displayOrder: 'asc' },
+        }),
+      ]);
+
+      const totalPages = Math.ceil(total / limit);
+      const hasNextPage = page < totalPages;
+
+      const responsePayload = {
+        data: rawSubCategories,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages,
+          hasNextPage,
+        },
+      };
+
+      try {
+        await this.redis.set(cacheKey, JSON.stringify(responsePayload), 3600);
+      } catch {
+        // Ignore Redis write errors
+      }
+
+      return responsePayload;
+    }
+
+    const subCategories = await this.prisma.subCategory.findMany({
+      where,
+      include: {
+        category: {
+          select: { id: true, name: true, slug: true, placement: true },
+        },
+      },
+      orderBy: { displayOrder: 'asc' },
+    });
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(subCategories), 3600);
+    } catch {
+      // Ignore Redis write errors
+    }
+
+    return subCategories;
+  }
+
+  /**
+   * Fetch single subcategory by ID or slug with nested active services and dynamic review stats
+   */
+  async getSubCategoryByIdOrSlug(idOrSlug: string) {
+    const subCategory = await this.prisma.subCategory.findFirst({
+      where: {
+        OR: [{ id: idOrSlug }, { slug: idOrSlug }],
+      },
+      include: {
+        category: {
+          select: { id: true, name: true, slug: true, placement: true },
+        },
+        services: {
+          where: { isActive: true },
+          orderBy: { price: 'asc' },
+        },
+      },
+    });
+
+    if (!subCategory) {
+      throw new NotFoundException(`SubCategory '${idOrSlug}' not found`);
+    }
+
+    const enrichedServices = await this.attachServiceStats(
+      subCategory.services || [],
+    );
+
+    return {
+      ...subCategory,
+      services: enrichedServices,
+    };
+  }
+
+  /**
    * Fetch active services with optional filters, pagination, Redis caching, and real dynamic stats
    */
   async getServices(params: {
     categoryId?: string;
+    subCategoryId?: string;
     parentId?: string;
     search?: string;
     isPopular?: boolean;
@@ -353,7 +538,7 @@ export class CatalogService {
     );
     const skip = (page - 1) * limit;
 
-    const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
+    const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.subCategoryId || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
 
     try {
       const cached = await this.redis.get(cacheKey);
@@ -370,6 +555,13 @@ export class CatalogService {
       where.OR = [
         { categoryId: params.categoryId },
         { Category: { slug: params.categoryId } },
+      ];
+    }
+
+    if (params.subCategoryId) {
+      where.OR = [
+        { subCategoryId: params.subCategoryId },
+        { subCategory: { slug: params.subCategoryId } },
       ];
     }
 
@@ -395,6 +587,9 @@ export class CatalogService {
         include: {
           Category: {
             select: { id: true, name: true, slug: true },
+          },
+          subCategory: {
+            select: { id: true, name: true, slug: true, image: true },
           },
           subServices: {
             where: { isActive: true },
@@ -439,6 +634,9 @@ export class CatalogService {
       where: { id },
       include: {
         Category: true,
+        subCategory: {
+          select: { id: true, name: true, slug: true, image: true },
+        },
         parent: {
           select: { id: true, title: true, categoryId: true },
         },

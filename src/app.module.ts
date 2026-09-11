@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+﻿import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 import { envValidationSchema } from './config/env.validation';
@@ -54,6 +54,10 @@ import configuration from './config/configuration';
             'req.body.otp',
             'req.body.refreshToken',
             'req.body.accessToken',
+            'req.body.secret',
+            'req.body.razorpay_signature',
+            'res.body.accessToken',
+            'res.body.refreshToken',
           ],
           censor: '[REDACTED]',
         },

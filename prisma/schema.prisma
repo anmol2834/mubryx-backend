@@ -231,7 +231,7 @@ model Category {
   image             String?
   description       String?
   createdAt         DateTime            @default(now())
-  updatedAt         DateTime
+  updatedAt         DateTime            @updatedAt
   bgColor           String?
   displayOrder      Int                 @default(0)
   iconBg            String?
@@ -240,6 +240,7 @@ model Category {
   parentId          String?
   parent            Category?           @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
   children          Category[]          @relation("CategoryHierarchy")
+  subCategories     SubCategory[]
   Service           Service[]
   technicianProfiles TechnicianProfile[] @relation("TechnicianSkills")
 
@@ -247,9 +248,44 @@ model Category {
   @@index([parentId])
 }
 
+model SubCategory {
+  id            String       @id @default(cuid())
+  categoryId    String
+  name          String
+  slug          String       @unique
+  description   String?
+  image         String?
+  icon          String?
+  iconBg        String?
+  iconColor     String?
+  bgColor       String?
+  displayOrder  Int          @default(0)
+  isActive      Boolean      @default(true)
+  vertical      String?
+  pricingSource String?
+  notes         String?
+  metadata      Json?
+  parentId      String?
+  parent        SubCategory?  @relation("SubCategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children      SubCategory[] @relation("SubCategoryHierarchy")
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  category      Category     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  services      Service[]
+
+  @@index([categoryId])
+  @@index([displayOrder])
+  @@index([isActive])
+  @@index([categoryId, isActive])
+  @@index([slug])
+  @@map("sub_categories")
+}
+
 model Service {
   id            String        @id @default(cuid())
   categoryId    String
+  subCategoryId String?
   title         String
   description   String
   price         Float
@@ -260,7 +296,7 @@ model Service {
   image         String?
   features      String[]      @default([])
   createdAt     DateTime      @default(now())
-  updatedAt     DateTime
+  updatedAt     DateTime      @updatedAt
   iconBg        String?
   iconColor     String?
   isActive      Boolean       @default(true)
@@ -273,16 +309,20 @@ model Service {
   parent        Service?      @relation("ServiceHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
   subServices   Service[]     @relation("ServiceHierarchy")
   Category      Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  subCategory   SubCategory?  @relation(fields: [subCategoryId], references: [id], onDelete: SetNull)
   cartItems     CartItem[]
   bookingItems  BookingItem[]
   reviews       Review[]
 
   @@index([categoryId])
+  @@index([subCategoryId])
   @@index([parentId])
   @@index([isActive])
   @@index([categoryId, isActive])
+  @@index([subCategoryId, isActive])
   @@index([isPopular, isActive])
 }
+
 
 enum CartStatus {
   ACTIVE

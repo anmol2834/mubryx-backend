@@ -43,9 +43,39 @@ export class CatalogController {
   }
 
   @Public()
+  @Get('subcategories')
+  async getSubCategories(
+    @Query('categoryId') categoryId?: string,
+    @Query('categorySlug') categorySlug?: string,
+    @Query('vertical') vertical?: string,
+    @Query('search') search?: string,
+    @Query('isActive') isActive?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.catalogService.getSubCategories({
+      categoryId: categoryId || categorySlug,
+      vertical,
+      search,
+      isActive: isActive !== undefined ? isActive === 'true' : undefined,
+      page: page ? parseInt(page, 10) : undefined,
+      limit: limit ? parseInt(limit, 10) : undefined,
+    });
+  }
+
+  @Public()
+  @Get('subcategories/:idOrSlug')
+  async getSubCategoryByIdOrSlug(@Param('idOrSlug') idOrSlug: string) {
+    return this.catalogService.getSubCategoryByIdOrSlug(idOrSlug);
+  }
+
+  @Public()
   @Get('services')
   async getServices(
     @Query('categoryId') categoryId?: string,
+    @Query('categorySlug') categorySlug?: string,
+    @Query('subCategoryId') subCategoryId?: string,
+    @Query('subCategorySlug') subCategorySlug?: string,
     @Query('parentId') parentId?: string,
     @Query('search') search?: string,
     @Query('isPopular') isPopular?: string,
@@ -53,7 +83,8 @@ export class CatalogController {
     @Query('limit') limit?: string,
   ) {
     return this.catalogService.getServices({
-      categoryId,
+      categoryId: categoryId || categorySlug,
+      subCategoryId: subCategoryId || subCategorySlug,
       parentId,
       search,
       isPopular: isPopular === 'true',

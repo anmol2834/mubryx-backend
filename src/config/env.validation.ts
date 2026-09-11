@@ -8,7 +8,9 @@ export const envValidationSchema = Joi.object({
 
   DATABASE_URL: Joi.string().uri().required(),
 
-  REDIS_URL: Joi.string().uri().required(),
+  REDIS_URL: Joi.alternatives()
+    .try(Joi.string().uri(), Joi.string().valid('mock'))
+    .required(),
 
   JWT_ACCESS_SECRET: Joi.string().min(32).required(),
   JWT_REFRESH_SECRET: Joi.string().min(32).required(),
