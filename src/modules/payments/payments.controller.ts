@@ -1,10 +1,9 @@
-import {
+﻿import {
   Controller,
   Post,
   Body,
   UseGuards,
   BadRequestException,
-  InternalServerErrorException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
@@ -35,24 +34,20 @@ export class PaymentsController {
     const currency = body.currency || 'INR';
     const receipt = body.receipt || `receipt_${Date.now()}`;
 
-    try {
-      const order = await this.paymentsService.createOrder(
-        body.amount,
-        currency,
-        receipt,
-        body.notes,
-      );
-      return {
-        success: true,
-        order_id: order.id,
-        amount: order.amount,
-        currency: order.currency,
-      };
-    } catch (error: any) {
-      throw new InternalServerErrorException(
-        error?.message || 'Failed to create order',
-      );
-    }
+    // Let exceptions propagate to GlobalExceptionFilter for consistent
+    // error responses and proper stack-trace logging.
+    const order = await this.paymentsService.createOrder(
+      body.amount,
+      currency,
+      receipt,
+      body.notes,
+    );
+
+    return {
+      order_id: order.id,
+      amount: order.amount,
+      currency: order.currency,
+    };
   }
 
   @Post('verify-payment')
@@ -84,7 +79,6 @@ export class PaymentsController {
     }
 
     return {
-      success: true,
       message: 'Payment verified successfully',
     };
   }

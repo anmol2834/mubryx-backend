@@ -1,4 +1,4 @@
-import {
+﻿import {
   Controller,
   Post,
   Body,
@@ -45,8 +45,7 @@ export class WalletController {
     );
 
     return {
-      success: true,
-      message: `Successfully recharged ₹${body.amount}`,
+      message: `Successfully recharged ${body.amount}`,
       wallet: updatedWallet,
     };
   }

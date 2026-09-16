@@ -1,4 +1,4 @@
-import {
+﻿import {
   ExceptionFilter,
   Catch,
   ArgumentsHost,
@@ -109,11 +109,23 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       );
     }
 
-    // Log all server errors with full context
+    // Log all server errors (5xx) with full stack trace
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR && exception instanceof Error) {
       this.logger.error(
         '[' + requestId + '] ' + method + ' ' + url + ' -> ' + status + ' ' + errorCode + ': ' + exception.message,
         exception.stack,
+      );
+    }
+
+    // Log client errors (4xx) at warn level for operational visibility.
+    // Excludes 404s on health/readiness probes and favicon to reduce noise.
+    if (
+      status >= 400 &&
+      status < 500 &&
+      !(status === HttpStatus.NOT_FOUND && /^\/(health|favicon)/.test(url))
+    ) {
+      this.logger.warn(
+        '[' + requestId + '] ' + method + ' ' + url + ' -> ' + status + ' ' + errorCode + ': ' + message,
       );
     }
 
