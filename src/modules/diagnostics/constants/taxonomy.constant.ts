@@ -222,3 +222,26 @@ export function validateTaxonomyCompatibility(
   return { isValid: true };
 }
 
+export const COMMON_ROOT_CAUSES: TaxonomyCatalogItem[] = [
+  { code: 'NORMAL_WEAR_AND_TEAR', label: 'Normal Wear & Tear / Aging' },
+  { code: 'MAINTENANCE_NEGLECT_DIRT_ACCUMULATION', label: 'Dirt Accumulation / Lack of Service' },
+  { code: 'INSTALLATION_WORKMANSHIP_DEFECT', label: 'Improper Installation / Flare Fitting' },
+  { code: 'POWER_SURGE_ELECTRICAL_SPIKE', label: 'Voltage Spike / Surge' },
+  { code: 'ENVIRONMENTAL_CORROSION', label: 'Corrosive Environment / Rust' },
+  { code: 'WATER_QUALITY_HARD_WATER_SCALE', label: 'Hard Water Scaling / Mineral Deposits' },
+  { code: 'MANUFACTURING_MATERIAL_DEFECT', label: 'Factory / Material Defect' },
+  { code: 'PEST_RODENT_DAMAGE', label: 'Rodent / Pest Damage' },
+  { code: 'UNKNOWN_INCONCLUSIVE', label: 'Unknown / Inconclusive' },
+];
+
+export const COMMON_RESOLUTIONS: TaxonomyCatalogItem[] = [
+  { code: 'PART_REPLACED', label: 'Replaced Defective Spare Part' },
+  { code: 'REFRIGERANT_LEAK_FIX_AND_CHARGED', label: 'Leak Repaired + Gas Top-up/Charge' },
+  { code: 'REPAIRED_COMPONENT_ON_SITE', label: 'On-site Component Repair / Soldering' },
+  { code: 'CLEANED_AND_SERVICED', label: 'Deep Cleaning / Servicing' },
+  { code: 'CALIBRATED_ADJUSTED', label: 'Calibrated / Tightened Adjustments' },
+  { code: 'CUSTOMER_DECLINED_REPAIR', label: 'Customer Declined Proposed Repair' },
+  { code: 'REPAIR_NOT_FEASIBLE_RECOMMEND_REPLACEMENT', label: 'Uneconomical / Recommend Replacement' },
+  { code: 'TEMPORARY_STABILIZATION', label: 'Temporary Stabilization' },
+];
+

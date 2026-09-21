@@ -63,7 +63,12 @@ async function run() {
   let redis: Redis | null = null;
   if (process.env.REDIS_URL) {
     try {
-      redis = new Redis(process.env.REDIS_URL, { lazyConnect: true });
+      redis = new Redis(process.env.REDIS_URL, {
+        lazyConnect: true,
+        maxRetriesPerRequest: 1,
+        retryStrategy: () => null,
+      });
+      redis.on('error', () => {});
       await redis.connect();
       console.log('Connected to Redis for cache invalidation.');
     } catch (err: any) {
@@ -148,6 +153,7 @@ async function run() {
         update: {
           name: sc.name,
           description: sc.description,
+          image: sc.image,
           vertical: sc.vertical,
           displayOrder: sc.displayOrder,
           isActive: sc.isActive,

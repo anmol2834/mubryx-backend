@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from './audit-log.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 import {
   CreateCategoryDto,
   UpdateCategoryDto,
@@ -15,7 +16,20 @@ export class AdminCatalogService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
+    private readonly redis: RedisService,
   ) {}
+
+  private async invalidateCatalogCache(serviceId?: string): Promise<void> {
+    try {
+      await this.redis.del('catalog:home_v2', 'catalog:unified_v3');
+      await this.redis.delByPattern('catalog:*');
+      if (serviceId) {
+        await this.redis.del(`service:stats:${serviceId}`);
+      }
+    } catch {
+      // Non-blocking
+    }
+  }
 
   async getCategories() {
     return this.prisma.category.findMany({
@@ -83,6 +97,8 @@ export class AdminCatalogService {
         updatedAt: new Date(),
       },
     });
+
+    await this.invalidateCatalogCache();
 
     await this.auditLogService.log({
       userId: adminUserId,
@@ -167,6 +183,8 @@ export class AdminCatalogService {
       include: { Category: true },
     });
 
+    await this.invalidateCatalogCache();
+
     await this.auditLogService.log({
       userId: adminUserId,
       action: 'ADMIN_SERVICE_CREATE',
@@ -211,6 +229,16 @@ export class AdminCatalogService {
       include: { Category: true },
     });
 
+    if (dto.isActive !== undefined) {
+      // Also propagate active status to any child sub-services
+      await this.prisma.service.updateMany({
+        where: { parentId: id },
+        data: { isActive: dto.isActive, updatedAt: new Date() },
+      }).catch(() => {});
+    }
+
+    await this.invalidateCatalogCache(id);
+
     await this.auditLogService.log({
       userId: adminUserId,
       action: 'ADMIN_SERVICE_UPDATE',
@@ -241,6 +269,13 @@ export class AdminCatalogService {
       where: { id },
       data: { isActive: false, updatedAt: new Date() },
     });
+
+    await this.prisma.service.updateMany({
+      where: { parentId: id },
+      data: { isActive: false, updatedAt: new Date() },
+    }).catch(() => {});
+
+    await this.invalidateCatalogCache(id);
 
     await this.auditLogService.log({
       userId: adminUserId,
