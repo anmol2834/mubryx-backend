@@ -82,11 +82,18 @@ export class CatalogController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
+    const cleanCategoryId = categoryId?.trim() || undefined;
+    const cleanCategorySlug = categorySlug?.trim() || undefined;
+    const cleanSubCategoryId = subCategoryId?.trim() || undefined;
+    const cleanSubCategorySlug = subCategorySlug?.trim() || undefined;
+
     return this.catalogService.getServices({
-      categoryId: categoryId || categorySlug,
-      subCategoryId: subCategoryId || subCategorySlug,
-      parentId,
-      search,
+      categoryId: cleanCategoryId,
+      categorySlug: cleanCategorySlug,
+      subCategoryId: cleanSubCategoryId,
+      subCategorySlug: cleanSubCategorySlug,
+      parentId: parentId?.trim() || undefined,
+      search: search?.trim() || undefined,
       isPopular: isPopular === 'true',
       page: page ? parseInt(page, 10) : undefined,
       limit: limit ? parseInt(limit, 10) : undefined,

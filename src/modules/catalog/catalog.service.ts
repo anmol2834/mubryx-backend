@@ -524,7 +524,9 @@ export class CatalogService {
    */
   async getServices(params: {
     categoryId?: string;
+    categorySlug?: string;
     subCategoryId?: string;
+    subCategorySlug?: string;
     parentId?: string;
     search?: string;
     isPopular?: boolean;
@@ -538,7 +540,10 @@ export class CatalogService {
     );
     const skip = (page - 1) * limit;
 
-    const cacheKey = `catalog:services:${params.categoryId || 'all'}:${params.subCategoryId || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
+    const effectiveCategory = (params.categoryId || params.categorySlug || '').trim();
+    const effectiveSubCategory = (params.subCategoryId || params.subCategorySlug || '').trim();
+
+    const cacheKey = `catalog:services:${effectiveCategory || 'all'}:${effectiveSubCategory || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
 
     try {
       const cached = await this.redis.get(cacheKey);
@@ -551,18 +556,30 @@ export class CatalogService {
 
     const where: any = { isActive: true };
 
-    if (params.categoryId) {
-      where.OR = [
-        { categoryId: params.categoryId },
-        { Category: { slug: params.categoryId } },
-      ];
+    const andConditions: any[] = [];
+
+    if (effectiveCategory) {
+      andConditions.push({
+        OR: [
+          { categoryId: effectiveCategory },
+          { Category: { slug: effectiveCategory } },
+          { Category: { id: effectiveCategory } },
+        ],
+      });
     }
 
-    if (params.subCategoryId) {
-      where.OR = [
-        { subCategoryId: params.subCategoryId },
-        { subCategory: { slug: params.subCategoryId } },
-      ];
+    if (effectiveSubCategory) {
+      andConditions.push({
+        OR: [
+          { subCategoryId: effectiveSubCategory },
+          { subCategory: { slug: effectiveSubCategory } },
+          { subCategory: { id: effectiveSubCategory } },
+        ],
+      });
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     if (params.parentId) {

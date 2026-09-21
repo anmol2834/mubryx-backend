@@ -66,6 +66,32 @@ async function bootstrap() {
   await app.register(fastifyStatic as any, {
     root: join(__dirname, '..', 'public'),
     prefix: '/public/', // Serves as /public/checkout.html
+    maxAge: '30d',
+  });
+
+  // Register static serving for images at /images/, /api/images/, and /api/v1/images/
+  await app.register(fastifyStatic as any, {
+    root: join(__dirname, '..', 'public', 'images'),
+    prefix: '/images/',
+    decorateReply: false,
+    maxAge: '30d',
+    immutable: true,
+  });
+
+  await app.register(fastifyStatic as any, {
+    root: join(__dirname, '..', 'public', 'images'),
+    prefix: '/api/images/',
+    decorateReply: false,
+    maxAge: '30d',
+    immutable: true,
+  });
+
+  await app.register(fastifyStatic as any, {
+    root: join(__dirname, '..', 'public', 'images'),
+    prefix: '/api/v1/images/',
+    decorateReply: false,
+    maxAge: '30d',
+    immutable: true,
   });
 
   await app.register(fastifyMultipart as any, {
