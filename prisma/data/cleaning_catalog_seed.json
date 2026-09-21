@@ -6,7 +6,7 @@
       "name": "Full Home Cleaning",
       "slug": "full-home-cleaning",
       "description": "Whole-home, apartment and bungalow cleaning",
-      "image": null,
+      "image": "/images/cleaning/full-home-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 1,
       "isActive": true,
@@ -15,7 +15,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "full-home-cleaning",
+        "imageFile": "full-home-cleaning.webp"
       }
     },
     {
@@ -24,7 +26,7 @@
       "name": "Sofa Cleaning",
       "slug": "sofa-cleaning",
       "description": "Fabric, leather, sofa sets and upholstery",
-      "image": null,
+      "image": "/images/cleaning/sofa-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 2,
       "isActive": true,
@@ -33,7 +35,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "sofa-cleaning",
+        "imageFile": "sofa-cleaning.webp"
       }
     },
     {
@@ -42,7 +46,7 @@
       "name": "Bathroom Cleaning",
       "slug": "bathroom-cleaning",
       "description": "Bathroom and toilet deep cleaning",
-      "image": null,
+      "image": "/images/cleaning/bathroom-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 3,
       "isActive": true,
@@ -51,7 +55,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "bathroom-cleaning",
+        "imageFile": "bathroom-cleaning.webp"
       }
     },
     {
@@ -60,7 +66,7 @@
       "name": "Kitchen Cleaning",
       "slug": "kitchen-cleaning",
       "description": "Kitchen deep cleaning, grease and cabinet/exterior cleaning",
-      "image": null,
+      "image": "/images/cleaning/kitchen-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 4,
       "isActive": true,
@@ -69,7 +75,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "kitchen-cleaning",
+        "imageFile": "kitchen-cleaning.webp"
       }
     },
     {
@@ -78,7 +86,7 @@
       "name": "Bedroom Cleaning",
       "slug": "bedroom-cleaning",
       "description": "Bedroom surfaces, furniture and detailed cleaning",
-      "image": null,
+      "image": "/images/cleaning/bedroom-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 5,
       "isActive": true,
@@ -87,7 +95,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "bedroom-cleaning",
+        "imageFile": "bedroom-cleaning.webp"
       }
     },
     {
@@ -96,7 +106,7 @@
       "name": "Living Room Cleaning",
       "slug": "living-room-cleaning",
       "description": "Living-room furniture, floors, surfaces and detailing",
-      "image": null,
+      "image": "/images/cleaning/living-room-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 6,
       "isActive": true,
@@ -105,25 +115,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
-      }
-    },
-    {
-      "id": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "name": "Mattress & Bed Cleaning",
-      "slug": "mattress-bed-cleaning",
-      "description": "Mattress, bed frame and headboard cleaning",
-      "image": null,
-      "vertical": "CLEANING",
-      "displayOrder": 8,
-      "isActive": true,
-      "pricingSource": "Service-level pricing",
-      "notes": "Add bookable services later under this subcategory.",
-      "metadata": {
-        "vertical": "CLEANING",
-        "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "living-room-cleaning",
+        "imageFile": "living-room-cleaning.webp"
       }
     },
     {
@@ -132,7 +126,7 @@
       "name": "Window & Glass Cleaning",
       "slug": "window-glass-cleaning",
       "description": "Windows, glass doors, mirrors and glass surfaces",
-      "image": null,
+      "image": "/images/cleaning/window-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 9,
       "isActive": true,
@@ -141,7 +135,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "window-cleaning",
+        "imageFile": "window-cleaning.webp"
       }
     },
     {
@@ -150,7 +146,7 @@
       "name": "Curtain Cleaning",
       "slug": "curtain-cleaning",
       "description": "Curtain and fabric-window-treatment cleaning",
-      "image": null,
+      "image": "/images/cleaning/curtain-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 10,
       "isActive": true,
@@ -159,7 +155,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "curtain-cleaning",
+        "imageFile": "curtain-cleaning.webp"
       }
     },
     {
@@ -168,7 +166,7 @@
       "name": "Furniture Cleaning",
       "slug": "furniture-cleaning",
       "description": "Dining tables, chairs, cabinets, recliners and furniture",
-      "image": null,
+      "image": "/images/cleaning/furniture-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 11,
       "isActive": true,
@@ -177,7 +175,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "furniture-cleaning",
+        "imageFile": "furniture-cleaning.webp"
       }
     },
     {
@@ -186,7 +186,7 @@
       "name": "Floor & Tile Cleaning",
       "slug": "floor-tile-cleaning",
       "description": "Floor scrubbing, tile cleaning and grout-focused cleaning",
-      "image": null,
+      "image": "/images/cleaning/floor-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 12,
       "isActive": true,
@@ -195,7 +195,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "floor-cleaning",
+        "imageFile": "floor-cleaning.webp"
       }
     },
     {
@@ -204,7 +206,7 @@
       "name": "Balcony & Outdoor Cleaning",
       "slug": "balcony-outdoor-cleaning",
       "description": "Balconies, terraces, outdoor surfaces and railings",
-      "image": null,
+      "image": "/images/cleaning/balcony-outdoor-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 13,
       "isActive": true,
@@ -213,7 +215,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "balcony-outdoor-cleaning",
+        "imageFile": "balcony-outdoor-cleaning.webp"
       }
     },
     {
@@ -222,7 +226,7 @@
       "name": "Water Tank Cleaning",
       "slug": "water-tank-cleaning",
       "description": "Residential water-tank cleaning and sanitization",
-      "image": null,
+      "image": "/images/cleaning/watertank-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 14,
       "isActive": true,
@@ -231,7 +235,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "watertank-cleaning",
+        "imageFile": "watertank-cleaning.webp"
       }
     },
     {
@@ -240,7 +246,7 @@
       "name": "Commercial Cleaning",
       "slug": "commercial-cleaning",
       "description": "General commercial-space cleaning",
-      "image": null,
+      "image": "/images/cleaning/commercial-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 17,
       "isActive": true,
@@ -249,7 +255,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "commercial-cleaning",
+        "imageFile": "commercial-cleaning.webp"
       }
     },
     {
@@ -258,7 +266,7 @@
       "name": "Office Cleaning",
       "slug": "office-cleaning",
       "description": "Office and workplace cleaning",
-      "image": null,
+      "image": "/images/cleaning/office-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 18,
       "isActive": true,
@@ -267,7 +275,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "office-cleaning",
+        "imageFile": "office-cleaning.webp"
       }
     },
     {
@@ -276,7 +286,7 @@
       "name": "Retail & Showroom Cleaning",
       "slug": "retail-showroom-cleaning",
       "description": "Retail stores, showrooms and customer-facing spaces",
-      "image": null,
+      "image": "/images/cleaning/showroom-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 19,
       "isActive": true,
@@ -285,7 +295,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "showroom-cleaning",
+        "imageFile": "showroom-cleaning.webp"
       }
     },
     {
@@ -294,7 +306,7 @@
       "name": "Restaurant & Cafe Cleaning",
       "slug": "restaurant-cafe-cleaning",
       "description": "Dining areas, service areas and restaurant/cafe cleaning",
-      "image": null,
+      "image": "/images/cleaning/restaurant-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 20,
       "isActive": true,
@@ -303,7 +315,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "restaurant-cleaning",
+        "imageFile": "restaurant-cleaning.webp"
       }
     },
     {
@@ -312,7 +326,7 @@
       "name": "Industrial & Warehouse Cleaning",
       "slug": "industrial-warehouse-cleaning",
       "description": "Warehouse, workshop and industrial-space cleaning",
-      "image": null,
+      "image": "/images/cleaning/warehouse-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 21,
       "isActive": true,
@@ -321,7 +335,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "warehouse-cleaning",
+        "imageFile": "warehouse-cleaning.webp"
       }
     },
     {
@@ -330,7 +346,7 @@
       "name": "Event & Venue Cleaning",
       "slug": "event-venue-cleaning",
       "description": "Pre-event, post-event and venue cleaning",
-      "image": null,
+      "image": "/images/cleaning/event-cleaning.webp",
       "vertical": "CLEANING",
       "displayOrder": 23,
       "isActive": true,
@@ -339,7 +355,9 @@
       "metadata": {
         "vertical": "CLEANING",
         "pricingSource": "Service-level pricing",
-        "category": "Cleaning Services"
+        "category": "Cleaning Services",
+        "imageSlug": "event-cleaning",
+        "imageFile": "event-cleaning.webp"
       }
     }
   ],
@@ -6701,668 +6719,6 @@
         "Sink cleaning",
         "Countertop cleaning",
         "Floor cleaning"
-      ],
-      "isActive": true,
-      "isPopular": false,
-      "tag": null
-    },
-    {
-      "id": "adguzsy508hwv2z0uo95fy5f",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Single Mattress Cleaning",
-      "description": "Professional cleaning for one single-size mattress, including dry vacuuming, suitable shampooing and basic stain treatment.",
-      "price": 799,
-      "discountPrice": 649,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Pre-inspection",
-        "Dry vacuuming",
-        "Foam shampooing",
-        "Suitable stain treatment",
-        "Moisture extraction where suitable",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "ptemvu5u35j6ey0q7p5bp4ff",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Double Mattress Cleaning",
-      "description": "Deep cleaning for one double-size mattress using material-appropriate vacuuming, shampooing and stain treatment.",
-      "price": 999,
-      "discountPrice": 799,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "40-75 mins",
-      "image": null,
-      "features": [
-        "Pre-inspection",
-        "Dry vacuuming",
-        "Foam shampooing",
-        "Stain treatment",
-        "Moisture extraction where suitable",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "yvt1ob069xxf569m515ix9xg",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Queen Size Mattress Cleaning",
-      "description": "Professional cleaning for one queen-size mattress, including surface vacuuming, shampooing and suitable stain removal.",
-      "price": 1199,
-      "discountPrice": 999,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "45-90 mins",
-      "image": null,
-      "features": [
-        "Surface inspection",
-        "Dry vacuuming",
-        "Foam shampooing",
-        "Spot treatment",
-        "Extraction where suitable",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "ih021gnh1yxrpzitaty7vw27",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "King Size Mattress Cleaning",
-      "description": "Deep cleaning for one king-size mattress with vacuuming, shampooing and material-appropriate stain treatment.",
-      "price": 1399,
-      "discountPrice": 1199,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "60-100 mins",
-      "image": null,
-      "features": [
-        "Material assessment",
-        "Dry vacuuming",
-        "Foam shampooing",
-        "Stain treatment",
-        "Moisture extraction",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "xjzfpme8r9ypv5mojceuvzqj",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Cleaning - Both Sides",
-      "description": "Two-sided cleaning for a compatible mattress, subject to access, condition and drying requirements.",
-      "price": 1499,
-      "discountPrice": 1199,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "60-120 mins",
-      "image": null,
-      "features": [
-        "Both-side inspection",
-        "Vacuuming",
-        "Foam shampooing",
-        "Stain treatment",
-        "Extraction where suitable",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "dju7vcugad54et4ol3cbp88v",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Dry Vacuum Cleaning",
-      "description": "Low-moisture dry vacuuming for mattresses to remove loose dust, crumbs and surface debris.",
-      "price": 499,
-      "discountPrice": 399,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "20-40 mins",
-      "image": null,
-      "features": [
-        "Surface inspection",
-        "Dry vacuuming",
-        "Edge and seam detailing",
-        "Dust removal",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "yydx3dy67hwng3wwh7kwxw8r",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Shampoo Cleaning",
-      "description": "Foam-based mattress cleaning for compatible materials with surface dirt and common stains.",
-      "price": 899,
-      "discountPrice": 699,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Pre-vacuuming",
-        "Foam application",
-        "Gentle agitation",
-        "Suitable spot treatment",
-        "Moisture removal",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "b9bmuc4c4rua4b7q85x2eqrh",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Steam Sanitization",
-      "description": "Controlled steam treatment for compatible mattress surfaces; suitability depends on material, construction and moisture tolerance.",
-      "price": 999,
-      "discountPrice": 799,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Material assessment",
-        "Test area",
-        "Controlled steam treatment",
-        "Surface drying",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "cg2nrbdfo32gxrqnmtf4z8c0",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Hot Water Extraction Cleaning",
-      "description": "Deep extraction cleaning for compatible mattresses requiring additional moisture-based cleaning.",
-      "price": 1299,
-      "discountPrice": 999,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "45-90 mins",
-      "image": null,
-      "features": [
-        "Condition assessment",
-        "Pre-vacuuming",
-        "Pre-treatment",
-        "Controlled extraction",
-        "Moisture recovery",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": false,
-      "tag": null
-    },
-    {
-      "id": "rqblcit1ln3bik8afxu3rxva",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Stain Removal Treatment",
-      "description": "Targeted treatment for suitable food, beverage, sweat and common surface stains; complete removal is not guaranteed.",
-      "price": 499,
-      "discountPrice": 399,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Stain assessment",
-        "Test patch",
-        "Suitable treatment",
-        "Gentle agitation",
-        "Residue removal",
-        "Result review"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "f2d6tzyc51tcvjcka3gxqm6e",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Sweat & Body-Oil Treatment",
-      "description": "Focused cleaning for suitable surface buildup caused by sweat and body oils, subject to fabric and stain assessment.",
-      "price": 599,
-      "discountPrice": 449,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Affected-area inspection",
-        "Pre-treatment",
-        "Gentle agitation",
-        "Suitable shampooing",
-        "Moisture removal",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "sxk69umssb4qs0lacnfqx24e",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Urine & Pet Stain Treatment",
-      "description": "Targeted treatment for suitable surface-level pet or urine stains and odours; deeply affected internal padding may not be restorable.",
-      "price": 799,
-      "discountPrice": 649,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "45-90 mins",
-      "image": null,
-      "features": [
-        "Affected-area assessment",
-        "Test patch",
-        "Targeted treatment",
-        "Extraction where suitable",
-        "Odour treatment",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "x6dfg1omhsq1v7wtl72ek24z",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Odour Treatment",
-      "description": "Treatment for suitable surface-level mattress odours using compatible products and ventilation guidance.",
-      "price": 499,
-      "discountPrice": 399,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Odour assessment",
-        "Vacuuming",
-        "Suitable deodorizing treatment",
-        "Low-moisture cleaning",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "usis0n24isqedyd2chq30m7c",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Sanitization Add-On",
-      "description": "Additional sanitization treatment for compatible mattress surfaces after cleaning.",
-      "price": 399,
-      "discountPrice": 299,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "20-40 mins",
-      "image": null,
-      "features": [
-        "Material compatibility check",
-        "Suitable sanitization",
-        "Controlled application",
-        "Drying guidance",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": false,
-      "tag": null
-    },
-    {
-      "id": "bqcr8qjhwflpwwp4vsi6776c",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Dust & Allergen-Focused Cleaning",
-      "description": "High-efficiency vacuuming and compatible deep cleaning focused on reducing dust and common particulate buildup.",
-      "price": 999,
-      "discountPrice": 799,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "45-90 mins",
-      "image": null,
-      "features": [
-        "HEPA vacuuming",
-        "Seam and edge detailing",
-        "Suitable deep cleaning",
-        "Moisture removal",
-        "Drying guidance",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "qc6cjdgq1sp9u1zzfrrv2twd",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Anti-Dust-Mite Treatment Assessment",
-      "description": "Assessment and suitable treatment recommendation for dust-mite-related cleaning requirements; no guaranteed elimination claim.",
-      "price": 599,
-      "discountPrice": 449,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Mattress assessment",
-        "Vacuuming",
-        "Material compatibility check",
-        "Suitable treatment",
-        "Care guidance"
-      ],
-      "isActive": true,
-      "isPopular": false,
-      "tag": null
-    },
-    {
-      "id": "jo4pnevubj9mpqqm2mt6ze6s",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Protector Cleaning",
-      "description": "Cleaning of one compatible removable mattress protector using an agreed method; washing and drying requirements vary by material.",
-      "price": 399,
-      "discountPrice": 299,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Material check",
-        "Surface cleaning",
-        "Suitable stain treatment",
-        "Drying guidance",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": false,
-      "tag": null
-    },
-    {
-      "id": "v6c6q6eq2ptjli34wochbnfz",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Pillow Cleaning - Up to 2 Pillows",
-      "description": "Cleaning of up to two compatible pillows using a material-appropriate low-moisture or dry method.",
-      "price": 299,
-      "discountPrice": 229,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Material assessment",
-        "Dust removal",
-        "Suitable cleaning method",
-        "Odour-focused treatment",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "d2su5tvcxbc4ontx68m9f4r6",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Pillow Cleaning - Up to 5 Pillows",
-      "description": "Cleaning of up to five compatible pillows using suitable surface cleaning and treatment methods.",
-      "price": 599,
-      "discountPrice": 449,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "45-90 mins",
-      "image": null,
-      "features": [
-        "Material assessment",
-        "Vacuuming",
-        "Suitable cleaning method",
-        "Spot treatment",
-        "Drying guidance",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "t4gfh3r6pgdhdpqqidndpjb9",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Bed Headboard Cleaning",
-      "description": "Cleaning of one compatible upholstered or fabric headboard, including vacuuming and suitable spot treatment.",
-      "price": 599,
-      "discountPrice": 449,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Surface inspection",
-        "Dry vacuuming",
-        "Foam or low-moisture cleaning",
-        "Spot treatment",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "ldib2448ae7s924pk7d6fma6",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Bed Frame Cleaning - Basic",
-      "description": "Cleaning of accessible bed-frame surfaces, including dust removal and wiping based on frame material.",
-      "price": 399,
-      "discountPrice": 299,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-45 mins",
-      "image": null,
-      "features": [
-        "Material assessment",
-        "Dust removal",
-        "Frame wiping",
-        "Edge detailing",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "ez81h0pnin9y3p27nhuwxl6d",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Bed Frame & Headboard Deep Cleaning",
-      "description": "Combined cleaning of a compatible bed frame and headboard, including accessible edges and surface treatment.",
-      "price": 899,
-      "discountPrice": 699,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "60-90 mins",
-      "image": null,
-      "features": [
-        "Material assessment",
-        "Vacuuming",
-        "Frame cleaning",
-        "Headboard shampooing where suitable",
-        "Edge detailing",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "iyrivzz678ntnuqw3k8xek8a",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Complete Bed Cleaning with Mattress - Single",
-      "description": "Combined cleaning of a single bed mattress, accessible bed frame and headboard where applicable.",
-      "price": 1299,
-      "discountPrice": 999,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "75-120 mins",
-      "image": null,
-      "features": [
-        "Mattress vacuuming",
-        "Mattress shampooing",
-        "Bed-frame cleaning",
-        "Headboard cleaning",
-        "Suitable stain treatment",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "dt2mq4svtqlnbsr0yeyixuvj",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Complete Bed Cleaning with Mattress - Double",
-      "description": "Combined cleaning of a double bed mattress, accessible bed frame and headboard where applicable.",
-      "price": 1599,
-      "discountPrice": 1299,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "90-150 mins",
-      "image": null,
-      "features": [
-        "Mattress vacuuming",
-        "Mattress shampooing",
-        "Frame cleaning",
-        "Headboard cleaning",
-        "Stain treatment",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "xhzta2zkpzxxizs6jf84bwhn",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Complete Bed Cleaning with Mattress - Queen",
-      "description": "Combined cleaning of a queen mattress, accessible bed frame and headboard using suitable cleaning methods.",
-      "price": 1899,
-      "discountPrice": 1499,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "100-165 mins",
-      "image": null,
-      "features": [
-        "Mattress inspection",
-        "Vacuuming",
-        "Shampooing",
-        "Frame and headboard cleaning",
-        "Stain treatment",
-        "Final inspection"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "tepgezcnbc5ou9u8io4jgcgc",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Complete Bed Cleaning with Mattress - King",
-      "description": "Combined cleaning of a king mattress, accessible bed frame and headboard with material-appropriate treatment.",
-      "price": 2199,
-      "discountPrice": 1799,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "120-180 mins",
-      "image": null,
-      "features": [
-        "Mattress inspection",
-        "Deep vacuuming",
-        "Shampooing",
-        "Frame cleaning",
-        "Headboard treatment",
-        "Drying guidance"
-      ],
-      "isActive": true,
-      "isPopular": true,
-      "tag": "Popular"
-    },
-    {
-      "id": "zaa320e139stf96lwsjm0bqu",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Cleaning Maintenance - Quarterly",
-      "description": "Scheduled quarterly mattress maintenance with vacuuming, spot treatment and suitable low-moisture cleaning.",
-      "price": 999,
-      "discountPrice": 799,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "Quarterly package",
-      "image": null,
-      "features": [
-        "Scheduled visit",
-        "Vacuuming",
-        "Spot treatment",
-        "Maintenance cleaning",
-        "Service checklist"
-      ],
-      "isActive": true,
-      "isPopular": false,
-      "tag": null
-    },
-    {
-      "id": "p5m8cvip9q1gkxlet388q053",
-      "categoryId": "408a58f8-d43c-4eb1-bd75-1b5b22146a3f",
-      "subCategoryId": "6a3e0448-b3f9-4211-a669-0b7f32ad70b2",
-      "title": "Mattress Cleaning Inspection & Custom Quote",
-      "description": "Assessment for delicate, damaged, heavily stained, specialty or unusually large mattresses and beds.",
-      "price": 399,
-      "discountPrice": 299,
-      "rating": 4.8,
-      "reviewCount": 0,
-      "duration": "30-60 mins",
-      "image": null,
-      "features": [
-        "Material identification",
-        "Condition inspection",
-        "Stain assessment",
-        "Access review",
-        "Method recommendation",
-        "Custom estimate"
       ],
       "isActive": true,
       "isPopular": false,
