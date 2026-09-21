@@ -54,6 +54,7 @@ model User {
   pushTokens        DevicePushToken[]
   reviews           Review[]
   auditLogs         AuditLog[]
+  applianceAssets   ApplianceAsset[]
 
   @@index([phone])
   @@index([role])
@@ -72,7 +73,7 @@ model Session {
   expiresAt    DateTime
 
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  refreshToken RefreshToken?
+  refreshTokens RefreshToken[]
 
   @@index([userId])
   @@index([isActive])
@@ -81,7 +82,7 @@ model Session {
 
 model RefreshToken {
   id        String   @id @default(cuid())
-  sessionId String   @unique
+  sessionId String
   userId    String
   tokenHash String   @unique
   isRevoked Boolean  @default(false)
@@ -91,6 +92,7 @@ model RefreshToken {
   session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([sessionId])
   @@index([userId])
   @@index([tokenHash])
   @@map("refresh_tokens")
@@ -517,6 +519,9 @@ model Booking {
   dispatches    BookingDispatch[]
   spareParts    BookingSparePart[]
   review        Review?
+  applianceAssetId String?
+  applianceAsset   ApplianceAsset?    @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
+  diagnostics      ServiceDiagnostic[]
 
   @@index([customerId])
   @@index([status])
@@ -525,6 +530,7 @@ model Booking {
   @@index([scheduledAt])
   @@index([technicianId])
   @@index([technicianId, status])
+  @@index([applianceAssetId])
   @@map("bookings")
 }
 
@@ -558,6 +564,7 @@ model BookingItem {
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   service Service @relation(fields: [serviceId], references: [id])
   dispatches BookingDispatch[]
+  diagnostic ServiceDiagnostic?
 
   @@index([bookingId])
   @@index([serviceId])
@@ -785,5 +792,272 @@ model AuditLog {
   @@index([resourceType, resourceId])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ─── Appliance Diagnostic & Field Intelligence Enums ────────────────────────
+
+enum ApplianceCategory {
+  AIR_CONDITIONER
+  WASHING_MACHINE
+  REFRIGERATOR
+  GEYSER
+  MICROWAVE_OVEN
+  WATER_PURIFIER
+  TELEVISION
+  AIR_COOLER
+  OTHER
+}
+
+enum AgeSource {
+  MANUFACTURER_PLATE
+  PURCHASE_INVOICE
+  CUSTOMER_REPORTED
+  TECHNICIAN_ESTIMATE
+  UNKNOWN
+}
+
+enum EvidenceType {
+  VISUAL_INSPECTION
+  INSTRUMENT_MEASUREMENT
+  FUNCTIONAL_TEST
+  PART_DISASSEMBLY
+  ERROR_CODE_READ
+  CUSTOMER_REPORTED_ONLY
+}
+
+enum DiagnosisCertainty {
+  CONFIRMED_MEASURED
+  CONFIRMED_OBSERVED
+  PRELIMINARY_SUSPECTED
+}
+
+enum FaultSeverity {
+  MINOR
+  MODERATE
+  CRITICAL_INOPERATIVE
+  SAFETY_HAZARD
+}
+
+enum RootCauseCategory {
+  ELECTRICAL_SURGE_POWER_SPIKE
+  CHEMICAL_CORROSION_ENVIRONMENTAL
+  HARD_WATER_SCALE_CALCIFICATION
+  MAINTENANCE_NEGLECT_DIRT_ACCUMULATION
+  VIBRATION_FATIGUE_MECHANICAL
+  INSTALLATION_POOR_WORKMANSHIP
+  NORMAL_AGE_WEAR_AND_TEAR
+  RODENT_PEST_DAMAGE
+  UNKNOWN_UNRESOLVED
+}
+
+enum ResolutionType {
+  SERVICED_AND_CLEANED
+  PART_REPLACED_OEM
+  COMPONENT_REPAIRED
+  GAS_LEAK_FIXED_AND_CHARGED
+  ADJUSTED_AND_CALIBRATED
+  UNECONOMIC_OBSOLETE
+}
+
+enum DataQualityStatus {
+  COMPLETE
+  INCOMPLETE
+  PENDING_VERIFICATION
+  EXCLUDED_RESEARCH
+}
+
+// ─── Master Reference Data: Brand ──────────────────────────────────────────
+
+model Brand {
+  id             String              @id @default(cuid())
+  name           String              // "LG", "Daikin", "Voltas", "IFB"
+  normalizedSlug String              @unique // "lg", "daikin", "voltas", "ifb"
+  aliases        String[]            // ["LG Electronics", "L.G.", "LG India"]
+  isActive       Boolean             @default(true)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  assets         ApplianceAsset[]
+  diagnostics    ServiceDiagnostic[]
+
+  @@map("brands")
+}
+
+// ─── Longitudinal Asset Tracking: ApplianceAsset ───────────────────────────
+
+model ApplianceAsset {
+  id               String              @id @default(cuid())
+  customerId       String?
+  category         ApplianceCategory
+  brandId          String
+  modelNumber      String?
+  serialNumberHash String?             // Keyed SHA-256 for internal deduplication without raw PII
+  serialHashVersion Int                @default(1) // Version of HMAC key used for hash generation
+  manufactureYear  Int?
+  purchaseDate     DateTime?
+  ageSource        AgeSource           @default(UNKNOWN)
+  nickname         String?             // e.g. "Master Bedroom Split AC"
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  customer         User?               @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  brand            Brand               @relation(fields: [brandId], references: [id])
+  bookings         Booking[]
+  diagnostics      ServiceDiagnostic[]
+
+  @@index([customerId])
+  @@index([category, brandId])
+  @@map("appliance_assets")
+}
+
+// ─── Header Diagnostic Case: ServiceDiagnostic ─────────────────────────────
+
+model ServiceDiagnostic {
+  id                  String                      @id @default(cuid())
+  bookingId           String?
+  bookingItemId       String?                     @unique
+  applianceAssetId    String?
+  brandId             String
+
+  // Provenance & Quality
+  taxonomyVersion     String                      @default("2026.1")
+  dataQualityStatus   DataQualityStatus           @default(COMPLETE)
+  researchEligible    Boolean                     @default(true) // Explicit gate for public research aggregation
+  recordedByTechId    String
+  recordedAt          DateTime                    @default(now())
+  confirmedAt         DateTime?
+
+  // Appliance Age Context
+  applianceCategory   ApplianceCategory
+  manufactureYear     Int?
+  purchaseDate        DateTime?
+  ageSource           AgeSource                   @default(UNKNOWN)
+
+  // Overall Diagnostic Certainty
+  certainty           DiagnosisCertainty          @default(CONFIRMED_OBSERVED)
+
+  // Technical Cost Snapshot (On-site diagnostic estimation; BillingTransaction is authoritative ledger)
+  diagnosticFee       Decimal                     @default(0.00) @db.Decimal(10, 2)
+  laborCost           Decimal                     @default(0.00) @db.Decimal(10, 2)
+  partsCost           Decimal                     @default(0.00) @db.Decimal(10, 2)
+  totalCustomerCharge Decimal                     @default(0.00) @db.Decimal(10, 2)
+  currency            String                      @default("INR")
+
+  // Context & Geography
+  technicianNotes     String?
+  city                String                      // e.g. "Ahmedabad"
+  postalCode          String                      // e.g. "380015"
+  locality            String?                     // e.g. "Satellite"
+  waterTdsPpm         Int?
+
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+
+  booking             Booking?                    @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  bookingItem         BookingItem?                @relation(fields: [bookingItemId], references: [id], onDelete: SetNull)
+  applianceAsset      ApplianceAsset?             @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
+  brand               Brand                       @relation(fields: [brandId], references: [id])
+
+  // One-to-Many Normalized Child Dimensions
+  symptoms            DiagnosticSymptom[]
+  findings            DiagnosticFinding[]
+  evidences           DiagnosticEvidence[]
+  faults              DiagnosticFault[]
+  resolutions         DiagnosticResolution[]
+  revisions           ServiceDiagnosticRevision[]
+
+  @@index([bookingId])
+  @@index([applianceCategory, brandId])
+  @@index([city, postalCode])
+  @@index([dataQualityStatus])
+  @@index([researchEligible, dataQualityStatus])
+  @@map("service_diagnostics")
+}
+
+// ─── Normalized Diagnostic Dimensions ──────────────────────────────────────
+
+model DiagnosticSymptom {
+  id           String            @id @default(cuid())
+  diagnosticId String
+  symptomCode  String            // Standardized code e.g. "NO_COOLING"
+  isPrimary    Boolean           @default(false)
+  diagnostic   ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@index([symptomCode])
+  @@map("diagnostic_symptoms")
+}
+
+model DiagnosticFinding {
+  id           String            @id @default(cuid())
+  diagnosticId String
+  findingCode  String            // Standardized code e.g. "LOW_SUCTION_PRESSURE"
+  observation  String?
+  isAbnormal   Boolean           @default(true)
+  diagnostic   ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@map("diagnostic_findings")
+}
+
+model DiagnosticEvidence {
+  id               String            @id @default(cuid())
+  diagnosticId     String
+  evidenceType     EvidenceType
+  description      String?
+  measurementValue Decimal?          @db.Decimal(10, 2)
+  measurementUnit  String?           // e.g. "PSI", "uF", "Amps", "V", "degC"
+  referenceMin     Decimal?          @db.Decimal(10, 2)
+  referenceMax     Decimal?          @db.Decimal(10, 2)
+  isAbnormal       Boolean           @default(true)
+  recordedAt       DateTime          @default(now())
+  diagnostic       ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@map("diagnostic_evidences")
+}
+
+model DiagnosticFault {
+  id                String            @id @default(cuid())
+  diagnosticId      String
+  faultedComponent  String            // Standardized e.g. "RUN_CAPACITOR"
+  rootCauseCategory RootCauseCategory
+  severity          FaultSeverity     @default(MODERATE)
+  isPrimary         Boolean           @default(false)
+  diagnostic        ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@index([faultedComponent])
+  @@index([rootCauseCategory])
+  @@map("diagnostic_faults")
+}
+
+model DiagnosticResolution {
+  id             String            @id @default(cuid())
+  diagnosticId   String
+  resolutionType ResolutionType
+  isPrimary      Boolean           @default(false)
+  description    String?
+  sparePartId    String?           // Optional link to BookingSparePart
+  cost           Decimal           @default(0.00) @db.Decimal(10, 2)
+  diagnostic     ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@map("diagnostic_resolutions")
+}
+
+model ServiceDiagnosticRevision {
+  id               String            @id @default(cuid())
+  diagnosticId     String
+  revisionNumber   Int
+  modifiedByTechId String
+  changeReason     String
+  snapshotData     Json              // Complete immutable snapshot of header and child records
+  createdAt        DateTime          @default(now())
+  diagnostic       ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@unique([diagnosticId, revisionNumber])
+  @@index([diagnosticId])
+  @@map("service_diagnostic_revisions")
 }
 

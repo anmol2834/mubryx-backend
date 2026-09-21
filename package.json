@@ -22,7 +22,8 @@
     "prisma:migrate:prod": "prisma migrate deploy",
     "prisma:seed": "ts-node prisma/seed.ts",
     "prisma:seed:cleaning": "ts-node prisma/scripts/sync-cleaning-catalog.ts",
-    "prisma:studio": "prisma studio"
+    "prisma:studio": "prisma studio",
+    "test:lifecycle": "ts-node -r tsconfig-paths/register --transpile-only scripts/test-diagnostic-lifecycle.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1106.0",
