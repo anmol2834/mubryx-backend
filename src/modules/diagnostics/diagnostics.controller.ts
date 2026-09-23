@@ -36,9 +36,42 @@ export class DiagnosticsController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.TECHNICIAN, UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Post('technicians/bookings/:bookingId/items/:bookingItemId/diagnostic')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Record or update diagnostic record for an explicit booking item' })
+  async recordItemDiagnostic(
+    @CurrentUser() user: any,
+    @Param('bookingId') bookingId: string,
+    @Param('bookingItemId') bookingItemId: string,
+    @Body() dto: CreateOrUpdateDiagnosticDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    const userRole = getUserRoleFromUser(user);
+    dto.bookingItemId = bookingItemId;
+    return this.diagnosticsService.recordOrUpdateDiagnostic(userId, userRole, bookingId, dto);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.TECHNICIAN, UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Get('technicians/bookings/:bookingId/items/:bookingItemId/diagnostic')
+  @ApiOperation({ summary: 'Retrieve diagnostic record and revisions for an explicit booking item' })
+  async getItemDiagnostic(
+    @CurrentUser() user: any,
+    @Param('bookingId') bookingId: string,
+    @Param('bookingItemId') bookingItemId: string,
+  ) {
+    const userId = getUserIdFromUser(user);
+    const userRole = getUserRoleFromUser(user);
+    return this.diagnosticsService.getDiagnosticByBookingId(userId, userRole, bookingId, bookingItemId);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.TECHNICIAN, UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @Post('technicians/bookings/:id/diagnostic')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Record or update clinical diagnostic record for a booking' })
+  @ApiOperation({ summary: 'Record or update diagnostic record for a booking' })
   async recordDiagnostic(
     @CurrentUser() user: any,
     @Param('id') bookingId: string,
@@ -62,6 +95,26 @@ export class DiagnosticsController {
     const userId = getUserIdFromUser(user);
     const userRole = getUserRoleFromUser(user);
     return this.diagnosticsService.getDiagnosticByBookingId(userId, userRole, bookingId, bookingItemId);
+  }
+
+  @Get('diagnostics/taxonomy/:category')
+  @ApiOperation({
+    summary: 'Retrieve versioned domain taxonomy catalog and measurement metadata for an appliance category',
+  })
+  async getTaxonomy(@Param('category') category: string) {
+    const catUpper = category.toUpperCase();
+    if (!Object.values(ApplianceCategory).includes(catUpper as ApplianceCategory)) {
+      throw new BadRequestException(
+        `Invalid category '${category}'. Valid categories: ${Object.values(ApplianceCategory).join(', ')}`,
+      );
+    }
+    return this.diagnosticsService.getTaxonomyForCategory(catUpper as ApplianceCategory);
+  }
+
+  @Get('diagnostics/brands')
+  @ApiOperation({ summary: 'Retrieve canonical appliance brands with optional search query' })
+  async getBrands(@Query('q') query?: string) {
+    return this.diagnosticsService.getCanonicalBrands(query);
   }
 
   @Get('public/research/intelligence-summary')

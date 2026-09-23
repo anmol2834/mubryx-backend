@@ -245,3 +245,64 @@ export const COMMON_RESOLUTIONS: TaxonomyCatalogItem[] = [
   { code: 'TEMPORARY_STABILIZATION', label: 'Temporary Stabilization' },
 ];
 
+export interface MeasurementDefinition {
+  code: string;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  step?: number;
+}
+
+export const CATEGORY_MEASUREMENTS: Record<string, MeasurementDefinition[]> = {
+  AIR_CONDITIONER: [
+    { code: 'SUCTION_PRESSURE', label: 'Suction Line Pressure', unit: 'PSI', min: 0, max: 250, step: 1 },
+    { code: 'DISCHARGE_PRESSURE', label: 'Discharge Line Pressure', unit: 'PSI', min: 0, max: 500, step: 1 },
+    { code: 'COIL_TEMP_DROP', label: 'Coil / Air Temp Drop (Delta T)', unit: '°C', min: 0, max: 35, step: 0.5 },
+  ],
+  WATER_PURIFIER: [
+    { code: 'RAW_WATER_TDS', label: 'Raw Feed Water TDS', unit: 'ppm', min: 0, max: 5000, step: 5 },
+    { code: 'PURIFIED_WATER_TDS', label: 'Purified Product Water TDS', unit: 'ppm', min: 0, max: 500, step: 1 },
+    { code: 'BOOSTER_PUMP_PRESSURE', label: 'Booster Pump Head Pressure', unit: 'PSI', min: 0, max: 150, step: 1 },
+  ],
+  WASHING_MACHINE: [
+    { code: 'DRAIN_CYCLE_TIME', label: 'Drain Time to Empty Tub', unit: 'sec', min: 0, max: 300, step: 5 },
+    { code: 'SPIN_VIBRATION_LEVEL', label: 'Spin Vibration Severity', unit: '1-5 Scale', min: 1, max: 5, step: 1 },
+  ],
+  REFRIGERATOR: [
+    { code: 'FREEZER_CABINET_TEMP', label: 'Freezer Temp', unit: '°C', min: -30, max: 15, step: 0.5 },
+    { code: 'FRESH_FOOD_CABINET_TEMP', label: 'Fresh Food Cabinet Temp', unit: '°C', min: 0, max: 25, step: 0.5 },
+  ],
+  GEYSER: [
+    { code: 'OUTLET_WATER_TEMP', label: 'Peak Heated Water Temp', unit: '°C', min: 20, max: 90, step: 1 },
+  ],
+  MICROWAVE_OVEN: [
+    { code: 'WATER_HEAT_DELTA_1MIN', label: 'Water Temp Rise (1 min @ full power)', unit: '°C', min: 0, max: 60, step: 1 },
+  ],
+};
+
+export interface TaxonomyResponse {
+  version: string;
+  category: string;
+  symptoms: TaxonomyCatalogItem[];
+  findings: TaxonomyCatalogItem[];
+  faults: TaxonomyCatalogItem[];
+  rootCauses: TaxonomyCatalogItem[];
+  resolutions: TaxonomyCatalogItem[];
+  measurementDefinitions: MeasurementDefinition[];
+}
+
+export function getTaxonomyForCategory(category: string): TaxonomyResponse {
+  const catKey = category.toString().toUpperCase();
+  return {
+    version: TAXONOMY_VERSION,
+    category: catKey,
+    symptoms: APPLIANCE_SYMPTOMS[catKey] || APPLIANCE_SYMPTOMS.OTHER || [],
+    findings: APPLIANCE_FINDINGS[catKey] || APPLIANCE_FINDINGS.OTHER || [],
+    faults: APPLIANCE_FAULTS[catKey] || APPLIANCE_FAULTS.OTHER || [],
+    rootCauses: COMMON_ROOT_CAUSES,
+    resolutions: COMMON_RESOLUTIONS,
+    measurementDefinitions: CATEGORY_MEASUREMENTS[catKey] || [],
+  };
+}
+

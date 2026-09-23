@@ -109,7 +109,32 @@ export class DiagnosticResolutionDto {
   cost?: number;
 }
 
+export enum DiagnosticSubmissionMode {
+  DRAFT = 'DRAFT',
+  CONFIRM = 'CONFIRM',
+}
+
 export class CreateOrUpdateDiagnosticDto {
+  @IsOptional()
+  @IsEnum(DiagnosticSubmissionMode)
+  mode?: DiagnosticSubmissionMode;
+
+  @IsOptional()
+  @IsString()
+  clientInstanceId?: string;
+
+  @IsOptional()
+  @IsString()
+  clientSubmissionId?: string;
+
+  @IsOptional()
+  @IsNumber()
+  clientSequence?: number;
+
+  @IsOptional()
+  @IsNumber()
+  baseRevision?: number; // Base server revision the client read before editing; prevents stale writes across devices/reinstalls
+
   @IsOptional()
   @IsString()
   bookingItemId?: string;
@@ -117,8 +142,9 @@ export class CreateOrUpdateDiagnosticDto {
   @IsEnum(ApplianceCategory)
   applianceCategory!: ApplianceCategory;
 
+  @IsOptional()
   @IsString()
-  brand!: string; // Will be resolved by Brand service against canonical slugs & aliases
+  brand?: string; // Will be resolved by Brand service against canonical slugs & aliases (defaults to 'Other' if omitted)
 
   @IsOptional()
   @IsString()
@@ -172,10 +198,11 @@ export class CreateOrUpdateDiagnosticDto {
   @Max(5000)
   waterTdsPpm?: number;
 
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => DiagnosticSymptomDto)
-  symptoms!: DiagnosticSymptomDto[];
+  symptoms?: DiagnosticSymptomDto[];
 
   @IsOptional()
   @IsArray()
@@ -189,15 +216,17 @@ export class CreateOrUpdateDiagnosticDto {
   @Type(() => DiagnosticEvidenceDto)
   evidences?: DiagnosticEvidenceDto[];
 
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => DiagnosticFaultDto)
-  faults!: DiagnosticFaultDto[];
+  faults?: DiagnosticFaultDto[];
 
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => DiagnosticResolutionDto)
-  resolutions!: DiagnosticResolutionDto[];
+  resolutions?: DiagnosticResolutionDto[];
 
   @IsOptional()
   @IsString()

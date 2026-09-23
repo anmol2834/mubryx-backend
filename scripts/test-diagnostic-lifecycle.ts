@@ -565,7 +565,7 @@ async function runLifecycleTestSuite() {
         reportPass(
           '06',
           'Revision History & PII-Free Audit Snapshots',
-          `Revision count=2. Revision 2 changeReason="${rev2.changeReason}". Verified snapshotData contains pure clinical state with ZERO operational identifiers (no customerId, bookingId, techId, or notes).`
+          `Revision count=2. Revision 2 changeReason="${rev2.changeReason}". Verified snapshotData contains pure diagnostic state with ZERO operational identifiers (no customerId, bookingId, techId, or notes).`
         );
       } else {
         throw new Error(`Revision verification failed: count=${revisions.length}, containsPII=${containsPII}`);

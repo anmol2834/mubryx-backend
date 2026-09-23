@@ -10,7 +10,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
-import { BookingStatus, BookingSparePart } from '../../generated/prisma/client';
+import { BookingStatus, BookingSparePart, ApplianceCategory } from '../../generated/prisma/client';
 import { WalletService } from '../wallet/wallet.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
@@ -110,7 +110,29 @@ export class TechnicianBookingService {
       include: {
         customer: true,
         address: true,
-        items: { include: { service: true } },
+        items: {
+          include: {
+            service: {
+              include: {
+                Category: true,
+              },
+            },
+            diagnostic: {
+              include: {
+                brand: true,
+                symptoms: true,
+                findings: true,
+                evidences: true,
+                faults: true,
+                resolutions: true,
+                revisions: {
+                  orderBy: { revisionNumber: 'desc' },
+                  take: 1,
+                },
+              },
+            },
+          },
+        },
         statusHistory: { orderBy: { createdAt: 'asc' } },
         spareParts: true,
       },
@@ -137,10 +159,107 @@ export class TechnicianBookingService {
       bLng,
     );
 
+    const enrichedItems = (booking.items || []).map((item: any) => {
+      const canonicalApplianceCategory = this.resolveApplianceCategory(item);
+      const isAppliance = canonicalApplianceCategory !== null;
+      const diagnosticStatus = this.resolveDiagnosticStatus(item.diagnostic);
+      const currentRevision = item.diagnostic?.revisions?.length
+        ? Math.max(...item.diagnostic.revisions.map((r: any) => r.revisionNumber))
+        : (item.diagnostic ? 1 : null);
+
+      return {
+        ...item,
+        canonicalApplianceCategory,
+        isAppliance,
+        diagnosticStatus,
+        diagnostic: item.diagnostic
+          ? {
+              ...item.diagnostic,
+              currentRevision,
+            }
+          : null,
+      };
+    });
+
     return {
       ...booking,
+      items: enrichedItems,
       distanceKm,
     };
+  }
+
+  private resolveApplianceCategory(item: any): ApplianceCategory | null {
+    const service = item.service;
+    const category = service?.Category;
+    const rawText = `${item.serviceTitleSnapshot || ''} ${item.categoryNameSnapshot || ''} ${category?.name || ''} ${category?.slug || ''} ${service?.title || ''}`.toLowerCase();
+
+    if (
+      rawText.includes('air conditioner') ||
+      rawText.includes('ac ') ||
+      rawText.includes('split ac') ||
+      rawText.includes('window ac') ||
+      category?.slug?.includes('ac') ||
+      category?.slug?.includes('air-conditioner')
+    ) {
+      return ApplianceCategory.AIR_CONDITIONER;
+    }
+    if (
+      rawText.includes('washing machine') ||
+      rawText.includes('washer') ||
+      category?.slug?.includes('washing-machine')
+    ) {
+      return ApplianceCategory.WASHING_MACHINE;
+    }
+    if (
+      rawText.includes('refrigerator') ||
+      rawText.includes('fridge') ||
+      category?.slug?.includes('refrigerator')
+    ) {
+      return ApplianceCategory.REFRIGERATOR;
+    }
+    if (
+      rawText.includes('water purifier') ||
+      rawText.includes('ro ') ||
+      rawText.includes('ro service') ||
+      category?.slug?.includes('water-purifier') ||
+      category?.slug?.includes('ro')
+    ) {
+      return ApplianceCategory.WATER_PURIFIER;
+    }
+    if (
+      rawText.includes('geyser') ||
+      rawText.includes('water heater') ||
+      category?.slug?.includes('geyser')
+    ) {
+      return ApplianceCategory.GEYSER;
+    }
+    if (
+      rawText.includes('microwave') ||
+      rawText.includes('oven') ||
+      category?.slug?.includes('microwave')
+    ) {
+      return ApplianceCategory.MICROWAVE_OVEN;
+    }
+    if (category?.placement === 'APPLIANCE') {
+      return ApplianceCategory.OTHER;
+    }
+    return null;
+  }
+
+  private resolveDiagnosticStatus(
+    diagnostic: any,
+  ): 'CONFIRMED' | 'PENDING_VERIFICATION' | 'DRAFT' | 'NOT_RECORDED' {
+    if (!diagnostic) return 'NOT_RECORDED';
+    if (diagnostic.dataQualityStatus === 'COMPLETE') {
+      return 'CONFIRMED';
+    }
+    if (diagnostic.dataQualityStatus === 'PENDING_VERIFICATION') {
+      return 'PENDING_VERIFICATION';
+    }
+    if (diagnostic.dataQualityStatus === 'INCOMPLETE') {
+      return 'DRAFT';
+    }
+    return 'NOT_RECORDED';
   }
 
   async updateBookingStatus(
