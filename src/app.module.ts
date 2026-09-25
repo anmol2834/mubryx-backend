@@ -1,4 +1,4 @@
-﻿import { Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 import { envValidationSchema } from './config/env.validation';
@@ -26,6 +26,7 @@ import { FirebaseModule } from './infrastructure/firebase/firebase.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { LocationSearchModule } from './modules/location-search/location-search.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { DiagnosticsModule } from './modules/diagnostics/diagnostics.module';
 
 import configuration from './config/configuration';
 
@@ -87,6 +88,7 @@ import configuration from './config/configuration';
     PaymentsModule,
     LocationSearchModule,
     AdminModule,
+    DiagnosticsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -52,4 +52,6 @@ prisma.config.ts
 *.pem
 *.key
 race-condition-test.js
-scratch/
+prisma/apply_diagnostics.sql
+*.sql
+!prisma/migrations/**/*.sql

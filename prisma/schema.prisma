@@ -54,6 +54,7 @@ model User {
   pushTokens        DevicePushToken[]
   reviews           Review[]
   auditLogs         AuditLog[]
+  applianceAssets   ApplianceAsset[]
 
   @@index([phone])
   @@index([role])
@@ -71,8 +72,8 @@ model Session {
   createdAt    DateTime @default(now())
   expiresAt    DateTime
 
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  refreshToken RefreshToken?
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
 
   @@index([userId])
   @@index([isActive])
@@ -81,16 +82,17 @@ model Session {
 
 model RefreshToken {
   id        String   @id @default(cuid())
-  sessionId String   @unique
+  sessionId String
   userId    String
   tokenHash String   @unique
   isRevoked Boolean  @default(false)
   createdAt DateTime @default(now())
   expiresAt DateTime
 
-  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([sessionId])
   @@index([userId])
   @@index([tokenHash])
   @@map("refresh_tokens")
@@ -102,7 +104,7 @@ model CustomerProfile {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("customer_profiles")
 }
@@ -123,41 +125,44 @@ enum DocumentType {
 }
 
 model TechnicianProfile {
-  id               String                 @id @default(cuid())
-  userId           String                 @unique
-  fullName         String?
-  contact          String?
-  dateOfBirth      String?
-  gender           Gender?
-  currentCity      String?
-  currentState     String?
-  latitude         Float?
-  longitude        Float?
-  pinCode          String?
-  bio              String?
-  experienceYears  Int?
-  onboardingStatus OnboardingStatus       @default(DRAFT)
-  submittedAt      DateTime?
-  profilePhoto     String?
-  documents        TechnicianDocument[]
-  experiences      TechnicianExperience[]
-  skills           Category[]             @relation("TechnicianSkills")
-  isOnline         Boolean                @default(false)
+  id                    String                 @id @default(cuid())
+  userId                String                 @unique
+  fullName              String?
+  contact               String?
+  dateOfBirth           String?
+  gender                Gender?
+  currentCity           String?
+  currentState          String?
+  latitude              Float?
+  longitude             Float?
+  pinCode               String?
+  bio                   String?
+  experienceYears       Int?
+  onboardingStatus      OnboardingStatus       @default(DRAFT)
+  submittedAt           DateTime?
+  profilePhoto          String?
+  documents             TechnicianDocument[]
+  experiences           TechnicianExperience[]
+  skills                Category[]             @relation("TechnicianSkills")
+  isOnline              Boolean                @default(false)
   lastLocationUpdatedAt DateTime?
-  
-  rating           Float?                 @default(0.0)
-  totalRatings     Int                    @default(0)
 
-  createdAt        DateTime               @default(now())
-  updatedAt        DateTime               @updatedAt
-  dispatches       BookingDispatch[]
-  bookings         Booking[]
-  bookingItems     BookingItem[]
-  reviews          Review[]
+  rating       Float? @default(0.0)
+  totalRatings Int    @default(0)
 
-  user             User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  bankDetails      TechnicianBankDetails?
-  wallet           TechnicianWallet?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  dispatches   BookingDispatch[]
+  bookings     Booking[]
+  bookingItems BookingItem[]
+  reviews      Review[]
+
+  user                   User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bankDetails            TechnicianBankDetails?
+  wallet                 TechnicianWallet?
+  externalAuthorizations ExternalEngineerAuthorization[]
+  partRequests           PartRequest[]
+  inventoryLocations     InventoryLocation[]
 
   @@index([onboardingStatus])
   @@index([isOnline])
@@ -200,18 +205,18 @@ model TechnicianExperience {
 }
 
 model TechnicianBankDetails {
-  id             String            @id @default(cuid())
-  technicianId   String            @unique
-  technician     TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  bankName       String
-  accountNumber  String
-  ifsc           String
-  accountHolder  String
-  isVerified     Boolean           @default(false)
-  upiId          String?
-  upiVerified    Boolean           @default(false)
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  id            String            @id @default(cuid())
+  technicianId  String            @unique
+  technician    TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  bankName      String
+  accountNumber String
+  ifsc          String
+  accountHolder String
+  isVerified    Boolean           @default(false)
+  upiId         String?
+  upiVerified   Boolean           @default(false)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
 
   @@map("technician_bank_details")
 }
@@ -224,24 +229,24 @@ enum CategoryPlacement {
 }
 
 model Category {
-  id                String              @id @default(cuid())
-  name              String
-  slug              String              @unique
-  icon              String?
-  image             String?
-  description       String?
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
-  bgColor           String?
-  displayOrder      Int                 @default(0)
-  iconBg            String?
-  iconColor         String?
-  placement         CategoryPlacement   @default(NONE)
-  parentId          String?
-  parent            Category?           @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
-  children          Category[]          @relation("CategoryHierarchy")
-  subCategories     SubCategory[]
-  Service           Service[]
+  id                 String              @id @default(cuid())
+  name               String
+  slug               String              @unique
+  icon               String?
+  image              String?
+  description        String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  bgColor            String?
+  displayOrder       Int                 @default(0)
+  iconBg             String?
+  iconColor          String?
+  placement          CategoryPlacement   @default(NONE)
+  parentId           String?
+  parent             Category?           @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children           Category[]          @relation("CategoryHierarchy")
+  subCategories      SubCategory[]
+  Service            Service[]
   technicianProfiles TechnicianProfile[] @relation("TechnicianSkills")
 
   @@index([displayOrder])
@@ -249,18 +254,18 @@ model Category {
 }
 
 model SubCategory {
-  id            String       @id @default(cuid())
+  id            String        @id @default(cuid())
   categoryId    String
   name          String
-  slug          String       @unique
+  slug          String        @unique
   description   String?
   image         String?
   icon          String?
   iconBg        String?
   iconColor     String?
   bgColor       String?
-  displayOrder  Int          @default(0)
-  isActive      Boolean      @default(true)
+  displayOrder  Int           @default(0)
+  isActive      Boolean       @default(true)
   vertical      String?
   pricingSource String?
   notes         String?
@@ -268,11 +273,11 @@ model SubCategory {
   parentId      String?
   parent        SubCategory?  @relation("SubCategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
   children      SubCategory[] @relation("SubCategoryHierarchy")
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
 
-  category      Category     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  services      Service[]
+  category Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  services Service[]
 
   @@index([categoryId])
   @@index([displayOrder])
@@ -323,7 +328,6 @@ model Service {
   @@index([isPopular, isActive])
 }
 
-
 enum CartStatus {
   ACTIVE
   CHECKOUT_STARTED
@@ -333,17 +337,17 @@ enum CartStatus {
 }
 
 model Cart {
-  id             String      @id @default(cuid())
+  id             String     @id @default(cuid())
   customerId     String
-  status         CartStatus  @default(ACTIVE)
-  currency       String      @default("INR")
-  version        Int         @default(1)
-  lastActivityAt DateTime    @default(now())
-  createdAt      DateTime    @default(now())
-  updatedAt      DateTime    @updatedAt
+  status         CartStatus @default(ACTIVE)
+  currency       String     @default("INR")
+  version        Int        @default(1)
+  lastActivityAt DateTime   @default(now())
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
 
-  customer       User        @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  items          CartItem[]
+  customer User       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items    CartItem[]
 
   @@index([customerId])
   @@index([status])
@@ -362,8 +366,8 @@ model CartItem {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  cart         Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
-  service      Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
 
   @@unique([cartId, serviceId])
   @@index([cartId])
@@ -372,9 +376,9 @@ model CartItem {
 }
 
 model CustomerAddress {
-  id              String    @id @default(cuid())
+  id              String   @id @default(cuid())
   customerId      String
-  label           String    @default("Home")
+  label           String   @default("Home")
   completeAddress String
   landmark        String?
   city            String?
@@ -383,13 +387,13 @@ model CustomerAddress {
   latitude        Float?
   longitude       Float?
   placeId         String?
-  provider        String?   @default("GOOGLE")
-  isDefault       Boolean   @default(false)
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  provider        String?  @default("GOOGLE")
+  isDefault       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
-  customer        User      @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  bookings        Booking[]
+  customer User      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  bookings Booking[]
 
   @@unique([customerId, label])
   @@index([customerId])
@@ -450,48 +454,48 @@ enum PaymentStatus {
 // ─── Booking Models ───────────────────────────────────────────────────────────
 
 model Booking {
-  id             String        @id @default(cuid())
-  bookingNumber  String        @unique
+  id             String  @id @default(cuid())
+  bookingNumber  String  @unique
   customerId     String
   addressId      String?
-  idempotencyKey String        @unique
+  idempotencyKey String  @unique
 
   // Immutable address snapshot taken at booking time
-  snapshotLabel     String
-  snapshotAddress   String
-  snapshotLandmark  String?
-  snapshotCity      String?
-  snapshotState     String?
+  snapshotLabel      String
+  snapshotAddress    String
+  snapshotLandmark   String?
+  snapshotCity       String?
+  snapshotState      String?
   snapshotPostalCode String?
-  serviceLatitude   Float?
-  serviceLongitude  Float?
+  serviceLatitude    Float?
+  serviceLongitude   Float?
 
   // Customer's current GPS at time of booking (separate from service location)
   customerCurrentLat Float?
   customerCurrentLng Float?
 
   // Schedule
-  bookingType  BookingType   @default(ASAP)
-  scheduledAt  DateTime?
+  bookingType BookingType @default(ASAP)
+  scheduledAt DateTime?
 
   // Lifecycle
-  status              BookingStatus @default(PENDING_MATCHING)
-  technicianId        String?
-  technician          TechnicianProfile? @relation(fields: [technicianId], references: [id])
-  assignedAt          DateTime?
-  acceptedAt          DateTime?
-  startedAt           DateTime?
-  completedAt         DateTime?
-  cancelledAt         DateTime?
-  cancellationReason  String?
+  status             BookingStatus      @default(PENDING_MATCHING)
+  technicianId       String?
+  technician         TechnicianProfile? @relation(fields: [technicianId], references: [id])
+  assignedAt         DateTime?
+  acceptedAt         DateTime?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
 
   // Payment
-  paymentMethod  PaymentMethod @default(CASH_ON_SERVICE)
-  paymentStatus  PaymentStatus @default(PENDING)
+  paymentMethod PaymentMethod @default(CASH_ON_SERVICE)
+  paymentStatus PaymentStatus @default(PENDING)
 
   // Pricing (server-authoritative, immutable after creation)
   subtotal    Float
-  discount    Float  @default(0)
+  discount    Float   @default(0)
   tax         Float
   totalAmount Float
   couponCode  String?
@@ -510,13 +514,19 @@ model Booking {
   updatedAt DateTime @updatedAt
 
   // Relations
-  customer      User             @relation(fields: [customerId], references: [id])
-  address       CustomerAddress? @relation(fields: [addressId], references: [id], onDelete: SetNull)
-  items         BookingItem[]
-  statusHistory BookingStatusHistory[]
-  dispatches    BookingDispatch[]
-  spareParts    BookingSparePart[]
-  review        Review?
+  customer              User                   @relation(fields: [customerId], references: [id])
+  address               CustomerAddress?       @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  items                 BookingItem[]
+  statusHistory         BookingStatusHistory[]
+  dispatches            BookingDispatch[]
+  spareParts            BookingSparePart[]
+  review                Review?
+  applianceAssetId      String?
+  applianceAsset        ApplianceAsset?        @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
+  diagnostics           ServiceDiagnostic[]
+  partRequests          PartRequest[]
+  evidenceRecords       EvidenceRecord[]
+  inventoryTransactions InventoryTransaction[]
 
   @@index([customerId])
   @@index([status])
@@ -525,6 +535,7 @@ model Booking {
   @@index([scheduledAt])
   @@index([technicianId])
   @@index([technicianId, status])
+  @@index([applianceAssetId])
   @@map("bookings")
 }
 
@@ -534,30 +545,31 @@ model BookingItem {
   serviceId String
 
   // Immutable price/service snapshots at booking time
-  serviceTitleSnapshot  String
-  categoryNameSnapshot  String?
-  durationSnapshot      String?
-  quantity              Int    @default(1)
-  unitPrice             Float
-  discount              Float  @default(0)
-  lineTotal             Float
+  serviceTitleSnapshot String
+  categoryNameSnapshot String?
+  durationSnapshot     String?
+  quantity             Int     @default(1)
+  unitPrice            Float
+  discount             Float   @default(0)
+  lineTotal            Float
 
-  status              BookingItemStatus @default(PENDING_MATCHING)
-  technicianId        String?
-  technician          TechnicianProfile? @relation(fields: [technicianId], references: [id])
-  assignedAt          DateTime?
-  acceptedAt          DateTime?
-  startedAt           DateTime?
-  completedAt         DateTime?
-  cancelledAt         DateTime?
-  cancellationReason  String?
+  status             BookingItemStatus  @default(PENDING_MATCHING)
+  technicianId       String?
+  technician         TechnicianProfile? @relation(fields: [technicianId], references: [id])
+  assignedAt         DateTime?
+  acceptedAt         DateTime?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
 
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
 
-  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  service Service @relation(fields: [serviceId], references: [id])
+  booking    Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  service    Service            @relation(fields: [serviceId], references: [id])
   dispatches BookingDispatch[]
+  diagnostic ServiceDiagnostic?
 
   @@index([bookingId])
   @@index([serviceId])
@@ -567,15 +579,15 @@ model BookingItem {
 }
 
 model BookingStatusHistory {
-  id            String        @id @default(cuid())
+  id            String         @id @default(cuid())
   bookingId     String
   fromStatus    BookingStatus?
   toStatus      BookingStatus
   changedBy     String?
-  changedByType String?       // 'CUSTOMER' | 'TECHNICIAN' | 'SYSTEM' | 'ADMIN'
+  changedByType String? // 'CUSTOMER' | 'TECHNICIAN' | 'SYSTEM' | 'ADMIN'
   reason        String?
   metadata      Json?
-  createdAt     DateTime      @default(now())
+  createdAt     DateTime       @default(now())
 
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
 
@@ -585,20 +597,20 @@ model BookingStatusHistory {
 }
 
 model BookingDispatch {
-  id           String   @id @default(cuid())
-  bookingId    String
+  id            String         @id @default(cuid())
+  bookingId     String
   bookingItemId String
-  technicianId String
-  distanceKm   Float
-  status       DispatchStatus @default(OFFERED)
-  expiresAt    DateTime
-  respondedAt  DateTime?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  technicianId  String
+  distanceKm    Float
+  status        DispatchStatus @default(OFFERED)
+  expiresAt     DateTime
+  respondedAt   DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
 
-  booking      Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  bookingItem  BookingItem       @relation(fields: [bookingItemId], references: [id], onDelete: Cascade)
-  technician   TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  booking     Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingItem BookingItem       @relation(fields: [bookingItemId], references: [id], onDelete: Cascade)
+  technician  TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
 
   @@unique([bookingItemId, technicianId])
   @@index([technicianId])
@@ -612,18 +624,18 @@ model BookingDispatch {
 }
 
 model Notification {
-  id           String   @id @default(cuid())
-  recipientId  String
-  type         String
-  title        String
-  message      String
-  bookingId    String?
-  metadata     Json?
-  isRead       Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id          String   @id @default(cuid())
+  recipientId String
+  type        String
+  title       String
+  message     String
+  bookingId   String?
+  metadata    Json?
+  isRead      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  user         User     @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [recipientId], references: [id], onDelete: Cascade)
 
   @@index([recipientId])
   @@index([isRead])
@@ -643,7 +655,7 @@ model DevicePushToken {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([pushToken])
@@ -661,7 +673,7 @@ model BookingSparePart {
   updatedAt DateTime @updatedAt
 
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  
+
   @@index([bookingId])
   @@map("booking_spare_parts")
 }
@@ -673,8 +685,8 @@ model TechnicianWallet {
   availableBalance Float             @default(0.0)
   currency         String            @default("INR")
   updatedAt        DateTime          @updatedAt
-  
-  transactions     WalletTransaction[]
+
+  transactions WalletTransaction[]
 
   @@map("technician_wallets")
 }
@@ -689,30 +701,30 @@ enum WalletTransactionType {
 }
 
 model WalletTransaction {
-  id               String                @id @default(cuid())
-  walletId         String
-  wallet           TechnicianWallet      @relation(fields: [walletId], references: [id])
-  type             WalletTransactionType
-  amount           Float
-  balanceBefore    Float
-  balanceAfter     Float
-  referenceId      String?               // E.g., Booking ID or Payment Gateway ID
-  description      String?
-  createdAt        DateTime              @default(now())
+  id            String                @id @default(cuid())
+  walletId      String
+  wallet        TechnicianWallet      @relation(fields: [walletId], references: [id])
+  type          WalletTransactionType
+  amount        Float
+  balanceBefore Float
+  balanceAfter  Float
+  referenceId   String? // E.g., Booking ID or Payment Gateway ID
+  description   String?
+  createdAt     DateTime              @default(now())
 
   @@index([walletId, createdAt])
   @@map("wallet_transactions")
 }
 
 model AdminWallet {
-  id                  String                   @id @default(cuid())
-  availableBalance    Float                    @default(0.0)
-  totalCommission     Float                    @default(0.0)
-  totalGstCollected   Float                    @default(0.0)
-  currency            String                   @default("INR")
-  updatedAt           DateTime                 @updatedAt
-  
-  transactions        AdminWalletTransaction[]
+  id                String   @id @default(cuid())
+  availableBalance  Float    @default(0.0)
+  totalCommission   Float    @default(0.0)
+  totalGstCollected Float    @default(0.0)
+  currency          String   @default("INR")
+  updatedAt         DateTime @updatedAt
+
+  transactions AdminWalletTransaction[]
 
   @@map("admin_wallets")
 }
@@ -725,37 +737,37 @@ enum AdminWalletTransactionType {
 }
 
 model AdminWalletTransaction {
-  id               String                     @id @default(cuid())
-  walletId         String
-  wallet           AdminWallet                @relation(fields: [walletId], references: [id])
-  type             AdminWalletTransactionType
-  amount           Float
-  balanceBefore    Float
-  balanceAfter     Float
-  referenceId      String?                    // E.g., Booking ID
-  description      String?
-  createdAt        DateTime                   @default(now())
+  id            String                     @id @default(cuid())
+  walletId      String
+  wallet        AdminWallet                @relation(fields: [walletId], references: [id])
+  type          AdminWalletTransactionType
+  amount        Float
+  balanceBefore Float
+  balanceAfter  Float
+  referenceId   String? // E.g., Booking ID
+  description   String?
+  createdAt     DateTime                   @default(now())
 
   @@index([walletId, createdAt])
   @@map("admin_wallet_transactions")
 }
 
 model Review {
-  id           String            @id @default(cuid())
-  bookingId    String            @unique
+  id           String   @id @default(cuid())
+  bookingId    String   @unique
   customerId   String
   technicianId String
   serviceId    String?
   rating       Int
   comment      String
   suggestion   String?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  booking      Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  customer     User              @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  technician   TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  service      Service?          @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  booking    Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  customer   User              @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  technician TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  service    Service?          @relation(fields: [serviceId], references: [id], onDelete: SetNull)
 
   @@index([customerId])
   @@index([technicianId])
@@ -778,7 +790,7 @@ model AuditLog {
   reason       String?
   createdAt    DateTime @default(now())
 
-  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([action])
@@ -787,3 +799,629 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+// ─── Appliance Diagnostic & Field Intelligence Enums ────────────────────────
+
+enum ApplianceCategory {
+  AIR_CONDITIONER
+  WASHING_MACHINE
+  REFRIGERATOR
+  GEYSER
+  MICROWAVE_OVEN
+  WATER_PURIFIER
+  TELEVISION
+  AIR_COOLER
+  OTHER
+}
+
+enum AgeSource {
+  MANUFACTURER_PLATE
+  PURCHASE_INVOICE
+  CUSTOMER_REPORTED
+  TECHNICIAN_ESTIMATE
+  UNKNOWN
+}
+
+enum EvidenceType {
+  VISUAL_INSPECTION
+  INSTRUMENT_MEASUREMENT
+  FUNCTIONAL_TEST
+  PART_DISASSEMBLY
+  ERROR_CODE_READ
+  CUSTOMER_REPORTED_ONLY
+}
+
+enum DiagnosisCertainty {
+  CONFIRMED_MEASURED
+  CONFIRMED_OBSERVED
+  PRELIMINARY_SUSPECTED
+}
+
+enum FaultSeverity {
+  MINOR
+  MODERATE
+  CRITICAL_INOPERATIVE
+  SAFETY_HAZARD
+}
+
+enum RootCauseCategory {
+  ELECTRICAL_SURGE_POWER_SPIKE
+  CHEMICAL_CORROSION_ENVIRONMENTAL
+  HARD_WATER_SCALE_CALCIFICATION
+  MAINTENANCE_NEGLECT_DIRT_ACCUMULATION
+  VIBRATION_FATIGUE_MECHANICAL
+  INSTALLATION_POOR_WORKMANSHIP
+  NORMAL_AGE_WEAR_AND_TEAR
+  RODENT_PEST_DAMAGE
+  UNKNOWN_UNRESOLVED
+}
+
+enum ResolutionType {
+  SERVICED_AND_CLEANED
+  PART_REPLACED_OEM
+  COMPONENT_REPAIRED
+  GAS_LEAK_FIXED_AND_CHARGED
+  ADJUSTED_AND_CALIBRATED
+  UNECONOMIC_OBSOLETE
+}
+
+enum DataQualityStatus {
+  COMPLETE
+  INCOMPLETE
+  PENDING_VERIFICATION
+  EXCLUDED_RESEARCH
+}
+
+// ─── Master Reference Data: Brand ──────────────────────────────────────────
+
+model Brand {
+  id             String   @id @default(cuid())
+  name           String // "LG", "Daikin", "Voltas", "IFB"
+  normalizedSlug String   @unique // "lg", "daikin", "voltas", "ifb"
+  aliases        String[] // ["LG Electronics", "L.G.", "LG India"]
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  assets              ApplianceAsset[]
+  diagnostics         ServiceDiagnostic[]
+  parts               PartMaster[]
+  partCompatibilities PartCompatibility[]
+
+  @@map("brands")
+}
+
+// ─── Longitudinal Asset Tracking: ApplianceAsset ───────────────────────────
+
+model ApplianceAsset {
+  id                String            @id @default(cuid())
+  customerId        String?
+  category          ApplianceCategory
+  brandId           String
+  modelNumber       String?
+  serialNumberHash  String? // Keyed SHA-256 for internal deduplication without raw PII
+  serialHashVersion Int               @default(1) // Version of HMAC key used for hash generation
+  manufactureYear   Int?
+  purchaseDate      DateTime?
+  ageSource         AgeSource         @default(UNKNOWN)
+  nickname          String? // e.g. "Master Bedroom Split AC"
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  customer    User?               @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  brand       Brand               @relation(fields: [brandId], references: [id])
+  bookings    Booking[]
+  diagnostics ServiceDiagnostic[]
+
+  @@index([customerId])
+  @@index([category, brandId])
+  @@map("appliance_assets")
+}
+
+// ─── Header Diagnostic Case: ServiceDiagnostic ─────────────────────────────
+
+model ServiceDiagnostic {
+  id               String  @id @default(cuid())
+  bookingId        String?
+  bookingItemId    String? @unique
+  applianceAssetId String?
+  brandId          String
+
+  // Provenance & Quality
+  taxonomyVersion   String            @default("2026.1")
+  dataQualityStatus DataQualityStatus @default(COMPLETE)
+  researchEligible  Boolean           @default(true) // Explicit gate for public research aggregation
+  recordedByTechId  String
+  recordedAt        DateTime          @default(now())
+  confirmedAt       DateTime?
+
+  // Appliance Age Context
+  applianceCategory ApplianceCategory
+  manufactureYear   Int?
+  purchaseDate      DateTime?
+  ageSource         AgeSource         @default(UNKNOWN)
+
+  // Overall Diagnostic Certainty
+  certainty DiagnosisCertainty @default(CONFIRMED_OBSERVED)
+
+  // Technical Cost Snapshot (On-site diagnostic estimation; BillingTransaction is authoritative ledger)
+  diagnosticFee       Decimal @default(0.00) @db.Decimal(10, 2)
+  laborCost           Decimal @default(0.00) @db.Decimal(10, 2)
+  partsCost           Decimal @default(0.00) @db.Decimal(10, 2)
+  totalCustomerCharge Decimal @default(0.00) @db.Decimal(10, 2)
+  currency            String  @default("INR")
+
+  // Context & Geography
+  technicianNotes String?
+  city            String // e.g. "Ahmedabad"
+  postalCode      String // e.g. "380015"
+  locality        String? // e.g. "Satellite"
+  waterTdsPpm     Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  booking        Booking?        @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  bookingItem    BookingItem?    @relation(fields: [bookingItemId], references: [id], onDelete: SetNull)
+  applianceAsset ApplianceAsset? @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
+  brand          Brand           @relation(fields: [brandId], references: [id])
+
+  // One-to-Many Normalized Child Dimensions
+  symptoms    DiagnosticSymptom[]
+  findings    DiagnosticFinding[]
+  evidences   DiagnosticEvidence[]
+  faults      DiagnosticFault[]
+  resolutions DiagnosticResolution[]
+  revisions   ServiceDiagnosticRevision[]
+
+  @@index([bookingId])
+  @@index([applianceCategory, brandId])
+  @@index([city, postalCode])
+  @@index([dataQualityStatus])
+  @@index([researchEligible, dataQualityStatus])
+  @@map("service_diagnostics")
+}
+
+// ─── Normalized Diagnostic Dimensions ──────────────────────────────────────
+
+model DiagnosticSymptom {
+  id           String            @id @default(cuid())
+  diagnosticId String
+  symptomCode  String // Standardized code e.g. "NO_COOLING"
+  isPrimary    Boolean           @default(false)
+  diagnostic   ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@index([symptomCode])
+  @@map("diagnostic_symptoms")
+}
+
+model DiagnosticFinding {
+  id           String            @id @default(cuid())
+  diagnosticId String
+  findingCode  String // Standardized code e.g. "LOW_SUCTION_PRESSURE"
+  observation  String?
+  isAbnormal   Boolean           @default(true)
+  diagnostic   ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@map("diagnostic_findings")
+}
+
+model DiagnosticEvidence {
+  id               String            @id @default(cuid())
+  diagnosticId     String
+  evidenceType     EvidenceType
+  description      String?
+  measurementValue Decimal?          @db.Decimal(10, 2)
+  measurementUnit  String? // e.g. "PSI", "uF", "Amps", "V", "degC"
+  referenceMin     Decimal?          @db.Decimal(10, 2)
+  referenceMax     Decimal?          @db.Decimal(10, 2)
+  isAbnormal       Boolean           @default(true)
+  recordedAt       DateTime          @default(now())
+  diagnostic       ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@map("diagnostic_evidences")
+}
+
+model DiagnosticFault {
+  id                String            @id @default(cuid())
+  diagnosticId      String
+  faultedComponent  String // Standardized e.g. "RUN_CAPACITOR"
+  rootCauseCategory RootCauseCategory
+  severity          FaultSeverity     @default(MODERATE)
+  isPrimary         Boolean           @default(false)
+  diagnostic        ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@index([faultedComponent])
+  @@index([rootCauseCategory])
+  @@map("diagnostic_faults")
+}
+
+model DiagnosticResolution {
+  id             String            @id @default(cuid())
+  diagnosticId   String
+  resolutionType ResolutionType
+  isPrimary      Boolean           @default(false)
+  description    String?
+  sparePartId    String? // Optional link to BookingSparePart
+  cost           Decimal           @default(0.00) @db.Decimal(10, 2)
+  diagnostic     ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@index([diagnosticId])
+  @@map("diagnostic_resolutions")
+}
+
+model ServiceDiagnosticRevision {
+  id               String            @id @default(cuid())
+  diagnosticId     String
+  revisionNumber   Int
+  modifiedByTechId String
+  changeReason     String
+  snapshotData     Json // Complete immutable snapshot of header and child records
+  createdAt        DateTime          @default(now())
+  diagnostic       ServiceDiagnostic @relation(fields: [diagnosticId], references: [id], onDelete: Cascade)
+
+  @@unique([diagnosticId, revisionNumber])
+  @@index([diagnosticId])
+  @@map("service_diagnostic_revisions")
+}
+
+// ─── D2C Domain Enums ─────────────────────────────────────────────────────────
+
+enum EngineerAuthorizationStatus {
+  PENDING_VERIFICATION // Default creation state; non-authorized until explicit verification
+  AUTHORIZED // Explicitly granted operational clearance
+  MIGRATION_EXCEPTION // Temporary grace period clearance (BD-017)
+  SUSPENDED // Temporarily deactivated
+  REVOKED // Permanently terminated by CRM or Admin
+}
+
+enum PartRequestStatus {
+  PENDING_REVIEW // Initial technician submission awaiting review
+  APPROVED // Binary admin decision: requisition approved
+  REJECTED // Binary admin decision: requisition denied with mandatory reason
+  CANCELLED // Withdrawn by technician prior to admin review only
+}
+
+enum InventoryLocationType {
+  WAREHOUSE
+  VAN_STOCK
+  RETURN_TRANSIT
+  OTHER
+}
+
+enum InventoryTransactionType {
+  STOCK_RECEIPT
+  TRANSFER_IN
+  TRANSFER_OUT
+  JOB_CONSUMPTION
+  DEFECTIVE_RETURN
+  ADJUSTMENT
+  WRITE_OFF
+}
+
+enum EvidenceVerificationStatus {
+  PENDING_REVIEW // Initial upload awaiting inspection
+  VERIFIED // Approved by quality auditor / admin
+  REJECTED // Denied due to defect/blur; requires superseding photo
+}
+
+enum OCRProcessingStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum OCRVerificationStatus {
+  UNVERIFIED // Raw output from OCR provider; strictly non-authoritative
+  VERIFIED_AS_IS // Human technician confirmed extraction without modification
+  VERIFIED_WITH_CORRECTIONS // Human technician corrected OCR misreadings; overrides stored
+  REJECTED // Unreadable or discarded by technician
+}
+
+enum IdempotencyStatus {
+  IN_FLIGHT
+  RESOLVED
+  FAILED
+}
+
+// ─── D2C Phase A.2 Target Domain Models (Semantically Audited) ────────────────
+
+model ExternalEngineerAuthorization {
+  id                  String                      @id @default(cuid())
+  crmProvider         String // e.g. "BRAND_OEM_CRM", "SALESFORCE_SERVICEMAX", "ZOHO"
+  externalEngineerId  String
+  authorizedPhone     String
+  fullName            String?
+  brandCertifications String[]
+  status              EngineerAuthorizationStatus @default(PENDING_VERIFICATION)
+  validFrom           DateTime                    @default(now())
+  validUntil          DateTime?
+
+  // Migration Grace Governance (BD-017: Duration & scopes policy-controlled)
+  exceptionExpiresAt DateTime?
+  permittedScopes    String[]
+
+  // Revocation Lifecycle
+  revokedAt        DateTime?
+  revocationReason String?
+
+  externalReference String?
+  sourceMetadata    Json?
+
+  // Relation to internal technician profile once mapped
+  technicianId String?
+  technician   TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([crmProvider, externalEngineerId])
+  @@index([authorizedPhone])
+  @@index([status])
+  @@index([technicianId])
+  @@map("external_engineer_authorizations")
+}
+
+model PartMaster {
+  id           String  @id @default(cuid())
+  partCode     String  @unique // e.g. "COMP-ROT-001"
+  name         String
+  category     String // e.g. "COMPRESSOR", "CAPACITOR", "MOTOR"
+  description  String?
+  brandId      String?
+  brand        Brand?  @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  isSerialized Boolean @default(false)
+  isActive     Boolean @default(true)
+
+  // Structural monetary fields in lowest integer units (paise); commercial formulas decoupled
+  standardCostPaise BigInt?
+  mrpPaise          BigInt?
+
+  metadata  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  compatibilities       PartCompatibility[]
+  requestItems          PartRequestItem[]
+  inventoryBalances     InventoryBalance[]
+  inventoryTransactions InventoryTransaction[]
+
+  @@index([category])
+  @@index([brandId])
+  @@index([isActive])
+  @@map("part_masters")
+}
+
+model PartCompatibility {
+  id                String             @id @default(cuid())
+  partId            String
+  part              PartMaster         @relation(fields: [partId], references: [id], onDelete: Cascade)
+  brandId           String?
+  brand             Brand?             @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  applianceCategory ApplianceCategory?
+  modelNumber       String? // Model number prefix or exact model; matching is service-level
+  compatibilityCode String?
+  notes             String?
+  metadata          Json?
+  createdAt         DateTime           @default(now())
+
+  @@index([partId])
+  @@index([brandId])
+  @@index([applianceCategory])
+  @@index([modelNumber])
+  @@map("part_compatibilities")
+}
+
+model PartRequest {
+  id            String            @id @default(cuid())
+  requestNumber String            @unique // e.g. "REQ-2026-00001"
+  bookingId     String
+  booking       Booking           @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  technicianId  String
+  technician    TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Restrict)
+  status        PartRequestStatus @default(PENDING_REVIEW)
+  requestedAt   DateTime          @default(now())
+
+  // Binary Admin Decision Machine (APPROVED or REJECTED)
+  reviewedByAdminId   String?
+  decidedAt           DateTime?
+  rejectionReasonCode String? // e.g. "WRONG_DIAGNOSIS", "PART_INCOMPATIBLE", "WARRANTY_DENIED"
+  rejectionNotes      String?
+
+  idempotencyKey String?
+  notes          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  items                 PartRequestItem[]
+  inventoryTransactions InventoryTransaction[]
+
+  @@index([bookingId])
+  @@index([technicianId])
+  @@index([status])
+  @@index([idempotencyKey])
+  @@map("part_requests")
+}
+
+model PartRequestItem {
+  id                String      @id @default(cuid())
+  requestId         String
+  request           PartRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  partId            String
+  part              PartMaster  @relation(fields: [partId], references: [id], onDelete: Restrict)
+  requestedQuantity Int         @default(1)
+  approvedQuantity  Int?
+  serialNumber      String?
+  notes             String?
+
+  @@index([requestId])
+  @@index([partId])
+  @@map("part_request_items")
+}
+
+model InventoryLocation {
+  id           String                @id @default(cuid())
+  locationCode String                @unique // e.g. "WH-CENTRAL-01", "VAN-TECH-104"
+  name         String
+  locationType InventoryLocationType
+  technicianId String?
+  technician   TechnicianProfile?    @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+  isActive     Boolean               @default(true)
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  balances     InventoryBalance[]
+  transactions InventoryTransaction[]
+
+  @@index([locationType])
+  @@index([technicianId])
+  @@map("inventory_locations")
+}
+
+model InventoryBalance {
+  id                String            @id @default(cuid())
+  locationId        String
+  location          InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  partId            String
+  part              PartMaster        @relation(fields: [partId], references: [id], onDelete: Restrict)
+  onHandQuantity    Int               @default(0)
+  allocatedQuantity Int               @default(0) // Supports BD-011 for reservation prior to deduction
+  defectiveQuantity Int               @default(0) // Supports BD-014 for salvage return tracking
+  version           Int               @default(1) // Optimistic concurrency defense
+  updatedAt         DateTime          @updatedAt
+
+  @@unique([locationId, partId])
+  @@index([partId])
+  @@map("inventory_balances")
+}
+
+model InventoryTransaction {
+  id              String                   @id @default(cuid())
+  locationId      String
+  location        InventoryLocation        @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  partId          String
+  part            PartMaster               @relation(fields: [partId], references: [id], onDelete: Restrict)
+  transactionType InventoryTransactionType
+
+  // Multi-Dimensional Ledger Quantities (Complete mathematical reconstruction)
+  quantityDelta   Int // Primary movement quantity (signed)
+  onHandBefore    Int
+  onHandAfter     Int
+  allocatedBefore Int
+  allocatedAfter  Int
+  defectiveBefore Int
+  defectiveAfter  Int
+
+  // Strict Referential Source Tracking
+  bookingId     String?
+  booking       Booking?     @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  partRequestId String?
+  partRequest   PartRequest? @relation(fields: [partRequestId], references: [id], onDelete: Restrict)
+
+  // External Reference Tracking (e.g. Hub Transfer ID)
+  referenceType String?
+  referenceId   String?
+
+  performedByUserId String?
+  notes             String?
+  createdAt         DateTime @default(now())
+
+  @@index([locationId, partId])
+  @@index([transactionType])
+  @@index([bookingId])
+  @@index([partRequestId])
+  @@index([createdAt])
+  @@index([referenceId])
+  @@map("inventory_transactions")
+}
+
+model EvidenceRecord {
+  id           String  @id @default(cuid())
+  bookingId    String
+  booking      Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  evidenceType String // Policy-controlled per BD-018; not a static enum
+
+  // Original Evidence Binary & Capture Metadata (Strictly Immutable after creation)
+  storageProvider  String   @default("WASABI_S3")
+  storageKey       String
+  mediaUrl         String?
+  sha256Hash       String
+  fileSizeBytes    Int?
+  mimeType         String?
+  capturedAt       DateTime @default(now())
+  uploadedByTechId String?
+
+  // Verification State (Controlled administrative mutation layer)
+  verificationStatus EvidenceVerificationStatus @default(PENDING_REVIEW)
+  verifiedByAdminId  String?
+  verifiedAt         DateTime?
+  rejectionReason    String? // Populated if REJECTED
+
+  // Append-only supersession relation (BD-008: replacement without deletion)
+  supersededById     String?
+  supersededBy       EvidenceRecord?  @relation("EvidenceSupersession", fields: [supersededById], references: [id], onDelete: SetNull)
+  supersedingRecords EvidenceRecord[] @relation("EvidenceSupersession")
+
+  // Geolocation is optional/nullable per BD-019
+  latitude       Float?
+  longitude      Float?
+  accuracyMeters Float?
+
+  metadata  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  ocrExtractions OCRExtraction[]
+
+  @@index([bookingId])
+  @@index([evidenceType])
+  @@index([verificationStatus])
+  @@index([sha256Hash])
+  @@index([uploadedByTechId])
+  @@map("evidence_records")
+}
+
+model OCRExtraction {
+  id               String              @id @default(cuid())
+  evidenceId       String
+  evidence         EvidenceRecord      @relation(fields: [evidenceId], references: [id], onDelete: Restrict)
+  provider         String? // e.g. "GOOGLE_VISION", "AWS_TEXTRACT", "INTERNAL"
+  rawPayload       Json? // Raw provider output
+  extractedFields  Json // Structured key-values (modelNumber, serialNumber, etc.)
+  confidence       Float?
+  processingStatus OCRProcessingStatus @default(PENDING)
+
+  // Human-in-the-Loop Provenance Gate
+  verificationStatus OCRVerificationStatus @default(UNVERIFIED)
+  verifiedByUserId   String?
+  verifiedAt         DateTime?
+  manualOverrides    Json? // Human-corrected fields
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([evidenceId])
+  @@index([verificationStatus])
+  @@map("ocr_extractions")
+}
+
+model IdempotencyRecord {
+  id                 String            @id @default(cuid())
+  key                String // Client-supplied idempotency key (e.g. UUIDv4)
+  scopeKey           String // Composite hash: tenant + actor + route
+  routeContext       String
+  actorId            String?
+  requestFingerprint String // SHA-256 of normalized request payload
+  status             IdempotencyStatus @default(IN_FLIGHT)
+  statusCode         Int?
+  responseBody       Json?
+  createdAt          DateTime          @default(now())
+  expiresAt          DateTime
+
+  @@unique([scopeKey, key])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
