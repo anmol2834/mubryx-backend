@@ -21,15 +21,8 @@ export class TemplateResolver {
     const templateName = this.configService.get<string>(envKey);
 
     if (!templateName) {
-      // Graceful fallback for ADMIN or unconfigured combinations
-      const customerFallback = this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN');
-      if (customerFallback) {
-        this.logger.warn(
-          `SMS template for ${internalKey} not found; falling back to default login template.`,
-        );
-        return customerFallback;
-      }
-      return 'Customer Login';
+      this.logger.error(`SMS template for ${internalKey} (${envKey}) is not configured.`);
+      throw new Error(`SMS template for ${internalKey} is not configured.`);
     }
 
     return templateName;
