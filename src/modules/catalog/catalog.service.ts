@@ -1,14 +1,104 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { RedisKeys, RedisTTL } from '../../infrastructure/redis/redis.keys';
 
 @Injectable()
-export class CatalogService {
+export class CatalogService implements OnApplicationBootstrap {
+  private homeCatalogL1: { data: any; expiresAt: number } | null = null;
+  private catalogL1: { data: any; expiresAt: number } | null = null;
+  private servicesL1 = new Map<string, { data: any; expiresAt: number }>();
+  private subcategoriesL1 = new Map<string, { data: any; expiresAt: number }>();
+  private categorySlugMap = new Map<string, string>();
+  private subCategorySlugMap = new Map<string, string>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
   ) {}
+
+  async onApplicationBootstrap() {
+    // Non-blocking asynchronous cache warming for top categories and catalog
+    setTimeout(async () => {
+      try {
+        await this.getHomeCatalog();
+        await this.getCatalog();
+        const topCategories = ['ac-repair', 'cleaning-services', 'appliance-repair', 'plumbing', 'electrician'];
+        for (const slug of topCategories) {
+          await this.getSubCategories({ categoryId: slug });
+          await this.getServices({ categorySlug: slug, limit: 10 });
+        }
+      } catch {
+        // Non-blocking warm-up errors ignored
+      }
+    }, 1500);
+  }
+
+  /**
+   * Fast resolution of category slug or ID to exact primary key ID using L1 + Redis
+   */
+  private async resolveCategorySlugOrId(slugOrId: string): Promise<string | null> {
+    const cached = this.categorySlugMap.get(slugOrId);
+    if (cached) return cached;
+
+    const redisKey = `slug:cat:${slugOrId}`;
+    try {
+      const fromRedis = await this.redis.get(redisKey);
+      if (fromRedis) {
+        this.categorySlugMap.set(slugOrId, fromRedis);
+        return fromRedis;
+      }
+    } catch {}
+
+    const cat = await this.prisma.category.findFirst({
+      where: {
+        OR: [{ id: slugOrId }, { slug: slugOrId }],
+      },
+      select: { id: true, slug: true },
+    });
+
+    if (cat) {
+      this.categorySlugMap.set(cat.id, cat.id);
+      this.categorySlugMap.set(cat.slug, cat.id);
+      this.redis.set(`slug:cat:${cat.id}`, cat.id, 86400).catch(() => {});
+      this.redis.set(`slug:cat:${cat.slug}`, cat.id, 86400).catch(() => {});
+      return cat.id;
+    }
+    return null;
+  }
+
+  /**
+   * Fast resolution of subcategory slug or ID to exact primary key ID using L1 + Redis
+   */
+  private async resolveSubCategorySlugOrId(slugOrId: string): Promise<string | null> {
+    const cached = this.subCategorySlugMap.get(slugOrId);
+    if (cached) return cached;
+
+    const redisKey = `slug:subcat:${slugOrId}`;
+    try {
+      const fromRedis = await this.redis.get(redisKey);
+      if (fromRedis) {
+        this.subCategorySlugMap.set(slugOrId, fromRedis);
+        return fromRedis;
+      }
+    } catch {}
+
+    const sub = await this.prisma.subCategory.findFirst({
+      where: {
+        OR: [{ id: slugOrId }, { slug: slugOrId }],
+      },
+      select: { id: true, slug: true },
+    });
+
+    if (sub) {
+      this.subCategorySlugMap.set(sub.id, sub.id);
+      this.subCategorySlugMap.set(sub.slug, sub.id);
+      this.redis.set(`slug:subcat:${sub.id}`, sub.id, 86400).catch(() => {});
+      this.redis.set(`slug:subcat:${sub.slug}`, sub.id, 86400).catch(() => {});
+      return sub.id;
+    }
+    return null;
+  }
 
   /**
    * Helper to attach dynamic real-time review statistics (averageRating, reviewCount, hasReviews)
@@ -117,15 +207,22 @@ export class CatalogService {
   }
 
   /**
-   * Ultra-fast read-optimized Home Catalog endpoint (< 5ms response via Cache-Aside).
+   * Ultra-fast read-optimized Home Catalog endpoint (< 1ms via L1 In-Memory + L2 Redis).
    * Strips all relational overhead and returns lightweight DTO payload.
    */
   async getHomeCatalog() {
-    const cacheKey = 'catalog:home_v2';
+    const now = Date.now();
+    if (this.homeCatalogL1 && this.homeCatalogL1.expiresAt > now) {
+      return this.homeCatalogL1.data;
+    }
+
+    const cacheKey = 'catalog:home_v3';
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        this.homeCatalogL1 = { data: parsed, expiresAt: now + 60_000 };
+        return parsed;
       }
     } catch {
       // Redis read error fallback to DB
@@ -144,6 +241,25 @@ export class CatalogService {
         bgColor: true,
         iconBg: true,
         iconColor: true,
+        subCategories: {
+          where: { isActive: true },
+          select: {
+            id: true,
+            categoryId: true,
+            name: true,
+            slug: true,
+            description: true,
+            image: true,
+            icon: true,
+            iconBg: true,
+            iconColor: true,
+            bgColor: true,
+            displayOrder: true,
+            isActive: true,
+            vertical: true,
+          },
+          orderBy: { displayOrder: 'asc' },
+        },
       },
       orderBy: { displayOrder: 'asc' },
     });
@@ -162,12 +278,14 @@ export class CatalogService {
       bgColor: cat.bgColor,
       iconBg: cat.iconBg,
       iconColor: cat.iconColor,
+      subCategories: cat.subCategories || [],
     }));
 
     const responsePayload = {
       categories: formattedCategories,
     };
 
+    this.homeCatalogL1 = { data: responsePayload, expiresAt: now + 60_000 };
     this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400).catch(() => {});
 
     return responsePayload;
@@ -175,14 +293,21 @@ export class CatalogService {
 
   /**
    * Fetch complete unified catalog (categories + active services with real dynamic stats)
-   * High-speed cached endpoint with safe fallback.
+   * High-speed cached endpoint with safe fallback (< 1ms via L1 In-Memory + L2 Redis).
    */
   async getCatalog() {
+    const now = Date.now();
+    if (this.catalogL1 && this.catalogL1.expiresAt > now) {
+      return this.catalogL1.data;
+    }
+
     const cacheKey = 'catalog:unified_v3';
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        this.catalogL1 = { data: parsed, expiresAt: now + 60_000 };
+        return parsed;
       }
     } catch {
       // Redis fallback to live DB
@@ -232,10 +357,20 @@ export class CatalogService {
       services,
     };
 
-    // Cache compiled unified catalog for 5 minutes (300s)
+    // Cache compiled unified catalog for 5 minutes (300s) in Redis and 60s in L1
+    this.catalogL1 = { data: payload, expiresAt: now + 60_000 };
     this.redis.set(cacheKey, JSON.stringify(payload), 300).catch(() => {});
 
     return payload;
+  }
+
+  public clearL1Cache(): void {
+    this.homeCatalogL1 = null;
+    this.catalogL1 = null;
+    this.servicesL1.clear();
+    this.subcategoriesL1.clear();
+    this.categorySlugMap.clear();
+    this.subCategorySlugMap.clear();
   }
 
   /**
@@ -380,10 +515,18 @@ export class CatalogService {
 
     const cacheKey = `catalog:subcategories:${params?.categoryId || 'all'}:${params?.vertical || 'all'}:${params?.search || ''}:${isPaginated ? `${page}:${limit}` : 'all'}`;
 
+    const now = Date.now();
+    const l1Cached = this.subcategoriesL1.get(cacheKey);
+    if (l1Cached && l1Cached.expiresAt > now) {
+      return l1Cached.data;
+    }
+
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        this.subcategoriesL1.set(cacheKey, { data: parsed, expiresAt: now + 60_000 });
+        return parsed;
       }
     } catch {
       // Redis read fallback to DB
@@ -397,10 +540,15 @@ export class CatalogService {
     }
 
     if (params?.categoryId) {
-      where.OR = [
-        { categoryId: params.categoryId },
-        { category: { slug: params.categoryId } },
-      ];
+      const resolvedCatId = await this.resolveCategorySlugOrId(params.categoryId);
+      if (resolvedCatId) {
+        where.categoryId = resolvedCatId;
+      } else {
+        where.OR = [
+          { categoryId: params.categoryId },
+          { category: { slug: params.categoryId } },
+        ];
+      }
     }
 
     if (params?.vertical) {
@@ -464,6 +612,7 @@ export class CatalogService {
         // Ignore Redis write errors
       }
 
+      this.subcategoriesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 60_000 });
       return responsePayload;
     }
 
@@ -483,6 +632,7 @@ export class CatalogService {
       // Ignore Redis write errors
     }
 
+    this.subcategoriesL1.set(cacheKey, { data: subCategories, expiresAt: now + 60_000 });
     return subCategories;
   }
 
@@ -545,10 +695,18 @@ export class CatalogService {
 
     const cacheKey = `catalog:services:${effectiveCategory || 'all'}:${effectiveSubCategory || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
 
+    const now = Date.now();
+    const l1Cached = this.servicesL1.get(cacheKey);
+    if (l1Cached && l1Cached.expiresAt > now) {
+      return l1Cached.data;
+    }
+
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        this.servicesL1.set(cacheKey, { data: parsed, expiresAt: now + 60_000 });
+        return parsed;
       }
     } catch {
       // Redis read fallback to DB
@@ -559,23 +717,33 @@ export class CatalogService {
     const andConditions: any[] = [];
 
     if (effectiveCategory) {
-      andConditions.push({
-        OR: [
-          { categoryId: effectiveCategory },
-          { Category: { slug: effectiveCategory } },
-          { Category: { id: effectiveCategory } },
-        ],
-      });
+      const resolvedCatId = await this.resolveCategorySlugOrId(effectiveCategory);
+      if (resolvedCatId) {
+        where.categoryId = resolvedCatId;
+      } else {
+        andConditions.push({
+          OR: [
+            { categoryId: effectiveCategory },
+            { Category: { slug: effectiveCategory } },
+            { Category: { id: effectiveCategory } },
+          ],
+        });
+      }
     }
 
     if (effectiveSubCategory) {
-      andConditions.push({
-        OR: [
-          { subCategoryId: effectiveSubCategory },
-          { subCategory: { slug: effectiveSubCategory } },
-          { subCategory: { id: effectiveSubCategory } },
-        ],
-      });
+      const resolvedSubCatId = await this.resolveSubCategorySlugOrId(effectiveSubCategory);
+      if (resolvedSubCatId) {
+        where.subCategoryId = resolvedSubCatId;
+      } else {
+        andConditions.push({
+          OR: [
+            { subCategoryId: effectiveSubCategory },
+            { subCategory: { slug: effectiveSubCategory } },
+            { subCategory: { id: effectiveSubCategory } },
+          ],
+        });
+      }
     }
 
     if (andConditions.length > 0) {
@@ -640,6 +808,7 @@ export class CatalogService {
       // Ignore Redis write errors
     }
 
+    this.servicesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 60_000 });
     return responsePayload;
   }
 

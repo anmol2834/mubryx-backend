@@ -9,6 +9,7 @@
     "build": "prisma generate && nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "node dist/main",
+    "redis:start": "C:\\app\\redis-bin\\redis-server.exe C:\\app\\redis-bin\\redis.windows.conf --port 6380 --bind 127.0.0.1",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
