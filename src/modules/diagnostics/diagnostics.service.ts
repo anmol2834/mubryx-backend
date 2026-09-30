@@ -417,6 +417,42 @@ export class DiagnosticsService {
               );
             }
 
+            // Idempotency: compare sequence within the same client instance stream or duplicate submission UUID
+            // CRITICAL: This MUST be evaluated BEFORE the optimistic concurrency (baseRevision) check.
+            // If the client's original request was committed (revision N -> N+1) but the HTTP response was lost,
+            // the client's outbox will retry with the exact same submissionId and its original baseRevision (N).
+            // Evaluating idempotency first allows the server to recognize the duplicate and return HTTP 200 (N+1)
+            // instead of falsely rejecting the retry as a stale revision (409).
+            const latestRev = existingDiag.revisions[0];
+            const snapshot = latestRev?.snapshotData as any;
+            const existingInstanceId = snapshot?.clientInstanceId;
+            const existingSeq = snapshot?.clientSequence;
+
+            // Same submission UUID: exact duplicate retry
+            if (
+              dto.clientSubmissionId &&
+              (snapshot?.clientSubmissionId === dto.clientSubmissionId ||
+                existingDiag.revisions.some((r) => (r.snapshotData as any)?.clientSubmissionId === dto.clientSubmissionId))
+            ) {
+              this.logger.log(`Ignoring duplicate submission with clientSubmissionId ${dto.clientSubmissionId}`);
+              return existingDiag;
+            }
+
+            // Same instance stream: sequence must strictly increase (superseded or duplicate retry)
+            if (
+              dto.clientInstanceId &&
+              existingInstanceId &&
+              dto.clientInstanceId === existingInstanceId &&
+              dto.clientSequence !== undefined &&
+              existingSeq !== undefined &&
+              existingSeq >= dto.clientSequence
+            ) {
+              this.logger.log(
+                `Ignoring superseded clientSequence ${dto.clientSequence} <= existing ${existingSeq} for instance ${dto.clientInstanceId}`,
+              );
+              return existingDiag;
+            }
+
             // Optimistic Concurrency Invariant: updating an existing diagnostic strictly REQUIRES baseRevision to match currentServerRevision
             const currentRevisionNumber = existingDiag.revisions[0].revisionNumber;
             if (dto.baseRevision === undefined) {
@@ -434,33 +470,6 @@ export class DiagnosticsService {
               throw new ConflictException(
                 `Diagnostic revision conflict: update specifies future baseRevision ${dto.baseRevision}, but server is only at revision ${currentRevisionNumber}. Please refresh and reconcile.`,
               );
-            }
-
-            // Idempotency: compare sequence within the same client instance stream
-            const latestRev = existingDiag.revisions[0];
-            const snapshot = latestRev?.snapshotData as any;
-            const existingInstanceId = snapshot?.clientInstanceId;
-            const existingSeq = snapshot?.clientSequence;
-
-            // Same submission UUID: exact duplicate retry
-            if (dto.clientSubmissionId && snapshot?.clientSubmissionId === dto.clientSubmissionId) {
-              this.logger.log(`Ignoring duplicate submission with clientSubmissionId ${dto.clientSubmissionId}`);
-              return existingDiag;
-            }
-
-            // Same instance stream: sequence must strictly increase
-            if (
-              dto.clientInstanceId &&
-              existingInstanceId &&
-              dto.clientInstanceId === existingInstanceId &&
-              dto.clientSequence !== undefined &&
-              existingSeq !== undefined &&
-              existingSeq >= dto.clientSequence
-            ) {
-              this.logger.log(
-                `Ignoring superseded clientSequence ${dto.clientSequence} <= existing ${existingSeq} for instance ${dto.clientInstanceId}`,
-              );
-              return existingDiag;
             }
 
             // Material change check: only increment revision on material modifications

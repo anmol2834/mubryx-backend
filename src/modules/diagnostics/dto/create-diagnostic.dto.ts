@@ -9,7 +9,7 @@ import {
   Min,
   Max,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import {
   ApplianceCategory,
   AgeSource,
@@ -75,6 +75,19 @@ export class DiagnosticFaultDto {
   @IsString()
   faultedComponent!: string;
 
+  @Transform(({ value }) => {
+    const map: Record<string, RootCauseCategory> = {
+      NORMAL_WEAR_AND_TEAR: RootCauseCategory.NORMAL_AGE_WEAR_AND_TEAR,
+      INSTALLATION_WORKMANSHIP_DEFECT: RootCauseCategory.INSTALLATION_POOR_WORKMANSHIP,
+      POWER_SURGE_ELECTRICAL_SPIKE: RootCauseCategory.ELECTRICAL_SURGE_POWER_SPIKE,
+      ENVIRONMENTAL_CORROSION: RootCauseCategory.CHEMICAL_CORROSION_ENVIRONMENTAL,
+      WATER_QUALITY_HARD_WATER_SCALE: RootCauseCategory.HARD_WATER_SCALE_CALCIFICATION,
+      MANUFACTURING_MATERIAL_DEFECT: RootCauseCategory.NORMAL_AGE_WEAR_AND_TEAR,
+      PEST_RODENT_DAMAGE: RootCauseCategory.RODENT_PEST_DAMAGE,
+      UNKNOWN_INCONCLUSIVE: RootCauseCategory.UNKNOWN_UNRESOLVED,
+    };
+    return map[value] || value;
+  })
   @IsEnum(RootCauseCategory)
   rootCauseCategory!: RootCauseCategory;
 
@@ -88,6 +101,19 @@ export class DiagnosticFaultDto {
 }
 
 export class DiagnosticResolutionDto {
+  @Transform(({ value }) => {
+    const map: Record<string, ResolutionType> = {
+      PART_REPLACED: ResolutionType.PART_REPLACED_OEM,
+      REFRIGERANT_LEAK_FIX_AND_CHARGED: ResolutionType.GAS_LEAK_FIXED_AND_CHARGED,
+      REPAIRED_COMPONENT_ON_SITE: ResolutionType.COMPONENT_REPAIRED,
+      CLEANED_AND_SERVICED: ResolutionType.SERVICED_AND_CLEANED,
+      CALIBRATED_ADJUSTED: ResolutionType.ADJUSTED_AND_CALIBRATED,
+      CUSTOMER_DECLINED_REPAIR: ResolutionType.UNECONOMIC_OBSOLETE,
+      REPAIR_NOT_FEASIBLE_RECOMMEND_REPLACEMENT: ResolutionType.UNECONOMIC_OBSOLETE,
+      TEMPORARY_STABILIZATION: ResolutionType.COMPONENT_REPAIRED,
+    };
+    return map[value] || value;
+  })
   @IsEnum(ResolutionType)
   resolutionType!: ResolutionType;
 

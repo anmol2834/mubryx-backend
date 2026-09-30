@@ -154,11 +154,13 @@ CREATE TABLE "inventory_transactions" (
     "locationId" TEXT NOT NULL,
     "partId" TEXT NOT NULL,
     "transactionType" "InventoryTransactionType" NOT NULL,
-    "quantityDelta" INTEGER NOT NULL,
+    "onHandDelta" INTEGER NOT NULL,
     "onHandBefore" INTEGER NOT NULL,
     "onHandAfter" INTEGER NOT NULL,
+    "allocatedDelta" INTEGER NOT NULL,
     "allocatedBefore" INTEGER NOT NULL,
     "allocatedAfter" INTEGER NOT NULL,
+    "defectiveDelta" INTEGER NOT NULL,
     "defectiveBefore" INTEGER NOT NULL,
     "defectiveAfter" INTEGER NOT NULL,
     "bookingId" TEXT,
@@ -183,13 +185,13 @@ CREATE TABLE "evidence_records" (
     "sha256Hash" TEXT NOT NULL,
     "fileSizeBytes" INTEGER,
     "mimeType" TEXT,
-    "capturedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "capturedAt" TIMESTAMP(3) NOT NULL,
     "uploadedByTechId" TEXT,
     "verificationStatus" "EvidenceVerificationStatus" NOT NULL DEFAULT 'PENDING_REVIEW',
     "verifiedByAdminId" TEXT,
     "verifiedAt" TIMESTAMP(3),
     "rejectionReason" TEXT,
-    "supersededById" TEXT,
+    "supersedesId" TEXT,
     "latitude" DOUBLE PRECISION,
     "longitude" DOUBLE PRECISION,
     "accuracyMeters" DOUBLE PRECISION,
@@ -206,7 +208,7 @@ CREATE TABLE "ocr_extractions" (
     "evidenceId" TEXT NOT NULL,
     "provider" TEXT,
     "rawPayload" JSONB,
-    "extractedFields" JSONB NOT NULL,
+    "extractedFields" JSONB,
     "confidence" DOUBLE PRECISION,
     "processingStatus" "OCRProcessingStatus" NOT NULL DEFAULT 'PENDING',
     "verificationStatus" "OCRVerificationStatus" NOT NULL DEFAULT 'UNVERIFIED',
@@ -340,6 +342,7 @@ CREATE INDEX "evidence_records_sha256Hash_idx" ON "evidence_records"("sha256Hash
 
 -- CreateIndex
 CREATE INDEX "evidence_records_uploadedByTechId_idx" ON "evidence_records"("uploadedByTechId");
+CREATE INDEX "evidence_records_supersedesId_idx" ON "evidence_records"("supersedesId");
 
 -- CreateIndex
 CREATE INDEX "ocr_extractions_evidenceId_idx" ON "ocr_extractions"("evidenceId");
@@ -402,7 +405,7 @@ ALTER TABLE "inventory_transactions" ADD CONSTRAINT "inventory_transactions_part
 ALTER TABLE "evidence_records" ADD CONSTRAINT "evidence_records_bookingId_fkey" FOREIGN KEY ("bookingId") REFERENCES "bookings"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "evidence_records" ADD CONSTRAINT "evidence_records_supersededById_fkey" FOREIGN KEY ("supersededById") REFERENCES "evidence_records"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "evidence_records" ADD CONSTRAINT "evidence_records_supersedesId_fkey" FOREIGN KEY ("supersedesId") REFERENCES "evidence_records"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ocr_extractions" ADD CONSTRAINT "ocr_extractions_evidenceId_fkey" FOREIGN KEY ("evidenceId") REFERENCES "evidence_records"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -466,3 +469,16 @@ ALTER TABLE "part_masters"
 ALTER TABLE "part_masters"
     ADD CONSTRAINT "chk_part_masters_mrp_non_negative"
     CHECK ("mrpPaise" IS NULL OR "mrpPaise" >= 0);
+
+-- Inventory Transaction Delta Mathematical Integrity Constraints
+ALTER TABLE "inventory_transactions"
+    ADD CONSTRAINT "chk_inventory_transactions_on_hand_delta_math"
+    CHECK ("onHandAfter" = "onHandBefore" + "onHandDelta");
+
+ALTER TABLE "inventory_transactions"
+    ADD CONSTRAINT "chk_inventory_transactions_allocated_delta_math"
+    CHECK ("allocatedAfter" = "allocatedBefore" + "allocatedDelta");
+
+ALTER TABLE "inventory_transactions"
+    ADD CONSTRAINT "chk_inventory_transactions_defective_delta_math"
+    CHECK ("defectiveAfter" = "defectiveBefore" + "defectiveDelta");

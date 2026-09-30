@@ -11,6 +11,7 @@ import { WasabiStorageProvider } from './wasabi-storage.provider';
       provide: STORAGE_PROVIDER,
       useFactory: (config: ConfigService) => {
         const provider = config.get<string>('storage.provider');
+        // Falls back to MockStorageProvider if provider is 'mock' or wasabi is inactive
         if (provider === 'wasabi') {
           return new WasabiStorageProvider(config);
         }

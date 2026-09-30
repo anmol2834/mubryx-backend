@@ -11,6 +11,7 @@ import {
   UseGuards,
   Req,
   BadRequestException,
+  HttpException,
   Headers,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -161,26 +162,33 @@ export class TechniciansController {
       throw new BadRequestException('Request must be multipart/form-data');
     }
 
-    const data = await req.file();
-    if (!data) {
-      throw new BadRequestException('No document file was uploaded');
+    try {
+      const data = await req.file();
+      if (!data) {
+        throw new BadRequestException('No document file was uploaded');
+      }
+
+      const rawType = (data.fields as any)?.documentType;
+      const documentType = (
+        (req.query as any)?.documentType ||
+        (typeof rawType === 'object' ? rawType?.value : rawType)
+      ) as DocumentType;
+
+      if (!documentType) {
+        throw new BadRequestException('documentType field is required');
+      }
+
+      const buffer = await data.toBuffer();
+      return await this.techniciansService.uploadDocument(userId, documentType, {
+        buffer,
+        filename: data.filename,
+        mimetype: data.mimetype,
+      });
+    } catch (err: any) {
+      console.error(`[UploadDocument Error] User: ${userId}`, err);
+      if (err instanceof HttpException) throw err;
+      throw new BadRequestException(`Document upload failed: ${err?.message || 'Unknown error'}`);
     }
-
-    const rawType = (data.fields as any)?.documentType;
-    const documentType = (
-      typeof rawType === 'object' ? rawType?.value : rawType
-    ) as DocumentType;
-
-    if (!documentType) {
-      throw new BadRequestException('documentType field is required');
-    }
-
-    const buffer = await data.toBuffer();
-    return this.techniciansService.uploadDocument(userId, documentType, {
-      buffer,
-      filename: data.filename,
-      mimetype: data.mimetype,
-    });
   }
 
   @ApiBearerAuth()
@@ -197,17 +205,23 @@ export class TechniciansController {
       throw new BadRequestException('Request must be multipart/form-data');
     }
 
-    const data = await req.file();
-    if (!data) {
-      throw new BadRequestException('No photo file was uploaded');
-    }
+    try {
+      const data = await req.file();
+      if (!data) {
+        throw new BadRequestException('No photo file was uploaded');
+      }
 
-    const buffer = await data.toBuffer();
-    return this.techniciansService.uploadProfilePhoto(userId, {
-      buffer,
-      filename: data.filename,
-      mimetype: data.mimetype,
-    });
+      const buffer = await data.toBuffer();
+      return await this.techniciansService.uploadProfilePhoto(userId, {
+        buffer,
+        filename: data.filename,
+        mimetype: data.mimetype,
+      });
+    } catch (err: any) {
+      console.error(`[UploadProfilePhoto Error] User: ${userId}`, err);
+      if (err instanceof HttpException) throw err;
+      throw new BadRequestException(`Profile photo upload failed: ${err?.message || 'Unknown error'}`);
+    }
   }
 
   @ApiBearerAuth()

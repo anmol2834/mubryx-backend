@@ -247,12 +247,12 @@ Every field, relation, constraint, and index has been classified under the canon
   - `sha256Hash`: `String`
   - `fileSizeBytes`: `Int?`
   - `mimeType`: `String?`
-  - `capturedAt`: `DateTime @default(now())`
+  - `capturedAt`: `DateTime` (Explicit client capture timestamp; no server default)
   - `uploadedByTechId`: `String?`
-  - `isVerified`: `Boolean @default(false)`
+  - `verificationStatus`: `EvidenceVerificationStatus @default(PENDING_REVIEW)`
   - `verifiedByAdminId`: `String?`
   - `verifiedAt`: `DateTime?`
-  - `supersededById`: `String?` (Self-referential foreign key)
+  - `supersedesId`: `String?` (Canonical append-only foreign key: NEW evidence points to OLD evidence)
   - `latitude`: `Float?` (Strictly optional/nullable per BD-019)
   - `longitude`: `Float?` (Strictly optional/nullable per BD-019)
   - `accuracyMeters`: `Float?`
@@ -260,15 +260,15 @@ Every field, relation, constraint, and index has been classified under the canon
   - `createdAt`: `DateTime @default(now())`
   - `updatedAt`: `DateTime @updatedAt`
 * **Relations:**
-  - `booking`: `Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)`
-  - `supersededBy`: `EvidenceRecord? @relation("EvidenceSupersession", fields: [supersededById], references: [id], onDelete: SetNull)`
-  - `supersedingRecords`: `EvidenceRecord[] @relation("EvidenceSupersession")`
+  - `booking`: `Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)`
+  - `supersedes`: `EvidenceRecord? @relation("EvidenceSupersession", fields: [supersedesId], references: [id], onDelete: Restrict)`
+  - `supersededBy`: `EvidenceRecord[] @relation("EvidenceSupersession")`
   - `ocrExtractions`: `OCRExtraction[]`
 * **Indexes & Unique Constraints:**
-  - Indexes: `[bookingId]`, `[evidenceType]`, `[sha256Hash]`, `[uploadedByTechId]`
-* **Delete Behavior:** Deleting a `Booking` cascades to its evidence records. Supersession links set null on delete (`onDelete: SetNull`).
+  - Indexes: `[bookingId]`, `[evidenceType]`, `[verificationStatus]`, `[sha256Hash]`, `[uploadedByTechId]`, `[supersedesId]`
+* **Delete Behavior:** Deleting parent or referenced evidence records is rejected (`onDelete: Restrict`). Historical evidence records cannot be deleted while referenced by replacement records.
 * **Concurrency Fields:** Handled via SHA-256 hash deduplication.
-* **Audit Dependencies:** Append-only supersession model enforces `BD-008` (replacement without deletion).
+* **Audit Dependencies:** Canonical append-only supersession model enforces `BD-008` (replacement without mutating original evidence).
 * **Business Decisions Not Encoded:**
   - `BD-007`: Evidence retention duration is not hardcoded in schema.
   - `BD-018`: No global mandatory evidence checklist is encoded in column constraints.

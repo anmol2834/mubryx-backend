@@ -204,8 +204,10 @@ model InventoryTransaction {
   part              PartMaster               @relation(fields: [partId], references: [id], onDelete: Restrict)
   transactionType   InventoryTransactionType
 
-  // Multi-Dimensional Ledger Quantities
-  quantityDelta     Int                      // Primary movement quantity (signed)
+  // Multi-Dimensional Ledger Quantities (Strict 3-Delta Mathematical Model)
+  onHandDelta       Int                      // Serviceable stock movement (signed)
+  allocatedDelta    Int                      // Allocated/reserved stock movement (signed)
+  defectiveDelta    Int                      // Defective/salvage stock movement (signed)
   onHandBefore      Int
   onHandAfter       Int
   allocatedBefore   Int
@@ -346,7 +348,7 @@ OCR provenance:
 - Manual override diffs preserved for human review auditing.
 
 Inventory ledger:
-- Full mathematical reconstructability: quantityDelta + before/after tracking on onHand, allocated, and defective.
+- Full mathematical reconstructability: discrete 3-delta tracking (onHandDelta, allocatedDelta, defectiveDelta) + before/after tracking on onHand, allocated, and defective.
 - Fully supports BD-011 (deduction moment) and BD-014 (scrap returns) without schema redesign.
 
 Idempotency:

@@ -1306,8 +1306,12 @@ model InventoryTransaction {
   part            PartMaster               @relation(fields: [partId], references: [id], onDelete: Restrict)
   transactionType InventoryTransactionType
 
-  // Multi-Dimensional Ledger Quantities (Complete mathematical reconstruction)
-  quantityDelta   Int // Primary movement quantity (signed)
+  // Canonical Multi-Dimensional Movement Deltas (Signed delta per balance dimension)
+  onHandDelta    Int
+  allocatedDelta Int
+  defectiveDelta Int
+
+  // Pre- and Post-Transaction Snapshots (Guarantees exact mathematical lineage)
   onHandBefore    Int
   onHandAfter     Int
   allocatedBefore Int
@@ -1344,14 +1348,17 @@ model EvidenceRecord {
   booking      Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
   evidenceType String // Policy-controlled per BD-018; not a static enum
 
-  // Original Evidence Binary & Capture Metadata (Strictly Immutable after creation)
-  storageProvider  String   @default("WASABI_S3")
-  storageKey       String
+  // Canonical Evidence Identity (Storage key + SHA-256 cryptographic digest)
+  storageProvider String  @default("WASABI_S3")
+  storageKey      String
+  sha256Hash      String
+  fileSizeBytes   Int?
+  mimeType        String?
+
+  // Derived / Transient Presentation URL (Non-authoritative presentation cache; presigned URLs are ephemeral)
   mediaUrl         String?
-  sha256Hash       String
-  fileSizeBytes    Int?
-  mimeType         String?
-  capturedAt       DateTime @default(now())
+  // Evidence capture timestamp must represent client capture event (no server ingestion default)
+  capturedAt       DateTime
   uploadedByTechId String?
 
   // Verification State (Controlled administrative mutation layer)
@@ -1360,10 +1367,10 @@ model EvidenceRecord {
   verifiedAt         DateTime?
   rejectionReason    String? // Populated if REJECTED
 
-  // Append-only supersession relation (BD-008: replacement without deletion)
-  supersededById     String?
-  supersededBy       EvidenceRecord?  @relation("EvidenceSupersession", fields: [supersededById], references: [id], onDelete: SetNull)
-  supersedingRecords EvidenceRecord[] @relation("EvidenceSupersession")
+  // Canonical append-only supersession relation (BD-008: NEW record points to OLD record via supersedesId)
+  supersedesId String?
+  supersedes   EvidenceRecord?  @relation("EvidenceSupersession", fields: [supersedesId], references: [id], onDelete: Restrict)
+  supersededBy EvidenceRecord[] @relation("EvidenceSupersession")
 
   // Geolocation is optional/nullable per BD-019
   latitude       Float?
@@ -1381,6 +1388,7 @@ model EvidenceRecord {
   @@index([verificationStatus])
   @@index([sha256Hash])
   @@index([uploadedByTechId])
+  @@index([supersedesId])
   @@map("evidence_records")
 }
 
@@ -1390,7 +1398,7 @@ model OCRExtraction {
   evidence         EvidenceRecord      @relation(fields: [evidenceId], references: [id], onDelete: Restrict)
   provider         String? // e.g. "GOOGLE_VISION", "AWS_TEXTRACT", "INTERNAL"
   rawPayload       Json? // Raw provider output
-  extractedFields  Json // Structured key-values (modelNumber, serialNumber, etc.)
+  extractedFields  Json? // Structured key-values (nullable during PENDING to avoid fabricated empty payloads)
   confidence       Float?
   processingStatus OCRProcessingStatus @default(PENDING)
 

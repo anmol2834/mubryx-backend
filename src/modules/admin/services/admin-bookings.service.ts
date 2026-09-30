@@ -123,6 +123,20 @@ export class AdminBookingsService {
           include: { technician: { include: { user: true } } },
         },
         review: true,
+        diagnostics: {
+          include: {
+            brand: true,
+            applianceAsset: true,
+            symptoms: true,
+            findings: true,
+            evidences: true,
+            faults: true,
+            resolutions: true,
+            revisions: {
+              orderBy: { revisionNumber: 'asc' },
+            },
+          },
+        },
       },
     });
 

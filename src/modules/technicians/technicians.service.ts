@@ -83,8 +83,8 @@ export class TechniciansService {
           role: 'TECHNICIAN',
         },
       });
-    } else if (user.role !== 'TECHNICIAN') {
-      // Upgrade role to TECHNICIAN if missing
+    } else if (user.role !== 'TECHNICIAN' && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
+      // Upgrade role to TECHNICIAN only for customer accounts, preserving ADMIN/SUPER_ADMIN privileges
       user = await this.prisma.user.update({
         where: { id: user.id },
         data: { role: 'TECHNICIAN' },

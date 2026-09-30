@@ -33,10 +33,10 @@ The Phase A.2 schema (`prisma/schema.prisma`) represents the decoupled, additive
   * `verifiedByAdminId`
   * `verifiedAt`
   * `rejectionReason`
-* **Lineage & Supersession:** Rejected or updated evidence must not be deleted. Supersession is modeled via the recursive lineage reference `supersededById` (`onDelete: SetNull`), preserving an immutable chain of custody.
+* **Lineage & Supersession:** Rejected or updated evidence must not be deleted. Supersession is modeled via the canonical append-only reference `supersedesId` (`onDelete: Restrict`), where the replacement evidence points to the superseded original evidence without mutating the original record.
 
 ### OCR Provenance
-* **AI Extraction Isolation:** `ocr_extractions` retains `rawPayload` (full model response), `extractedFields` (structured key-values), and `confidence` score.
+* **AI Extraction Isolation:** `ocr_extractions` retains `rawPayload` (full model response), `extractedFields` (structured key-values; nullable during `PENDING` without fabricated dummy payloads), and `confidence` score.
 * **Human-in-the-Loop Verification Gate:** Direct silent database writes from OCR are strictly prohibited. The record enforces:
   * `processingStatus` (`PENDING` | `COMPLETED` | `FAILED`)
   * `verificationStatus` (`UNVERIFIED` | `VERIFIED_AS_IS` | `VERIFIED_WITH_CORRECTIONS` | `REJECTED`)
@@ -45,7 +45,7 @@ The Phase A.2 schema (`prisma/schema.prisma`) represents the decoupled, additive
 
 ### Inventory Quantity & Ledger Semantics
 * **Multi-Location Quantities:** Balances tracked per `(locationId, partId)` with non-negative constraints.
-* **Double-Entry Audit Ledger:** `inventory_transactions` enforces immutable before/after state snapshots alongside quantity deltas, linked directly to operational origins (`bookingId`, `partRequestId`).
+* **Multi-Dimensional Inventory Audit Ledger:** `inventory_transactions` enforces immutable before/after state snapshots alongside discrete signed deltas (`onHandDelta`, `allocatedDelta`, `defectiveDelta`), linked directly to operational origins (`bookingId`, `partRequestId`).
 
 ### Idempotency Scoping
 * **Composite Route/Actor Scoping:** `idempotency_records` enforces `@@unique([scopeKey, key])` to prevent key collisions across disparate operations.
@@ -58,7 +58,7 @@ The Phase A.2 schema (`prisma/schema.prisma`) represents the decoupled, additive
 
 ## 2. CHECK CONSTRAINTS
 
-Prisma Schema Language (PSL) cannot natively declare PostgreSQL table-level `CHECK` constraints. Thirteen (13) database-level constraints were injected into the draft migration SQL to enforce inviolable data boundaries.
+Prisma Schema Language (PSL) cannot natively declare PostgreSQL table-level `CHECK` constraints. Sixteen (16) database-level constraints were injected into the draft migration SQL to enforce inviolable data boundaries.
 
 ### Part Requisition Constraints
 ```sql
@@ -138,7 +138,7 @@ ALTER TABLE "part_masters"
 * `defectiveQuantity`: Damaged, faulty, or replaced core parts held in quarantine at the location pending return transit, vendor warranty claim, or refurbishment.
 
 ### Transaction Ledger Fields
-* `quantityDelta`: The net signed integer change applied to the primary stock bucket during this transaction (positive for receipts/returns, negative for consumptions/write-offs).
+* `onHandDelta`, `allocatedDelta`, `defectiveDelta`: The discrete signed integer changes applied to the respective inventory buckets during this transaction, strictly governed by check constraints (`onHandAfter = onHandBefore + onHandDelta`, etc.).
 * `onHandBefore` / `onHandAfter`: The exact snapshot of serviceable stock immediately prior to and after the atomic transaction.
 * `allocatedBefore` / `allocatedAfter`: The exact snapshot of reserved stock immediately prior to and after the atomic transaction.
 * `defectiveBefore` / `defectiveAfter`: The exact snapshot of quarantined/faulty stock immediately prior to and after the atomic transaction.
@@ -157,7 +157,7 @@ ALTER TABLE "part_masters"
 2. **Review & Rejection Workflow:**
    Admin review outcomes update only `verificationStatus`, `verifiedByAdminId`, `verifiedAt`, and `rejectionReason`.
 3. **No Silent Destruction:**
-   No `DELETE CASCADE` or hard-deletion endpoint exists for evidence records. If an asset is rejected, a newly captured asset references the rejected record via `supersededById`.
+   No `DELETE CASCADE` or hard-deletion endpoint exists for evidence records. If an asset is rejected, a newly captured asset references the rejected record via `supersedesId`.
 
 ---
 
@@ -170,11 +170,11 @@ ALTER TABLE "part_masters"
 | `PartRequest ➔ PartRequestItem` | `RESTRICT` | Requisition header cannot be deleted if line items exist. Items must be cancelled or preserved. | Eliminates orphaned or ghost stock approvals. |
 | `PartMaster ➔ PartRequestItem` | `RESTRICT` | Catalog part cannot be deleted if it has historical requisition lines. | Prevents broken foreign keys in job billing and historical logs. |
 | `Booking ➔ EvidenceRecord` | `RESTRICT` | A service booking cannot be deleted if field evidence (photos/scans) is attached. | Protects evidentiary chain of custody required for warranty/dispute audit. |
-| `EvidenceRecord ➔ EvidenceRecord (supersededById)` | `SET NULL` | If a superseding evidence record is removed, the historical original record's link is nulled, preserving the original record. | Prevents recursive cascade deletions of historical evidence chains. |
+| `EvidenceRecord ➔ EvidenceRecord (supersedesId)` | `RESTRICT` | An evidence record cannot be deleted if a superseding replacement record points to it. | Guarantees permanent audit lineage preservation. |
 | `EvidenceRecord ➔ OCRExtraction` | `RESTRICT` | Evidence photos cannot be deleted while OCR analysis records reference them. | Preserves machine extraction history and technician verification provenance. |
 | `InventoryLocation ➔ InventoryBalance` | `RESTRICT` | A warehouse or van location cannot be deleted while stock balance records exist. | Prevents untracked loss of inventory positions. |
 | `PartMaster ➔ InventoryBalance` | `RESTRICT` | A catalog part cannot be deleted while active location balances exist. | Prevents phantom physical inventory balances. |
-| `InventoryLocation ➔ InventoryTransaction` | `RESTRICT` | Locations cannot be deleted if historical transactions reference them. | Guarantees permanent double-entry ledger immutability. |
+| `InventoryLocation ➔ InventoryTransaction` | `RESTRICT` | Locations cannot be deleted if historical transactions reference them. | Guarantees permanent inventory audit ledger immutability. |
 | `PartMaster ➔ InventoryTransaction` | `RESTRICT` | Catalog parts cannot be deleted if ledger transactions exist. | Guarantees permanent SKU traceability. |
 | `Booking ➔ InventoryTransaction` | `RESTRICT` | Bookings tied to consumed stock cannot be deleted. | Preserves job-level cost accounting and material auditability. |
 | `PartRequest ➔ InventoryTransaction` | `RESTRICT` | Approved requests tied to ledger transactions cannot be deleted. | Preserves requisition-to-ledger linkage. |
@@ -240,7 +240,7 @@ PartRequestStatus:
 * **Artifact Path:** `prisma/migrations/20260923173500_add_d2c_phase_a_models/migration.sql`
 * **Status:** `DRAFT_REVIEWED`
 * **Destructive Operations:** `NONE`
-* **Custom SQL:** `13 PostgreSQL CHECK constraints added for quantity and monetary hardening`
+* **Custom SQL:** `16 PostgreSQL CHECK constraints added for quantity and monetary hardening`
 * **Migration Applied:** `NO`
 * **Development Database Modified:** `NO`
 * **Staging Database Modified:** `NO`
@@ -256,7 +256,7 @@ CONCISE SQL RISK REPORT — MIGRATION 20260923173500_add_d2c_phase_a_models
 ================================================================================
 
 1. DDL CLASSIFICATION:
-   - 100% Additive (8 ENUMs, 11 TABLEs, 33 INDEXes, 16 FKs, 13 CHECK constraints).
+   - 100% Additive (8 ENUMs, 11 TABLEs, 33 INDEXes, 16 FKs, 16 CHECK constraints).
    - Zero structural mutations on existing production tables.
 
 2. LOCK CONTENTION RISK:
@@ -268,9 +268,9 @@ CONCISE SQL RISK REPORT — MIGRATION 20260923173500_add_d2c_phase_a_models
      foreign key validation evaluates instantaneously.
 
 3. REVERSIBILITY / ROLLBACK SAFETY:
-   - 100% Reversible.
-   - A rollback migration involves solely DROP TABLE and DROP TYPE in reverse dependency order.
-   - No historical production data is modified, truncated, or dropped.
+   - Structurally Reversible (data-preserving rollback not guaranteed once production transactions occur).
+   - A structural rollback migration involves solely DROP TABLE and DROP TYPE in reverse dependency order.
+   - Pre-existing historical production data is unmodified; however, Phase A operational data recorded after deployment would be destroyed upon drop.
 
 4. TRANSACTION ISOLATION:
    - PostgreSQL executes DDL within an explicit transaction block (BEGIN ... COMMIT).
