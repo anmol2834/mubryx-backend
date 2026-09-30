@@ -55,7 +55,7 @@ describe('AdminModule Security & Services', () => {
 
   describe('AdminAuthService - Access Control', () => {
     it('should reject OTP requests from non-admin users', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue(null);
+      mockPrisma.user.findFirst.mockResolvedValue(null);
 
       await expect(
         adminAuthService.requestOtp({ phone: '9876543210' })
@@ -65,7 +65,7 @@ describe('AdminModule Security & Services', () => {
     });
 
     it('should reject OTP requests if user has CUSTOMER role', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue({
+      mockPrisma.user.findFirst.mockResolvedValue({
         id: 'user_1',
         phone: '+919876543210',
         role: UserRole.CUSTOMER,
@@ -80,7 +80,7 @@ describe('AdminModule Security & Services', () => {
     });
 
     it('should accept OTP request for verified ADMIN role', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue({
+      mockPrisma.user.findFirst.mockResolvedValue({
         id: 'admin_user_1',
         phone: '+918080827726',
         role: UserRole.ADMIN,
@@ -89,7 +89,11 @@ describe('AdminModule Security & Services', () => {
 
       const res = await adminAuthService.requestOtp({ phone: '8080827726' });
       expect(res.expiresIn).toBe(300);
-      expect(mockOtpService.requestOtp).toHaveBeenCalledWith('8080827726');
+      expect(mockOtpService.requestOtp).toHaveBeenCalledWith(
+        '8080827726',
+        'ADMIN',
+        'LOGIN',
+      );
     });
 
     it('should reject verifyOtp if OtpService throws', async () => {
@@ -102,7 +106,7 @@ describe('AdminModule Security & Services', () => {
 
     it('should issue tokens for valid admin and record audit log', async () => {
       mockOtpService.verifyOtp.mockResolvedValue(true);
-      mockPrisma.user.findUnique.mockResolvedValue({
+      mockPrisma.user.findFirst.mockResolvedValue({
         id: 'admin_user_1',
         phone: '+918080827726',
         name: 'Super Admin',

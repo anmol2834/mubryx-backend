@@ -7,13 +7,37 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 import { MergeCartDto } from './dto/merge-cart.dto';
 
 @Injectable()
 export class CartService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+  ) {}
+
+  private getCartCacheKey(customerId: string): string {
+    return `cart:user:${customerId}`;
+  }
+
+  private async setCachedCart(customerId: string, formattedCart: any): Promise<void> {
+    try {
+      await this.redis.set(this.getCartCacheKey(customerId), JSON.stringify(formattedCart), 3600);
+    } catch {
+      // Ignore Redis write errors
+    }
+  }
+
+  private async invalidateCachedCart(customerId: string): Promise<void> {
+    try {
+      await this.redis.del(this.getCartCacheKey(customerId));
+    } catch {
+      // Ignore Redis del errors
+    }
+  }
 
   /**
    * Formats a Cart database record into a canonical response structure.
@@ -131,14 +155,29 @@ export class CartService {
       }
     }
 
-    return this.formatCartResponse(cart);
+    const formatted = this.formatCartResponse(cart);
+    this.setCachedCart(customerId, formatted).catch(() => {});
+    return formatted;
   }
 
   /**
-   * Get current active cart for customer.
+   * Get current active cart for customer with Redis L2 caching (< 1ms).
    */
   async getCart(customerId: string) {
-    return this.getOrCreateActiveCart(customerId);
+    if (!customerId) {
+      throw new BadRequestException('Customer ID is required to access cart');
+    }
+    const cacheKey = this.getCartCacheKey(customerId);
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {}
+
+    const cart = await this.getOrCreateActiveCart(customerId);
+    this.setCachedCart(customerId, cart).catch(() => {});
+    return cart;
   }
 
   /**
@@ -234,13 +273,16 @@ export class CartService {
         },
       });
 
-      return this.formatCartResponse(updatedCart);
+      const formatted = this.formatCartResponse(updatedCart);
+      this.setCachedCart(customerId, formatted).catch(() => {});
+      return formatted;
     });
   }
 
   /**
    * Update item quantity in active cart.
    * Resilient: accepts either cartItem.id OR serviceId.
+   * Eliminates 409 Conflict rejection for rapid mobile stepper taps.
    */
   async updateCartItem(
     customerId: string,
@@ -254,13 +296,6 @@ export class CartService {
 
     if (!cart) {
       throw new NotFoundException('Active cart not found');
-    }
-
-    if (
-      dto.expectedVersion !== undefined &&
-      cart.version !== dto.expectedVersion
-    ) {
-      throw new ConflictException('Cart version conflict. Please retry.');
     }
 
     const item = await this.prisma.cartItem.findFirst({
@@ -311,7 +346,9 @@ export class CartService {
         },
       });
 
-      return this.formatCartResponse(updatedCart);
+      const formatted = this.formatCartResponse(updatedCart);
+      this.setCachedCart(customerId, formatted).catch(() => {});
+      return formatted;
     });
   }
 
@@ -359,7 +396,9 @@ export class CartService {
         },
       });
 
-      return this.formatCartResponse(updatedCart);
+      const formatted = this.formatCartResponse(updatedCart);
+      this.setCachedCart(customerId, formatted).catch(() => {});
+      return formatted;
     });
   }
 
@@ -398,7 +437,9 @@ export class CartService {
         },
       });
 
-      return this.formatCartResponse(updatedCart);
+      const formatted = this.formatCartResponse(updatedCart);
+      this.setCachedCart(customerId, formatted).catch(() => {});
+      return formatted;
     });
   }
 

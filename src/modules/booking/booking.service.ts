@@ -64,7 +64,7 @@ async function formatBookingResponse(
   storageProvider?: StorageProvider,
 ) {
   let signedPhoto = booking.technician?.profilePhoto || null;
-  if (signedPhoto && storageProvider) {
+  if (signedPhoto && storageProvider && !signedPhoto.startsWith('http')) {
     try {
       signedPhoto = await storageProvider.getSignedUrl(signedPhoto);
     } catch {
@@ -73,7 +73,7 @@ async function formatBookingResponse(
   }
 
   let signedInvoiceUrl = booking.invoiceUrl || null;
-  if (signedInvoiceUrl && storageProvider) {
+  if (signedInvoiceUrl && storageProvider && !signedInvoiceUrl.startsWith('http')) {
     try {
       signedInvoiceUrl = await storageProvider.getSignedUrl(
         signedInvoiceUrl,
@@ -210,6 +210,7 @@ async function formatBookingResponse(
 
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 
 import { DispatchService } from './dispatch.service';
 
@@ -223,6 +224,7 @@ export class BookingService {
     private readonly prisma: PrismaService,
     private readonly realtimeService: RealtimeService,
     private readonly dispatchService: DispatchService,
+    private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
@@ -514,10 +516,25 @@ export class BookingService {
       );
     });
 
+    // Invalidate customer bookings cache
+    this.invalidateCustomerBookingsCache(customerId).catch(() => {});
+
     return formatted;
   }
 
   // ─── List Bookings ──────────────────────────────────────────────────────────
+
+  async invalidateCustomerBookingsCache(customerId: string) {
+    try {
+      await Promise.all([
+        this.redis.del(`booking:customer:${customerId}:all`),
+        this.redis.del(`booking:customer:${customerId}:upcoming`),
+        this.redis.del(`booking:customer:${customerId}:completed`),
+      ]);
+    } catch {
+      // Non-critical
+    }
+  }
 
   async getBookings(
     customerId: string,
@@ -526,6 +543,16 @@ export class BookingService {
       tab?: 'upcoming' | 'completed';
     },
   ) {
+    const cacheKey = `booking:customer:${customerId}:${filter?.tab || filter?.status || 'all'}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis read fallback
+    }
+
     const where: any = { customerId };
 
     if (filter?.status) {
@@ -571,9 +598,17 @@ export class BookingService {
       take: 50,
     });
 
-    return Promise.all(
+    const formatted = await Promise.all(
       bookings.map((b) => formatBookingResponse(b, this.storageProvider)),
     );
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(formatted), 120);
+    } catch {
+      // Non-critical
+    }
+
+    return formatted;
   }
 
   // ─── Get Booking By ID ──────────────────────────────────────────────────────
