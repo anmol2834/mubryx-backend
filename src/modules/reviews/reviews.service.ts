@@ -21,6 +21,7 @@ import {
 @Injectable()
 export class ReviewsService {
   private readonly logger = new Logger(ReviewsService.name);
+  private serviceReviewsL1 = new Map<string, { data: any; expiresAt: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -248,6 +249,12 @@ export class ReviewsService {
       realTimePayload,
     );
 
+    // Invalidate review L1 cache
+    this.serviceReviewsL1.clear();
+    if (serviceId) {
+      this.redis.del(`service:stats:${serviceId}`).catch(() => {});
+    }
+
     return {
       success: true,
       message: 'Review submitted successfully. Happy Code generated.',
@@ -354,10 +361,18 @@ export class ReviewsService {
     const skip = (pageNum - 1) * limitNum;
 
     const cacheKey = `reviews:service:${serviceId}:${pageNum}:${limitNum}`;
+    const now = Date.now();
+    const l1 = this.serviceReviewsL1.get(cacheKey);
+    if (l1 && l1.expiresAt > now) {
+      return l1.data;
+    }
+
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        this.serviceReviewsL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
+        return parsed;
       }
     } catch {
       // Safe fallback to DB
@@ -417,7 +432,8 @@ export class ReviewsService {
       hasMore: pageNum * limitNum < totalCount,
     };
 
-    this.redis.set(cacheKey, JSON.stringify(result), 600).catch(() => {});
+    this.redis.set(cacheKey, JSON.stringify(result), 86400).catch(() => {});
+    this.serviceReviewsL1.set(cacheKey, { data: result, expiresAt: now + 86_400_000 });
 
     return result;
   }

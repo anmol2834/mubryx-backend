@@ -7,8 +7,12 @@ import { RedisKeys, RedisTTL } from '../../infrastructure/redis/redis.keys';
 export class CatalogService implements OnApplicationBootstrap {
   private homeCatalogL1: { data: any; expiresAt: number } | null = null;
   private catalogL1: { data: any; expiresAt: number } | null = null;
+  private categoriesL1 = new Map<string, { data: any; expiresAt: number }>();
   private servicesL1 = new Map<string, { data: any; expiresAt: number }>();
+  private serviceByIdL1 = new Map<string, { data: any; expiresAt: number }>();
+  private serviceStatsL1 = new Map<string, { data: any; expiresAt: number }>();
   private subcategoriesL1 = new Map<string, { data: any; expiresAt: number }>();
+  private subCategoryByIdOrSlugL1 = new Map<string, { data: any; expiresAt: number }>();
   private categorySlugMap = new Map<string, string>();
   private subCategorySlugMap = new Map<string, string>();
 
@@ -18,20 +22,58 @@ export class CatalogService implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap() {
-    // Non-blocking asynchronous cache warming for top categories and catalog
+    // Non-blocking asynchronous cache warming for all categories and catalog
     setTimeout(async () => {
       try {
         await this.getHomeCatalog();
         await this.getCatalog();
-        const topCategories = ['ac-repair', 'cleaning-services', 'appliance-repair', 'plumbing', 'electrician'];
+        const topCategories = [
+          'ac-repair',
+          'water-purifier',
+          'geyser-repair',
+          'washing-machine',
+          'refrigerator',
+          'microwave',
+          'tv-repair',
+          'electrician',
+          'plumbing',
+          'air-cooler',
+          'water-dispenser',
+          'cleaning-services',
+        ];
         for (const slug of topCategories) {
           await this.getSubCategories({ categoryId: slug });
-          await this.getServices({ categorySlug: slug, limit: 10 });
+          await this.getServices({ categorySlug: slug, limit: 50 });
+        }
+
+        // Pre-warm all 18 primary cleaning subcategories for instant 0ms responses
+        const cleaningSubCategories = [
+          'full-home-cleaning',
+          'sofa-cleaning',
+          'bathroom-cleaning',
+          'kitchen-cleaning',
+          'bedroom-cleaning',
+          'living-room-cleaning',
+          'window-glass-cleaning',
+          'curtain-cleaning',
+          'furniture-cleaning',
+          'floor-tile-cleaning',
+          'balcony-outdoor-cleaning',
+          'water-tank-cleaning',
+          'commercial-cleaning',
+          'office-cleaning',
+          'retail-showroom-cleaning',
+          'restaurant-cafe-cleaning',
+          'industrial-warehouse-cleaning',
+          'event-venue-cleaning',
+        ];
+        for (const subSlug of cleaningSubCategories) {
+          await this.getServices({ categorySlug: 'cleaning-services', subCategorySlug: subSlug, limit: 50 });
         }
       } catch {
         // Non-blocking warm-up errors ignored
       }
-    }, 1500);
+    }, 1000);
   }
 
   /**
@@ -106,7 +148,7 @@ export class CatalogService implements OnApplicationBootstrap {
    */
   /**
    * Helper to attach dynamic real-time review statistics (averageRating, reviewCount, hasReviews)
-   * to one or more services, with 10-minute Redis caching.
+   * to one or more services, with L1 In-Memory + 24-hour Redis caching.
    * Uses batch `mget` to eliminate round-trip overhead.
    */
   private async attachServiceStats(input: any): Promise<any> {
@@ -116,31 +158,52 @@ export class CatalogService implements OnApplicationBootstrap {
     if (list.length === 0) return isArray ? [] : null;
 
     const serviceIds: string[] = list.map((s) => s.id).filter(Boolean);
+    const now = Date.now();
 
     const cachedStatsMap = new Map<
       string,
       { rating: number | null; reviewCount: number; hasReviews: boolean }
     >();
+    const missingFromL1: string[] = [];
+
+    // 1. Check ultra-fast L1 In-Memory RAM cache (0.001ms)
+    for (const id of serviceIds) {
+      const l1 = this.serviceStatsL1.get(id);
+      if (l1 && l1.expiresAt > now) {
+        cachedStatsMap.set(id, l1.data);
+      } else {
+        missingFromL1.push(id);
+      }
+    }
+
     const uncachedIds: string[] = [];
 
-    // 1. Fetch all cached stats in a SINGLE batch command instead of N queries
-    const keys = serviceIds.map((id) => `service:stats:${id}`);
-    const cachedValues = await this.redis.mget(...keys);
+    // 2. Fetch missing items from Redis in a single batch MGET
+    if (missingFromL1.length > 0) {
+      try {
+        const keys = missingFromL1.map((id) => `service:stats:${id}`);
+        const cachedValues = await this.redis.mget(...keys);
 
-    serviceIds.forEach((id, idx) => {
-      const val = cachedValues[idx];
-      if (val) {
-        try {
-          cachedStatsMap.set(id, JSON.parse(val));
-          return;
-        } catch {
-          // malformed cache fallback
-        }
+        missingFromL1.forEach((id, idx) => {
+          const val = cachedValues[idx];
+          if (val) {
+            try {
+              const parsed = JSON.parse(val);
+              cachedStatsMap.set(id, parsed);
+              this.serviceStatsL1.set(id, { data: parsed, expiresAt: now + 86_400_000 });
+              return;
+            } catch {
+              // malformed cache fallback
+            }
+          }
+          uncachedIds.push(id);
+        });
+      } catch {
+        uncachedIds.push(...missingFromL1);
       }
-      uncachedIds.push(id);
-    });
+    }
 
-    // 2. Fetch uncached items from PostgreSQL in a single aggregation
+    // 3. Fetch uncached items from PostgreSQL in a single aggregation
     if (uncachedIds.length > 0) {
       try {
         const grouped = await this.prisma.review.groupBy({
@@ -173,18 +236,21 @@ export class CatalogService implements OnApplicationBootstrap {
 
           const payload = { rating, reviewCount, hasReviews };
           cachedStatsMap.set(id, payload);
+          this.serviceStatsL1.set(id, { data: payload, expiresAt: now + 86_400_000 });
 
-          // Asynchronously write to Redis cache
+          // Asynchronously write to Redis cache with 24 hours TTL
           this.redis.set(
             `service:stats:${id}`,
             JSON.stringify(payload),
-            600,
+            86400,
           ).catch(() => {});
         }
       } catch {
         // Fallback gracefully: default empty stats if DB group-by encounters any issue
         for (const id of uncachedIds) {
-          cachedStatsMap.set(id, { rating: null, reviewCount: 0, hasReviews: false });
+          const fallback = { rating: null, reviewCount: 0, hasReviews: false };
+          cachedStatsMap.set(id, fallback);
+          this.serviceStatsL1.set(id, { data: fallback, expiresAt: now + 86_400_000 });
         }
       }
     }
@@ -221,7 +287,7 @@ export class CatalogService implements OnApplicationBootstrap {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.homeCatalogL1 = { data: parsed, expiresAt: now + 60_000 };
+        this.homeCatalogL1 = { data: parsed, expiresAt: now + 86_400_000 };
         return parsed;
       }
     } catch {
@@ -285,7 +351,7 @@ export class CatalogService implements OnApplicationBootstrap {
       categories: formattedCategories,
     };
 
-    this.homeCatalogL1 = { data: responsePayload, expiresAt: now + 60_000 };
+    this.homeCatalogL1 = { data: responsePayload, expiresAt: now + 86_400_000 };
     this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400).catch(() => {});
 
     return responsePayload;
@@ -306,7 +372,7 @@ export class CatalogService implements OnApplicationBootstrap {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.catalogL1 = { data: parsed, expiresAt: now + 60_000 };
+        this.catalogL1 = { data: parsed, expiresAt: now + 86_400_000 };
         return parsed;
       }
     } catch {
@@ -357,9 +423,9 @@ export class CatalogService implements OnApplicationBootstrap {
       services,
     };
 
-    // Cache compiled unified catalog for 5 minutes (300s) in Redis and 60s in L1
-    this.catalogL1 = { data: payload, expiresAt: now + 60_000 };
-    this.redis.set(cacheKey, JSON.stringify(payload), 300).catch(() => {});
+    // Cache compiled unified catalog for 24h in Redis and L1 memory
+    this.catalogL1 = { data: payload, expiresAt: now + 86_400_000 };
+    this.redis.set(cacheKey, JSON.stringify(payload), 86400).catch(() => {});
 
     return payload;
   }
@@ -367,25 +433,38 @@ export class CatalogService implements OnApplicationBootstrap {
   public clearL1Cache(): void {
     this.homeCatalogL1 = null;
     this.catalogL1 = null;
+    this.categoriesL1.clear();
     this.servicesL1.clear();
+    this.serviceByIdL1.clear();
+    this.serviceStatsL1.clear();
     this.subcategoriesL1.clear();
+    this.subCategoryByIdOrSlugL1.clear();
     this.categorySlugMap.clear();
     this.subCategorySlugMap.clear();
   }
 
   /**
-   * Fetch categories with optional filtering (cached via Redis Cache-Aside with 1-hour TTL)
+   * Fetch categories with optional filtering (cached via L1 In-Memory + Redis Cache-Aside)
    */
   async getCategories(params?: {
     placement?: string;
     parentId?: string | null;
     rootOnly?: boolean;
   }) {
+    const now = Date.now();
     const cacheKey = `catalog:categories:${params?.placement || 'all'}:${params?.parentId ?? 'all'}:${params?.rootOnly ? 'root' : 'all'}`;
+
+    const l1 = this.categoriesL1.get(cacheKey);
+    if (l1 && l1.expiresAt > now) {
+      return l1.data;
+    }
+
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        this.categoriesL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
+        return parsed;
       }
     } catch {
       // Redis fallback to DB
@@ -434,6 +513,7 @@ export class CatalogService implements OnApplicationBootstrap {
       // Ignore Redis write errors
     }
 
+    this.categoriesL1.set(cacheKey, { data: categories, expiresAt: now + 86_400_000 });
     return categories;
   }
 
@@ -525,7 +605,7 @@ export class CatalogService implements OnApplicationBootstrap {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.subcategoriesL1.set(cacheKey, { data: parsed, expiresAt: now + 60_000 });
+        this.subcategoriesL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
         return parsed;
       }
     } catch {
@@ -607,12 +687,12 @@ export class CatalogService implements OnApplicationBootstrap {
       };
 
       try {
-        await this.redis.set(cacheKey, JSON.stringify(responsePayload), 3600);
+        await this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400);
       } catch {
         // Ignore Redis write errors
       }
 
-      this.subcategoriesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 60_000 });
+      this.subcategoriesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 86_400_000 });
       return responsePayload;
     }
 
@@ -627,19 +707,35 @@ export class CatalogService implements OnApplicationBootstrap {
     });
 
     try {
-      await this.redis.set(cacheKey, JSON.stringify(subCategories), 3600);
+      await this.redis.set(cacheKey, JSON.stringify(subCategories), 86400);
     } catch {
       // Ignore Redis write errors
     }
 
-    this.subcategoriesL1.set(cacheKey, { data: subCategories, expiresAt: now + 60_000 });
+    this.subcategoriesL1.set(cacheKey, { data: subCategories, expiresAt: now + 86_400_000 });
     return subCategories;
   }
 
   /**
-   * Fetch single subcategory by ID or slug with nested active services and dynamic review stats
+   * Fetch single subcategory by ID or slug with nested active services, dynamic review stats, and L1 + Redis caching (< 1ms)
    */
   async getSubCategoryByIdOrSlug(idOrSlug: string) {
+    const now = Date.now();
+    const l1 = this.subCategoryByIdOrSlugL1.get(idOrSlug);
+    if (l1 && l1.expiresAt > now) {
+      return l1.data;
+    }
+
+    const cacheKey = `catalog:subcategory:${idOrSlug}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        this.subCategoryByIdOrSlugL1.set(idOrSlug, { data: parsed, expiresAt: now + 86_400_000 });
+        return parsed;
+      }
+    } catch {}
+
     const subCategory = await this.prisma.subCategory.findFirst({
       where: {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
@@ -663,10 +759,17 @@ export class CatalogService implements OnApplicationBootstrap {
       subCategory.services || [],
     );
 
-    return {
+    const payload = {
       ...subCategory,
       services: enrichedServices,
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(payload), 86400);
+    } catch {}
+
+    this.subCategoryByIdOrSlugL1.set(idOrSlug, { data: payload, expiresAt: now + 86_400_000 });
+    return payload;
   }
 
   /**
@@ -686,7 +789,7 @@ export class CatalogService implements OnApplicationBootstrap {
     const page = Math.max(1, params.page ? Number(params.page) : 1);
     const limit = Math.min(
       50,
-      Math.max(1, params.limit ? Number(params.limit) : 5),
+      Math.max(1, params.limit ? Number(params.limit) : 50),
     );
     const skip = (page - 1) * limit;
 
@@ -705,7 +808,7 @@ export class CatalogService implements OnApplicationBootstrap {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.servicesL1.set(cacheKey, { data: parsed, expiresAt: now + 60_000 });
+        this.servicesL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
         return parsed;
       }
     } catch {
@@ -803,19 +906,35 @@ export class CatalogService implements OnApplicationBootstrap {
     };
 
     try {
-      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 3600); // 1 Hour TTL
+      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400); // 24 Hours TTL
     } catch {
       // Ignore Redis write errors
     }
 
-    this.servicesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 60_000 });
+    this.servicesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 86_400_000 });
     return responsePayload;
   }
 
   /**
-   * Fetch single service details by ID with real dynamic stats
+   * Fetch single service details by ID with real dynamic stats and L1 + Redis caching (< 1ms)
    */
   async getServiceById(id: string) {
+    const now = Date.now();
+    const l1 = this.serviceByIdL1.get(id);
+    if (l1 && l1.expiresAt > now) {
+      return l1.data;
+    }
+
+    const cacheKey = `catalog:service:${id}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        this.serviceByIdL1.set(id, { data: parsed, expiresAt: now + 86_400_000 });
+        return parsed;
+      }
+    } catch {}
+
     const service = await this.prisma.service.findUnique({
       where: { id },
       include: {
@@ -851,6 +970,12 @@ export class CatalogService implements OnApplicationBootstrap {
       throw new NotFoundException(`Service '${id}' not found`);
     }
 
-    return this.attachServiceStats(service);
+    const enriched = await this.attachServiceStats(service);
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(enriched), 86400);
+    } catch {}
+
+    this.serviceByIdL1.set(id, { data: enriched, expiresAt: now + 86_400_000 });
+    return enriched;
   }
 }

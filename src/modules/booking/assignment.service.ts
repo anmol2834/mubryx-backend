@@ -15,6 +15,7 @@ import {
   STORAGE_PROVIDER,
   StorageProvider,
 } from '../../infrastructure/storage/storage.provider';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 
 @Injectable()
 export class AssignmentService {
@@ -25,6 +26,7 @@ export class AssignmentService {
     private readonly realtimeService: RealtimeService,
     private readonly notificationsService: NotificationsService,
     private readonly walletService: WalletService,
+    private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
@@ -330,15 +332,24 @@ export class AssignmentService {
       },
     };
 
-    // Emit to customer & active booking rooms
+    // Emit to customer & active booking rooms (both assigned and accepted events)
     this.realtimeService.emitBookingEvent(
       bookingId,
-      'booking:assigned',
+      REALTIME_EVENTS.BOOKING.ASSIGNED,
+      assignmentPayload,
+    );
+    this.realtimeService.emitBookingEvent(
+      bookingId,
+      REALTIME_EVENTS.BOOKING.ACCEPTED,
       assignmentPayload,
     );
 
-    // Notify customer via FCM push
+    // Invalidate customer bookings Redis caches so REST and cache stay 100% in sync
     if (updatedBooking?.customerId) {
+      this.redis.del(`booking:customer:${updatedBooking.customerId}:all`).catch(() => {});
+      this.redis.del(`booking:customer:${updatedBooking.customerId}:upcoming`).catch(() => {});
+      this.redis.del(`booking:customer:${updatedBooking.customerId}:completed`).catch(() => {});
+
       const techName = technician.user.name || 'A technician';
       this.notificationsService
         .sendBookingUpdate(

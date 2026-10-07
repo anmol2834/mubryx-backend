@@ -21,6 +21,7 @@ import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
 import * as crypto from 'crypto';
 
 import { InvoiceService } from '../booking/invoice.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 
 @Injectable()
 export class TechnicianBookingService {
@@ -32,6 +33,7 @@ export class TechnicianBookingService {
     private readonly walletService: WalletService,
     private readonly notificationsService: NotificationsService,
     private readonly invoiceService: InvoiceService,
+    private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
@@ -428,48 +430,72 @@ export class TechnicianBookingService {
       }
     }
 
+    const eventPayload = {
+      bookingId,
+      bookingNumber: booking.bookingNumber,
+      customerId: booking.customerId,
+      technicianId: technician.id,
+      status: nextStatus,
+      previousStatus: booking.status,
+      happyCode: updatedBooking.happyCode, // Pass happy code to customer track service
+      invoiceNumber: (updatedBooking as any)?.invoiceNumber || null,
+      invoiceUrl: signedInvoiceUrl,
+      estimatedArrival: '~15 min',
+      engineer: {
+        id: technician.id,
+        name: techName,
+        photo: signedPhoto,
+        profilePhoto: signedPhoto,
+        phone:
+          (technician as any).contact ||
+          technician.user?.phone ||
+          (technician as any).phone ||
+          null,
+        rating: technician.rating ? String(technician.rating) : '4.9',
+        completedJobs: technician.totalRatings || 42,
+        distance: '2.5 km',
+        isTopRated: true,
+      },
+      technician: {
+        id: technician.id,
+        fullName: techName,
+        phone:
+          (technician as any).contact ||
+          technician.user?.phone ||
+          (technician as any).phone ||
+          null,
+        profilePhoto: signedPhoto,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+
     this.realtimeService.emitBookingEvent(
       bookingId,
       REALTIME_EVENTS.BOOKING.STATUS_CHANGED,
-      {
-        bookingId,
-        bookingNumber: booking.bookingNumber,
-        customerId: booking.customerId,
-        technicianId: technician.id,
-        status: nextStatus,
-        previousStatus: booking.status,
-        happyCode: updatedBooking.happyCode, // Pass happy code to customer track service
-        invoiceNumber: (updatedBooking as any)?.invoiceNumber || null,
-        invoiceUrl: signedInvoiceUrl,
-        estimatedArrival: '~15 min',
-        engineer: {
-          id: technician.id,
-          name: techName,
-          photo: signedPhoto,
-          profilePhoto: signedPhoto,
-          phone:
-            (technician as any).contact ||
-            technician.user?.phone ||
-            (technician as any).phone ||
-            null,
-          rating: technician.rating ? String(technician.rating) : '4.9',
-          completedJobs: technician.totalRatings || 42,
-          distance: '2.5 km',
-          isTopRated: true,
-        },
-        technician: {
-          id: technician.id,
-          fullName: techName,
-          phone:
-            (technician as any).contact ||
-            technician.user?.phone ||
-            (technician as any).phone ||
-            null,
-          profilePhoto: signedPhoto,
-        },
-        updatedAt: new Date().toISOString(),
-      },
+      eventPayload,
     );
+
+    // Also emit specific lifecycle event for pinpoint real-time reactions
+    if (nextStatus === 'TECHNICIAN_ON_THE_WAY') {
+      this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.ON_THE_WAY, eventPayload);
+    } else if (nextStatus === 'TECHNICIAN_ARRIVED') {
+      this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.ARRIVED, eventPayload);
+    } else if (nextStatus === 'SERVICE_STARTED') {
+      this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.SERVICE_STARTED, eventPayload);
+    } else if (nextStatus === 'SERVICE_COMPLETED') {
+      this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.SERVICE_COMPLETED, eventPayload);
+    } else if (nextStatus === 'COMPLETED') {
+      this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.COMPLETED, eventPayload);
+    } else if (nextStatus === 'CANCELLED') {
+      this.realtimeService.emitBookingEvent(bookingId, REALTIME_EVENTS.BOOKING.CANCELLED, eventPayload);
+    }
+
+    // Invalidate Redis customer cache so REST and socket stay 100% in sync
+    if (booking.customerId) {
+      this.redis.del(`booking:customer:${booking.customerId}:all`).catch(() => {});
+      this.redis.del(`booking:customer:${booking.customerId}:upcoming`).catch(() => {});
+      this.redis.del(`booking:customer:${booking.customerId}:completed`).catch(() => {});
+    }
 
     // Asynchronous non-blocking push notification to customer
     if (booking.customerId) {
@@ -629,6 +655,13 @@ export class TechnicianBookingService {
       REALTIME_EVENTS.BOOKING.REVIEW_REQUESTED,
       realTimePayload,
     );
+
+    // Invalidate customer bookings Redis caches
+    if (booking.customerId) {
+      this.redis.del(`booking:customer:${booking.customerId}:all`).catch(() => {});
+      this.redis.del(`booking:customer:${booking.customerId}:upcoming`).catch(() => {});
+      this.redis.del(`booking:customer:${booking.customerId}:completed`).catch(() => {});
+    }
 
     // Asynchronous non-blocking push notification to customer
     if (booking.customerId) {
