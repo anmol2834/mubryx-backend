@@ -27,6 +27,7 @@ import { PaymentsModule } from './modules/payments/payments.module';
 import { LocationSearchModule } from './modules/location-search/location-search.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { DiagnosticsModule } from './modules/diagnostics/diagnostics.module';
+import { AccountDeletionModule } from './modules/account-deletion/account-deletion.module';
 
 import configuration from './config/configuration';
 
@@ -89,6 +90,7 @@ import configuration from './config/configuration';
     LocationSearchModule,
     AdminModule,
     DiagnosticsModule,
+    AccountDeletionModule,
   ],
   controllers: [AppController],
   providers: [AppService],

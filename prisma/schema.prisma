@@ -55,6 +55,7 @@ model User {
   reviews           Review[]
   auditLogs         AuditLog[]
   applianceAssets   ApplianceAsset[]
+  deletionRequests  AccountDeletionRequest[] @relation("UserDeletionRequests")
 
   @@index([phone])
   @@index([role])
@@ -1432,4 +1433,50 @@ model IdempotencyRecord {
   @@unique([scopeKey, key])
   @@index([expiresAt])
   @@map("idempotency_records")
+}
+
+// ─── Account Deletion Request Models (Google Play Compliance & Manual Review) ───
+
+enum AccountDeletionType {
+  CUSTOMER
+  TECHNICIAN
+}
+
+enum DeletionRequestStatus {
+  PENDING
+  PROCESSING
+  APPROVED
+  REJECTED
+  COMPLETED
+  FAILED
+}
+
+model AccountDeletionRequest {
+  id              String                @id @default(cuid())
+  requestId       String                @unique // Formatted reference ID: MDB-XXXXXXXX
+  accountType     AccountDeletionType
+  phoneNumber     String                // Normalized 10-digit Indian phone number
+  userId          String?
+  reason          String
+  status          DeletionRequestStatus @default(PENDING)
+  adminRemark     String?
+  rejectionReason String?
+  failureReason   String?
+  requestedAt     DateTime              @default(now())
+  reviewedAt      DateTime?
+  reviewedById    String?
+  processedAt     DateTime?
+  completedAt     DateTime?
+  ipAddress       String?
+  userAgent       String?
+  metadata        Json?
+
+  user            User?                 @relation("UserDeletionRequests", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([phoneNumber])
+  @@index([accountType])
+  @@index([status])
+  @@index([requestedAt])
+  @@index([userId])
+  @@map("account_deletion_requests")
 }
