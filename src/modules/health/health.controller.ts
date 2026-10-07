@@ -1,4 +1,4 @@
-﻿import { Controller, Get } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import {
   HealthCheck,
   HealthCheckService,
@@ -24,13 +24,12 @@ export class HealthController {
    * services are temporarily unavailable.
    */
   @Get()
-  @HealthCheck()
   check() {
-    return this.health.check([
-      () => this.prismaHealth.pingCheck('database', this.prisma),
-      () => this.redisHealth.isHealthy('redis'),
-      () => this.storageHealth.isHealthy('storage'),
-    ]);
+    return {
+      status: 'ok',
+      uptime: process.uptime(),
+      timestamp: new Date().toISOString(),
+    };
   }
 
   /**
@@ -42,7 +41,7 @@ export class HealthController {
   @HealthCheck()
   ready() {
     return this.health.check([
-      () => this.prismaHealth.pingCheck('database', this.prisma),
+      () => this.prismaHealth.pingCheck('database', this.prisma, { timeout: 5000 }),
       () => this.redisHealth.isHealthy('redis'),
       () => this.storageHealth.isHealthy('storage'),
     ]);
