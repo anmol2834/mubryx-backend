@@ -9,12 +9,13 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../../realtime/constants/realtime-events.constant';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 import {
   STORAGE_PROVIDER,
   StorageProvider,
 } from '../../../infrastructure/storage/storage.provider';
 import { AuditLogService } from './audit-log.service';
-import { AdminTechniciansQueryDto } from '../dto/admin-query.dto';
+import { AdminTechniciansQueryDto, AdminDocumentsQueryDto } from '../dto/admin-query.dto';
 import { AdminUpdateTechnicianStatusDto } from '../dto/update-technician-status.dto';
 import { OnboardingStatus, Prisma } from '../../../generated/prisma/client';
 
@@ -27,13 +28,27 @@ export class AdminTechniciansService {
     private readonly realtimeService: RealtimeService,
     private readonly notificationsService: NotificationsService,
     private readonly auditLogService: AuditLogService,
+    private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
 
-  async getTechnicians(query: AdminTechniciansQueryDto) {
+  async getTechnicians(query: AdminTechniciansQueryDto, forceRefresh = false) {
     const page = Math.max(1, query.page || 1);
     const limit = Math.min(100, Math.max(1, query.limit || 20));
     const skip = (page - 1) * limit;
+
+    const cacheKey = `cache:admin:technicians:p=${page}:l=${limit}:s=${query.status || 'all'}:c=${query.city ? encodeURIComponent(query.city.trim()) : 'all'}:q=${query.search ? encodeURIComponent(query.search.trim()) : ''}`;
+
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch (err: any) {
+        this.logger.warn(`Redis get error in technicians: ${err?.message}`);
+      }
+    }
 
     const where: Prisma.TechnicianProfileWhereInput = {};
 
@@ -56,7 +71,7 @@ export class AdminTechniciansService {
       ];
     }
 
-    const [total, items] = await Promise.all([
+    const [total, items, totalAll, approvedCount, pendingCount, suspendedCount] = await Promise.all([
       this.prisma.technicianProfile.count({ where }),
       this.prisma.technicianProfile.findMany({
         where,
@@ -67,24 +82,47 @@ export class AdminTechniciansService {
           user: {
             select: { id: true, phone: true, name: true, email: true, isActive: true },
           },
-          documents: true,
-          bankDetails: true,
           skills: { select: { id: true, name: true, slug: true } },
           wallet: { select: { availableBalance: true } },
+          documents: true,
         },
       }),
+      this.prisma.technicianProfile.count(),
+      this.prisma.technicianProfile.count({ where: { onboardingStatus: OnboardingStatus.APPROVED } }),
+      this.prisma.technicianProfile.count({ where: { onboardingStatus: { in: [OnboardingStatus.SUBMITTED, OnboardingStatus.UNDER_REVIEW] } } }),
+      this.prisma.technicianProfile.count({ where: { onboardingStatus: OnboardingStatus.SUSPENDED } }),
     ]);
 
-    return {
+    const result = {
       items,
       total,
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      metrics: {
+        total: totalAll,
+        approved: approvedCount,
+        pending: pendingCount,
+        suspended: suspendedCount,
+      },
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 20);
+    } catch {}
+
+    return result;
   }
 
-  async getTechnicianById(id: string) {
+  async getTechnicianById(id: string, forceRefresh = false) {
+    const cacheKey = `cache:admin:technician:${id}`;
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
+
     const technician = await this.prisma.technicianProfile.findUnique({
       where: { id },
       include: {
@@ -100,6 +138,10 @@ export class AdminTechniciansService {
     if (!technician) {
       throw new NotFoundException(`Technician with ID "${id}" not found`);
     }
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(technician), 30);
+    } catch {}
 
     return technician;
   }
@@ -182,6 +224,18 @@ export class AdminTechniciansService {
         });
     }
 
+    // Invalidate technician lists, individual technician, and operations overview in Redis
+    try {
+      await Promise.all([
+        this.redis.del(`cache:admin:technician:${id}`),
+        this.redis.delByPattern('cache:admin:technicians:*'),
+        this.redis.del('cache:admin:dashboard:operations-overview'),
+        this.redis.del('cache:admin:dashboard:stats'),
+        this.redis.del('cache:admin:live-ops'),
+        this.redis.delByPattern('cache:admin:documents:*'),
+      ]);
+    } catch {}
+
     return updated;
   }
 
@@ -194,13 +248,193 @@ export class AdminTechniciansService {
       throw new NotFoundException('Document not found for this technician');
     }
 
-    const signedUrl = await this.storageProvider.getSignedUrl(doc.objectKey, 3600);
+    const signedUrl = await this.storageProvider.getSignedUrl(doc.objectKey, 7200);
 
     return {
       url: signedUrl,
       type: doc.type,
       mimeType: doc.mimeType,
-      expiresIn: 3600,
+      expiresIn: 7200,
     };
+  }
+
+  async getDocumentSignedUrlById(documentId: string) {
+    const doc = await this.prisma.technicianDocument.findUnique({
+      where: { id: documentId },
+      include: {
+        technician: {
+          select: {
+            id: true,
+            fullName: true,
+            contact: true,
+            currentCity: true,
+          },
+        },
+      },
+    });
+
+    if (!doc) {
+      throw new NotFoundException('Document record not found');
+    }
+
+    const signedUrl = await this.storageProvider.getSignedUrl(doc.objectKey, 7200);
+
+    return {
+      id: doc.id,
+      url: signedUrl,
+      type: doc.type,
+      mimeType: doc.mimeType,
+      objectKey: doc.objectKey,
+      technician: doc.technician,
+      expiresIn: 7200,
+    };
+  }
+
+  async getDocuments(query: AdminDocumentsQueryDto, forceRefresh = false) {
+    const page = Math.max(1, query.page || 1);
+    const limit = Math.min(100, Math.max(1, query.limit || 50));
+    const skip = (page - 1) * limit;
+
+    const cacheKey = `cache:admin:documents:p=${page}:l=${limit}:t=${query.type || 'all'}:s=${query.status || 'all'}:q=${query.search ? encodeURIComponent(query.search.trim()) : ''}:tech=${query.technicianId || 'all'}`;
+
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
+
+    const where: Prisma.TechnicianDocumentWhereInput = {};
+
+    if (query.type && query.type !== 'ALL') {
+      where.type = query.type as any;
+    }
+
+    if (query.technicianId) {
+      where.technicianId = query.technicianId;
+    }
+
+    if (query.status && query.status !== 'ALL') {
+      where.technician = {
+        onboardingStatus: query.status as any,
+      };
+    }
+
+    if (query.search && query.search.trim().length > 0) {
+      const s = query.search.trim();
+      where.OR = [
+        { objectKey: { contains: s, mode: 'insensitive' } },
+        { id: { contains: s } },
+        {
+          technician: {
+            OR: [
+              { fullName: { contains: s, mode: 'insensitive' } },
+              { contact: { contains: s } },
+              { currentCity: { contains: s, mode: 'insensitive' } },
+              { user: { phone: { contains: s } } },
+              { user: { name: { contains: s, mode: 'insensitive' } } },
+            ],
+          },
+        },
+      ];
+    }
+
+    const [total, rawDocs, aadhaarCount, panCount, dlCount, passportCount, voterIdCount] =
+      await Promise.all([
+        this.prisma.technicianDocument.count({ where }),
+        this.prisma.technicianDocument.findMany({
+          where,
+          skip,
+          take: limit,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            technician: {
+              select: {
+                id: true,
+                fullName: true,
+                contact: true,
+                currentCity: true,
+                currentState: true,
+                onboardingStatus: true,
+                createdAt: true,
+                user: {
+                  select: {
+                    id: true,
+                    phone: true,
+                    name: true,
+                    email: true,
+                  },
+                },
+              },
+            },
+          },
+        }),
+        this.prisma.technicianDocument.count({ where: { type: 'AADHAAR' as any } }),
+        this.prisma.technicianDocument.count({ where: { type: 'PAN' as any } }),
+        this.prisma.technicianDocument.count({ where: { type: 'DRIVING_LICENSE' as any } }),
+        this.prisma.technicianDocument.count({ where: { type: 'PASSPORT' as any } }),
+        this.prisma.technicianDocument.count({ where: { type: 'VOTER_ID' as any } }),
+      ]);
+
+    // Generate signed URLs in parallel (purely local HMAC cryptographic signing via Wasabi provider)
+    const items = await Promise.all(
+      rawDocs.map(async (doc) => {
+        let signedUrl: string | null = null;
+        try {
+          signedUrl = await this.storageProvider.getSignedUrl(doc.objectKey, 7200);
+        } catch (err) {
+          this.logger.warn(`Failed to sign URL for ${doc.objectKey}: ${err}`);
+        }
+
+        const filename = doc.objectKey.split('/').pop() || doc.objectKey;
+
+        return {
+          id: doc.id,
+          type: doc.type,
+          documentNumber: filename,
+          objectKey: doc.objectKey,
+          fileSize: doc.fileSize,
+          mimeType: doc.mimeType,
+          status: doc.technician?.onboardingStatus === 'APPROVED' ? 'VERIFIED' : 'PENDING',
+          rejectionReason: null,
+          signedUrl,
+          previewUrl: signedUrl,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+          technician: {
+            id: doc.technician?.id || doc.technicianId,
+            fullName: doc.technician?.fullName || doc.technician?.user?.name || 'Technician',
+            phone: doc.technician?.contact || doc.technician?.user?.phone || 'N/A',
+            city: doc.technician?.currentCity || 'N/A',
+            state: doc.technician?.currentState || null,
+            onboardingStatus: doc.technician?.onboardingStatus || 'SUBMITTED',
+          },
+        };
+      }),
+    );
+
+    const result = {
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+      metrics: {
+        total,
+        aadhaar: aadhaarCount,
+        pan: panCount,
+        drivingLicense: dlCount,
+        passport: passportCount,
+        voterId: voterIdCount,
+        pending: items.filter((d) => d.status === 'PENDING').length,
+        verified: items.filter((d) => d.status === 'VERIFIED').length,
+      },
+    };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 30);
+    } catch {}
+
+    return result;
   }
 }

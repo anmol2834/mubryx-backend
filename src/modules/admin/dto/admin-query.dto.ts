@@ -22,6 +22,11 @@ export class AdminPaginationQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  refresh?: string;
 }
 
 export class AdminBookingsQueryDto extends AdminPaginationQueryDto {
@@ -58,4 +63,21 @@ export class AdminServicesQueryDto extends AdminPaginationQueryDto {
   @IsOptional()
   @IsString()
   isActive?: string;
+}
+
+export class AdminDocumentsQueryDto extends AdminPaginationQueryDto {
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  type?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  technicianId?: string;
 }

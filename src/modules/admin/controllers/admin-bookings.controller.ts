@@ -40,14 +40,20 @@ export class AdminBookingsController {
 
   @Get()
   @ApiOperation({ summary: 'List and filter platform bookings' })
-  async getBookings(@Query() query: AdminBookingsQueryDto) {
-    return this.bookingsService.getBookings(query);
+  async getBookings(@Query() query: AdminBookingsQueryDto, @Query('refresh') refresh?: string) {
+    return this.bookingsService.getBookings(query, refresh === 'true');
+  }
+
+  @Get('live-ops')
+  @ApiOperation({ summary: 'High-performance real-time active dispatch stream for Live Operations Air-Traffic Control' })
+  async getLiveOps(@Query('refresh') refresh?: string) {
+    return this.bookingsService.getLiveOps(refresh === 'true');
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Get booking details by ID' })
-  async getBookingById(@Param('id') id: string) {
-    return this.bookingsService.getBookingById(id);
+  async getBookingById(@Param('id') id: string, @Query('refresh') refresh?: string) {
+    return this.bookingsService.getBookingById(id, refresh === 'true');
   }
 
   @Patch(':id/status')

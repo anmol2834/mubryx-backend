@@ -40,14 +40,14 @@ export class AdminTechniciansController {
 
   @Get()
   @ApiOperation({ summary: 'List and filter technicians' })
-  async getTechnicians(@Query() query: AdminTechniciansQueryDto) {
-    return this.techniciansService.getTechnicians(query);
+  async getTechnicians(@Query() query: AdminTechniciansQueryDto, @Query('refresh') refresh?: string) {
+    return this.techniciansService.getTechnicians(query, refresh === 'true');
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Get full technician profile with documents and bank details' })
-  async getTechnicianById(@Param('id') id: string) {
-    return this.techniciansService.getTechnicianById(id);
+  async getTechnicianById(@Param('id') id: string, @Query('refresh') refresh?: string) {
+    return this.techniciansService.getTechnicianById(id, refresh === 'true');
   }
 
   @Patch(':id/status')

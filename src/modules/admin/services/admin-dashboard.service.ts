@@ -1,11 +1,25 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 
 @Injectable()
 export class AdminDashboardService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+  ) {}
 
-  async getStats() {
+  async getStats(forceRefresh: boolean = false) {
+    const cacheKey = 'cache:admin:dashboard:stats';
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch {}
+    }
+
     const [
       techniciansCount,
       activeTechniciansCount,
@@ -57,7 +71,7 @@ export class AdminDashboardService {
       this.prisma.adminWallet.findFirst(),
     ]);
 
-    return {
+    const result = {
       techniciansCount,
       activeTechniciansCount,
       pendingVerificationsCount,
@@ -71,5 +85,106 @@ export class AdminDashboardService {
       totalCommission: adminWallet?.totalCommission || 0,
       adminWalletBalance: adminWallet?.availableBalance || 0,
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 15);
+    } catch {}
+
+    return result;
+  }
+
+  async getOperationsOverview(forceRefresh: boolean = false) {
+    const cacheKey = 'cache:admin:dashboard:operations-overview';
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch {}
+    }
+
+    const [stats, recentBookings, technicians, auditStream] = await Promise.all([
+      this.getStats(forceRefresh),
+      this.prisma.booking.findMany({
+        take: 7,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          bookingNumber: true,
+          totalAmount: true,
+          status: true,
+          snapshotCity: true,
+          createdAt: true,
+          customer: {
+            select: {
+              name: true,
+              phone: true,
+            },
+          },
+        },
+      }),
+      this.prisma.technicianProfile.findMany({
+        take: 7,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          fullName: true,
+          contact: true,
+          currentCity: true,
+          onboardingStatus: true,
+          user: {
+            select: {
+              phone: true,
+            },
+          },
+        },
+      }),
+      this.prisma.auditLog.findMany({
+        take: 5,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          action: true,
+          resourceType: true,
+          status: true,
+          createdAt: true,
+          userPhone: true,
+          user: {
+            select: {
+              name: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    const overview = {
+      stats: {
+        totalTechs: stats.techniciansCount ?? 0,
+        activeTechs: stats.activeTechniciansCount ?? 0,
+        pendingCount: stats.pendingVerificationsCount ?? 0,
+        approvedCount: (stats.techniciansCount ?? 0) - (stats.pendingVerificationsCount ?? 0),
+        totalDocs: stats.totalDocumentsCount ?? 0,
+        totalBookings: stats.totalBookingsCount ?? 0,
+        activeBookings: stats.activeBookingsCount ?? 0,
+        completedBookings: stats.completedBookingsCount ?? 0,
+        totalServices: stats.totalServicesCount ?? 0,
+        totalCustomers: stats.totalUsersCount ?? 0,
+        grossRevenue: stats.totalRevenue ?? 0,
+        totalCommission: stats.totalCommission ?? 0,
+        adminWalletBalance: stats.adminWalletBalance ?? 0,
+      },
+      recentBookings,
+      technicians,
+      auditStream,
+      syncedAt: new Date().toISOString(),
+    };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(overview), 15);
+    } catch {}
+
+    return overview;
   }
 }

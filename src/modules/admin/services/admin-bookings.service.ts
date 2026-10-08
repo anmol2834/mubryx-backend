@@ -8,6 +8,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../../realtime/constants/realtime-events.constant';
 import { AuditLogService } from './audit-log.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { AdminBookingsQueryDto } from '../dto/admin-query.dto';
 import { AdminUpdateBookingStatusDto } from '../dto/update-booking-status.dto';
 import { BookingStatus, Prisma } from '../../../generated/prisma/client';
@@ -20,12 +21,26 @@ export class AdminBookingsService {
     private readonly prisma: PrismaService,
     private readonly realtimeService: RealtimeService,
     private readonly auditLogService: AuditLogService,
+    private readonly redis: RedisService,
   ) {}
 
-  async getBookings(query: AdminBookingsQueryDto) {
+  async getBookings(query: AdminBookingsQueryDto, forceRefresh = false) {
     const page = Math.max(1, query.page || 1);
     const limit = Math.min(100, Math.max(1, query.limit || 20));
     const skip = (page - 1) * limit;
+
+    const cacheKey = `cache:admin:bookings:p=${page}:l=${limit}:t=${query.tab || 'all'}:s=${query.status || 'all'}:q=${query.search ? encodeURIComponent(query.search.trim()) : ''}`;
+
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch (err: any) {
+        this.logger.warn(`Redis get error: ${err?.message}`);
+      }
+    }
 
     const where: Prisma.BookingWhereInput = {};
 
@@ -73,7 +88,30 @@ export class AdminBookingsService {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-        include: {
+        select: {
+          id: true,
+          bookingNumber: true,
+          bookingType: true,
+          status: true,
+          snapshotLabel: true,
+          snapshotAddress: true,
+          snapshotCity: true,
+          snapshotState: true,
+          snapshotPostalCode: true,
+          serviceLatitude: true,
+          serviceLongitude: true,
+          scheduledAt: true,
+          createdAt: true,
+          paymentMethod: true,
+          paymentStatus: true,
+          subtotal: true,
+          discount: true,
+          tax: true,
+          totalAmount: true,
+          otp: true,
+          happyCode: true,
+          customerNotes: true,
+          cancellationReason: true,
           customer: {
             select: { id: true, name: true, phone: true, email: true },
           },
@@ -86,9 +124,15 @@ export class AdminBookingsService {
               user: { select: { phone: true } },
             },
           },
-          address: true,
           items: {
-            include: {
+            select: {
+              id: true,
+              serviceTitleSnapshot: true,
+              quantity: true,
+              unitPrice: true,
+              lineTotal: true,
+              status: true,
+              durationSnapshot: true,
               service: {
                 select: { id: true, title: true, price: true, image: true },
               },
@@ -98,16 +142,30 @@ export class AdminBookingsService {
       }),
     ]);
 
-    return {
+    const result = {
       items,
       total,
       page,
       limit,
       totalPages: Math.ceil(total / limit),
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 15);
+    } catch {}
+
+    return result;
   }
 
-  async getBookingById(id: string) {
+  async getBookingById(id: string, forceRefresh = false) {
+    const cacheKey = `cache:admin:booking:${id}`;
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
+
     const booking = await this.prisma.booking.findUnique({
       where: { id },
       include: {
@@ -143,6 +201,10 @@ export class AdminBookingsService {
     if (!booking) {
       throw new NotFoundException(`Booking with ID "${id}" not found`);
     }
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(booking), 30);
+    } catch {}
 
     return booking;
   }
@@ -242,6 +304,88 @@ export class AdminBookingsService {
       status: dto.status,
     });
 
+    // Invalidate live-ops and dashboard overview caches on booking state changes
+    try {
+      await Promise.all([
+        this.redis.del('cache:admin:live-ops'),
+        this.redis.del('cache:admin:dashboard:operations-overview'),
+        this.redis.del('cache:admin:dashboard:stats'),
+        this.redis.del(`cache:admin:booking:${id}`),
+        this.redis.delByPattern('cache:admin:bookings:*'),
+      ]);
+    } catch {}
+
     return updatedBooking;
   }
+
+  async getLiveOps(forceRefresh: boolean = false) {
+    const cacheKey = 'cache:admin:live-ops';
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch {}
+    }
+
+    const activeStatuses: BookingStatus[] = [
+      BookingStatus.PENDING_MATCHING,
+      BookingStatus.TECHNICIAN_SEARCHING,
+      BookingStatus.PARTIALLY_ASSIGNED,
+      BookingStatus.TECHNICIAN_ASSIGNED,
+      BookingStatus.TECHNICIAN_ACCEPTED,
+      BookingStatus.TECHNICIAN_ON_THE_WAY,
+      BookingStatus.TECHNICIAN_ARRIVED,
+      BookingStatus.SERVICE_STARTED,
+      BookingStatus.PAYMENT_PENDING,
+    ];
+
+    const items = await this.prisma.booking.findMany({
+      where: {
+        status: { in: activeStatuses },
+      },
+      take: 100,
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        bookingNumber: true,
+        status: true,
+        paymentStatus: true,
+        totalAmount: true,
+        snapshotAddress: true,
+        snapshotCity: true,
+        scheduledAt: true,
+        createdAt: true,
+        updatedAt: true,
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+          },
+        },
+        technician: {
+          select: {
+            id: true,
+            fullName: true,
+            currentCity: true,
+            rating: true,
+            user: {
+              select: {
+                phone: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(items), 8); // 8-second real-time TTL
+    } catch {}
+
+    return items;
+  }
 }
+

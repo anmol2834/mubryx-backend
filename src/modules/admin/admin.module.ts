@@ -20,6 +20,7 @@ import { AdminTechniciansController } from './controllers/admin-technicians.cont
 import { AdminCatalogController } from './controllers/admin-catalog.controller';
 import { AdminFinanceController } from './controllers/admin-finance.controller';
 import { AdminAuditController } from './controllers/admin-audit.controller';
+import { AdminDocumentsController } from './controllers/admin-documents.controller';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { AdminAuditController } from './controllers/admin-audit.controller';
     AdminDashboardController,
     AdminBookingsController,
     AdminTechniciansController,
+    AdminDocumentsController,
     AdminCatalogController,
     AdminFinanceController,
     AdminAuditController,

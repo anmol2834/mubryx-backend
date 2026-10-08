@@ -18,7 +18,13 @@ export class TemplateResolver {
     const internalKey = `${actor.toUpperCase()}_${purpose.toUpperCase()}`;
     const envKey = `TWOFACTOR_TEMPLATE_${internalKey}`;
 
-    const templateName = this.configService.get<string>(envKey);
+    let templateName = this.configService.get<string>(envKey);
+
+    if (!templateName && actor.toUpperCase() === 'ADMIN') {
+      templateName =
+        this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN') ||
+        'Customer Login';
+    }
 
     if (!templateName) {
       this.logger.error(`SMS template for ${internalKey} (${envKey}) is not configured.`);
@@ -28,3 +34,4 @@ export class TemplateResolver {
     return templateName;
   }
 }
+

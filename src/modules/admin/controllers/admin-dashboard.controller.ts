@@ -1,5 +1,5 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { AdminDashboardService } from '../services/admin-dashboard.service';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -16,7 +16,15 @@ export class AdminDashboardController {
 
   @Get('stats')
   @ApiOperation({ summary: 'Get aggregated platform statistics' })
-  async getStats() {
-    return this.dashboardService.getStats();
+  @ApiQuery({ name: 'refresh', required: false, type: Boolean })
+  async getStats(@Query('refresh') refresh?: string) {
+    return this.dashboardService.getStats(refresh === 'true');
+  }
+
+  @Get('operations-overview')
+  @ApiOperation({ summary: 'High-performance aggregated feed for Operations Overview dashboard' })
+  @ApiQuery({ name: 'refresh', required: false, type: Boolean })
+  async getOperationsOverview(@Query('refresh') refresh?: string) {
+    return this.dashboardService.getOperationsOverview(refresh === 'true');
   }
 }

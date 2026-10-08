@@ -184,6 +184,8 @@ model TechnicianDocument {
   updatedAt    DateTime          @updatedAt
 
   @@index([technicianId])
+  @@index([type, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
   @@map("technician_documents")
 }
 
