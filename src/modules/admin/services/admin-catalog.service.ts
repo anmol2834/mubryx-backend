@@ -7,6 +7,7 @@ import {
   UpdateCategoryDto,
   CreateServiceDto,
   UpdateServiceDto,
+  UpdateSubCategoryDto,
 } from '../dto/admin-catalog.dto';
 import { AdminServicesQueryDto } from '../dto/admin-query.dto';
 import { Prisma } from '../../../generated/prisma/client';
@@ -35,7 +36,7 @@ export class AdminCatalogService {
     return this.prisma.category.findMany({
       orderBy: { displayOrder: 'asc' },
       include: {
-        _count: { select: { Service: true } },
+        _count: { select: { Service: true, subCategories: true } },
       },
     });
   }
@@ -94,6 +95,7 @@ export class AdminCatalogService {
         ...(dto.image !== undefined && { image: dto.image }),
         ...(dto.placement !== undefined && { placement: dto.placement }),
         ...(dto.displayOrder !== undefined && { displayOrder: dto.displayOrder }),
+        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
         updatedAt: new Date(),
       },
     });
@@ -114,6 +116,61 @@ export class AdminCatalogService {
     return updated;
   }
 
+  async getSubCategories(categoryId?: string) {
+    const where: Prisma.SubCategoryWhereInput = {};
+    if (categoryId) {
+      where.categoryId = categoryId;
+    }
+
+    return this.prisma.subCategory.findMany({
+      where,
+      orderBy: { displayOrder: 'asc' },
+      include: {
+        category: { select: { id: true, name: true, slug: true, isActive: true } },
+        _count: { select: { services: true } },
+      },
+    });
+  }
+
+  async updateSubCategory(
+    id: string,
+    dto: UpdateSubCategoryDto,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const existing = await this.prisma.subCategory.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`SubCategory with ID "${id}" not found`);
+    }
+
+    const updated = await this.prisma.subCategory.update({
+      where: { id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name }),
+        ...(dto.description !== undefined && { description: dto.description }),
+        ...(dto.displayOrder !== undefined && { displayOrder: dto.displayOrder }),
+        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+        updatedAt: new Date(),
+      },
+    });
+
+    await this.invalidateCatalogCache();
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_SUBCATEGORY_UPDATE',
+      resourceType: 'SUBCATEGORY',
+      resourceId: id,
+      details: dto,
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return updated;
+  }
+
   async getServices(query: AdminServicesQueryDto) {
     const page = Math.max(1, query.page || 1);
     const limit = Math.min(100, Math.max(1, query.limit || 20));
@@ -123,6 +180,10 @@ export class AdminCatalogService {
 
     if (query.categoryId) {
       where.categoryId = query.categoryId;
+    }
+
+    if (query.subCategoryId) {
+      where.subCategoryId = query.subCategoryId;
     }
 
     if (query.isActive !== undefined) {
@@ -145,7 +206,8 @@ export class AdminCatalogService {
         take: limit,
         orderBy: { createdAt: 'desc' },
         include: {
-          Category: { select: { id: true, name: true, slug: true } },
+          Category: { select: { id: true, name: true, slug: true, isActive: true } },
+          subCategory: { select: { id: true, name: true, slug: true, isActive: true } },
           _count: { select: { bookingItems: true, reviews: true } },
         },
       }),
@@ -169,6 +231,7 @@ export class AdminCatalogService {
     const service = await this.prisma.service.create({
       data: {
         categoryId: dto.categoryId,
+        subCategoryId: dto.subCategoryId || null,
         title: dto.title,
         description: dto.description,
         price: dto.price,
@@ -180,7 +243,7 @@ export class AdminCatalogService {
         image: dto.image || null,
         updatedAt: new Date(),
       },
-      include: { Category: true },
+      include: { Category: true, subCategory: true },
     });
 
     await this.invalidateCatalogCache();
@@ -215,6 +278,7 @@ export class AdminCatalogService {
       where: { id },
       data: {
         ...(dto.categoryId !== undefined && { categoryId: dto.categoryId }),
+        ...(dto.subCategoryId !== undefined && { subCategoryId: dto.subCategoryId || null }),
         ...(dto.title !== undefined && { title: dto.title }),
         ...(dto.description !== undefined && { description: dto.description }),
         ...(dto.price !== undefined && { price: dto.price }),

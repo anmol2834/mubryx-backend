@@ -125,6 +125,12 @@ enum DocumentType {
   OTHER
 }
 
+enum DocumentStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
 model TechnicianProfile {
   id                    String                 @id @default(cuid())
   userId                String                 @unique
@@ -173,17 +179,22 @@ model TechnicianProfile {
 }
 
 model TechnicianDocument {
-  id           String            @id @default(cuid())
-  technicianId String
-  technician   TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  type         DocumentType
-  objectKey    String
-  mimeType     String
-  fileSize     Int
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  id              String            @id @default(cuid())
+  technicianId    String
+  technician      TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  type            DocumentType
+  objectKey       String
+  mimeType        String
+  fileSize        Int
+  status          DocumentStatus    @default(PENDING)
+  rejectionReason String?
+  reviewedAt      DateTime?
+  reviewedBy      String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
 
   @@index([technicianId])
+  @@index([status])
   @@index([type, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
   @@map("technician_documents")
@@ -245,6 +256,7 @@ model Category {
   iconBg             String?
   iconColor          String?
   placement          CategoryPlacement   @default(NONE)
+  isActive           Boolean             @default(true)
   parentId           String?
   parent             Category?           @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
   children           Category[]          @relation("CategoryHierarchy")
@@ -254,6 +266,7 @@ model Category {
 
   @@index([displayOrder])
   @@index([parentId])
+  @@index([isActive])
 }
 
 model SubCategory {

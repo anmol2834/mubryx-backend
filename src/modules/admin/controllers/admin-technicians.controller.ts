@@ -72,4 +72,26 @@ export class AdminTechniciansController {
   ) {
     return this.techniciansService.getDocumentSignedUrl(id, docId);
   }
+
+  @Patch(':id/documents/:docId/status')
+  @ApiOperation({ summary: 'Verify or reject a technician document by technician ID and document ID' })
+  async updateTechnicianDocumentStatus(
+    @Param('id') technicianId: string,
+    @Param('docId') docId: string,
+    @Body() body: { status: 'VERIFIED' | 'REJECTED' | 'PENDING'; reason?: string; rejectionReason?: string },
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const adminUserId = user?.userId || user?.sub || user?.id;
+    const { ip, userAgent } = getIpAndAgent(req);
+    const reason = body.reason || body.rejectionReason;
+    return this.techniciansService.updateDocumentStatus(
+      docId,
+      body.status,
+      reason,
+      adminUserId,
+      ip,
+      userAgent,
+    );
+  }
 }

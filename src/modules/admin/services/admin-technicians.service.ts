@@ -93,8 +93,29 @@ export class AdminTechniciansService {
       this.prisma.technicianProfile.count({ where: { onboardingStatus: OnboardingStatus.SUSPENDED } }),
     ]);
 
+    const mappedItems = await Promise.all(
+      items.map(async (t) => {
+        let signedPhoto = t.profilePhoto;
+        if (signedPhoto) {
+          if (signedPhoto.startsWith('mock://')) {
+            signedPhoto = null;
+          } else if (signedPhoto.includes('wasabisys.com')) {
+            const parts = signedPhoto.split('mubryx-technician-private/');
+            const objKey = parts.length > 1 ? parts[1] : signedPhoto;
+            try {
+              signedPhoto = await this.storageProvider.getSignedUrl(objKey, 7200);
+            } catch {}
+          }
+        }
+        return {
+          ...t,
+          profilePhoto: signedPhoto,
+        };
+      }),
+    );
+
     const result = {
-      items,
+      items: mappedItems,
       total,
       page,
       limit,
@@ -132,6 +153,37 @@ export class AdminTechniciansService {
         experiences: true,
         skills: true,
         wallet: true,
+        bookings: {
+          take: 15,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            customer: {
+              select: {
+                id: true,
+                name: true,
+                phone: true,
+              },
+            },
+          },
+        },
+        dispatches: {
+          take: 15,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            booking: {
+              select: {
+                id: true,
+                bookingNumber: true,
+                status: true,
+                totalAmount: true,
+                scheduledAt: true,
+                customer: {
+                  select: { name: true, phone: true },
+                },
+              },
+            },
+          },
+        },
       },
     });
 
@@ -139,11 +191,83 @@ export class AdminTechniciansService {
       throw new NotFoundException(`Technician with ID "${id}" not found`);
     }
 
+    // Generate signed URLs for all documents in parallel
+    const docsWithSignedUrls = await Promise.all(
+      (technician.documents || []).map(async (doc) => {
+        let signedUrl: string | null = null;
+        try {
+          signedUrl = await this.storageProvider.getSignedUrl(doc.objectKey, 7200);
+        } catch (err) {
+          this.logger.warn(`Failed to sign URL for ${doc.objectKey}: ${err}`);
+        }
+        return {
+          ...doc,
+          signedUrl,
+          previewUrl: signedUrl,
+          documentNumber: doc.objectKey.split('/').pop() || 'N/A',
+        };
+      }),
+    );
+
+    // Profile photo signed URL
+    let signedProfilePhoto = technician.profilePhoto;
+    if (signedProfilePhoto) {
+      if (signedProfilePhoto.startsWith('mock://')) {
+        signedProfilePhoto = null;
+      } else if (signedProfilePhoto.includes('wasabisys.com')) {
+        const parts = signedProfilePhoto.split('mubryx-technician-private/');
+        const objKey = parts.length > 1 ? parts[1] : signedProfilePhoto;
+        try {
+          signedProfilePhoto = await this.storageProvider.getSignedUrl(objKey, 7200);
+        } catch {}
+      }
+    }
+
+    // Job progress metrics using valid BookingStatus enum values
+    const totalBookingsCount = await this.prisma.booking.count({ where: { technicianId: id } });
+    const completedJobsCount = await this.prisma.booking.count({
+      where: {
+        technicianId: id,
+        status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] as any },
+      },
+    });
+    const activeJobsCount = await this.prisma.booking.count({
+      where: {
+        technicianId: id,
+        status: {
+          in: [
+            'TECHNICIAN_ASSIGNED',
+            'TECHNICIAN_ACCEPTED',
+            'TECHNICIAN_ON_THE_WAY',
+            'TECHNICIAN_ARRIVED',
+            'SERVICE_STARTED',
+            'PAYMENT_PENDING',
+          ] as any,
+        },
+      },
+    });
+    const totalDispatchesCount = await this.prisma.bookingDispatch.count({ where: { technicianId: id } });
+
+    const result = {
+      ...technician,
+      profilePhoto: signedProfilePhoto,
+      documents: docsWithSignedUrls,
+      metrics: {
+        totalJobs: totalBookingsCount,
+        completedJobs: completedJobsCount,
+        activeJobs: activeJobsCount,
+        totalDispatches: totalDispatchesCount,
+        rating: technician.rating || 5.0,
+        totalRatings: technician.totalRatings || 0,
+        walletBalance: technician.wallet?.availableBalance ? Number(technician.wallet.availableBalance) : 0,
+      },
+    };
+
     try {
-      await this.redis.set(cacheKey, JSON.stringify(technician), 30);
+      await this.redis.set(cacheKey, JSON.stringify(result), 30);
     } catch {}
 
-    return technician;
+    return result;
   }
 
   async updateTechnicianStatus(
@@ -315,9 +439,7 @@ export class AdminTechniciansService {
     }
 
     if (query.status && query.status !== 'ALL') {
-      where.technician = {
-        onboardingStatus: query.status as any,
-      };
+      where.status = query.status as any;
     }
 
     if (query.search && query.search.trim().length > 0) {
@@ -339,42 +461,55 @@ export class AdminTechniciansService {
       ];
     }
 
-    const [total, rawDocs, aadhaarCount, panCount, dlCount, passportCount, voterIdCount] =
-      await Promise.all([
-        this.prisma.technicianDocument.count({ where }),
-        this.prisma.technicianDocument.findMany({
-          where,
-          skip,
-          take: limit,
-          orderBy: { createdAt: 'desc' },
-          include: {
-            technician: {
-              select: {
-                id: true,
-                fullName: true,
-                contact: true,
-                currentCity: true,
-                currentState: true,
-                onboardingStatus: true,
-                createdAt: true,
-                user: {
-                  select: {
-                    id: true,
-                    phone: true,
-                    name: true,
-                    email: true,
-                  },
+    const [
+      total,
+      rawDocs,
+      aadhaarCount,
+      panCount,
+      dlCount,
+      passportCount,
+      voterIdCount,
+      pendingCount,
+      verifiedCount,
+      rejectedCount,
+    ] = await Promise.all([
+      this.prisma.technicianDocument.count({ where }),
+      this.prisma.technicianDocument.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          technician: {
+            select: {
+              id: true,
+              fullName: true,
+              contact: true,
+              currentCity: true,
+              currentState: true,
+              onboardingStatus: true,
+              createdAt: true,
+              user: {
+                select: {
+                  id: true,
+                  phone: true,
+                  name: true,
+                  email: true,
                 },
               },
             },
           },
-        }),
-        this.prisma.technicianDocument.count({ where: { type: 'AADHAAR' as any } }),
-        this.prisma.technicianDocument.count({ where: { type: 'PAN' as any } }),
-        this.prisma.technicianDocument.count({ where: { type: 'DRIVING_LICENSE' as any } }),
-        this.prisma.technicianDocument.count({ where: { type: 'PASSPORT' as any } }),
-        this.prisma.technicianDocument.count({ where: { type: 'VOTER_ID' as any } }),
-      ]);
+        },
+      }),
+      this.prisma.technicianDocument.count({ where: { type: 'AADHAAR' as any } }),
+      this.prisma.technicianDocument.count({ where: { type: 'PAN' as any } }),
+      this.prisma.technicianDocument.count({ where: { type: 'DRIVING_LICENSE' as any } }),
+      this.prisma.technicianDocument.count({ where: { type: 'PASSPORT' as any } }),
+      this.prisma.technicianDocument.count({ where: { type: 'VOTER_ID' as any } }),
+      this.prisma.technicianDocument.count({ where: { status: 'PENDING' as any } }),
+      this.prisma.technicianDocument.count({ where: { status: 'VERIFIED' as any } }),
+      this.prisma.technicianDocument.count({ where: { status: 'REJECTED' as any } }),
+    ]);
 
     // Generate signed URLs in parallel (purely local HMAC cryptographic signing via Wasabi provider)
     const items = await Promise.all(
@@ -395,8 +530,10 @@ export class AdminTechniciansService {
           objectKey: doc.objectKey,
           fileSize: doc.fileSize,
           mimeType: doc.mimeType,
-          status: doc.technician?.onboardingStatus === 'APPROVED' ? 'VERIFIED' : 'PENDING',
-          rejectionReason: null,
+          status: doc.status || 'PENDING',
+          rejectionReason: doc.rejectionReason || null,
+          reviewedAt: doc.reviewedAt || null,
+          reviewedBy: doc.reviewedBy || null,
           signedUrl,
           previewUrl: signedUrl,
           createdAt: doc.createdAt,
@@ -426,8 +563,9 @@ export class AdminTechniciansService {
         drivingLicense: dlCount,
         passport: passportCount,
         voterId: voterIdCount,
-        pending: items.filter((d) => d.status === 'PENDING').length,
-        verified: items.filter((d) => d.status === 'VERIFIED').length,
+        pending: pendingCount,
+        verified: verifiedCount,
+        rejected: rejectedCount,
       },
     };
 
@@ -436,5 +574,59 @@ export class AdminTechniciansService {
     } catch {}
 
     return result;
+  }
+
+  async updateDocumentStatus(
+    documentId: string,
+    status: 'VERIFIED' | 'REJECTED' | 'PENDING',
+    rejectionReason?: string,
+    adminUserId?: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const existing = await this.prisma.technicianDocument.findUnique({
+      where: { id: documentId },
+      include: { technician: true },
+    });
+
+    if (!existing) {
+      throw new NotFoundException(`Document with ID "${documentId}" not found`);
+    }
+
+    const updated = await this.prisma.technicianDocument.update({
+      where: { id: documentId },
+      data: {
+        status: status as any,
+        rejectionReason: status === 'REJECTED' ? rejectionReason || 'Document unreadable or invalid' : null,
+        reviewedAt: new Date(),
+        reviewedBy: adminUserId || 'SYSTEM',
+        updatedAt: new Date(),
+      },
+      include: { technician: true },
+    });
+
+    // Invalidate document cache
+    try {
+      await this.redis.delByPattern('docs:audit:*');
+      await this.redis.del(`tech:profile:${existing.technicianId}`);
+    } catch {}
+
+    await this.auditLogService.log({
+      userId: adminUserId || 'SYSTEM',
+      action: status === 'VERIFIED' ? 'ADMIN_DOCUMENT_VERIFY' : 'ADMIN_DOCUMENT_REJECT',
+      resourceType: 'DOCUMENT',
+      resourceId: documentId,
+      details: {
+        technicianId: existing.technicianId,
+        type: existing.type,
+        status,
+        rejectionReason,
+      },
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return updated;
   }
 }

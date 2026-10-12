@@ -78,6 +78,33 @@ export class UpdateCategoryDto {
   @IsOptional()
   @IsNumber()
   displayOrder?: number;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateSubCategoryDto {
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsNumber()
+  displayOrder?: number;
 }
 
 export class CreateServiceDto {
@@ -85,6 +112,11 @@ export class CreateServiceDto {
   @IsNotEmpty()
   @IsString()
   categoryId!: string;
+
+  @ApiProperty({ required: false, example: 'subcat_123' })
+  @IsOptional()
+  @IsString()
+  subCategoryId?: string;
 
   @ApiProperty({ example: 'AC Deep Cleaning' })
   @IsNotEmpty()
@@ -140,6 +172,11 @@ export class UpdateServiceDto {
   @IsOptional()
   @IsString()
   categoryId?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  subCategoryId?: string;
 
   @ApiProperty({ required: false })
   @IsOptional()

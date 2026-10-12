@@ -62,6 +62,11 @@ export class AdminServicesQueryDto extends AdminPaginationQueryDto {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()
+  subCategoryId?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
   isActive?: string;
 }
 

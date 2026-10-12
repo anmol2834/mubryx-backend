@@ -20,6 +20,7 @@ import {
   UpdateCategoryDto,
   CreateServiceDto,
   UpdateServiceDto,
+  UpdateSubCategoryDto,
 } from '../dto/admin-catalog.dto';
 import { AdminServicesQueryDto } from '../dto/admin-query.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
@@ -74,6 +75,25 @@ export class AdminCatalogController {
     const adminUserId = user?.userId || user?.sub || user?.id;
     const { ip, userAgent } = getIpAndAgent(req);
     return this.catalogService.updateCategory(id, dto, adminUserId, ip, userAgent);
+  }
+
+  @Get('subcategories')
+  @ApiOperation({ summary: 'List subcategories (optionally by categoryId)' })
+  async getSubCategories(@Query('categoryId') categoryId?: string) {
+    return this.catalogService.getSubCategories(categoryId);
+  }
+
+  @Patch('subcategories/:id')
+  @ApiOperation({ summary: 'Update a subcategory' })
+  async updateSubCategory(
+    @Param('id') id: string,
+    @Body() dto: UpdateSubCategoryDto,
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const adminUserId = user?.userId || user?.sub || user?.id;
+    const { ip, userAgent } = getIpAndAgent(req);
+    return this.catalogService.updateSubCategory(id, dto, adminUserId, ip, userAgent);
   }
 
   @Get('services')
