@@ -22,8 +22,22 @@ export class RolesGuard implements CanActivate {
       .switchToHttp()
       .getRequest<FastifyRequest & { user: JwtPayload }>();
     const user = request.user;
+    if (!user) {
+      throw new ForbiddenException('Authentication required');
+    }
 
-    if (!user || !requiredRoles.includes(user.role as UserRole)) {
+    const userRoles: UserRole[] =
+      Array.isArray((user as any).roles) && (user as any).roles.length > 0
+        ? ((user as any).roles as UserRole[])
+        : user.role
+          ? [user.role as UserRole]
+          : [];
+
+    const hasMatchingRole = requiredRoles.some((requiredRole) =>
+      userRoles.includes(requiredRole),
+    );
+
+    if (!hasMatchingRole) {
       throw new ForbiddenException('Insufficient role');
     }
 

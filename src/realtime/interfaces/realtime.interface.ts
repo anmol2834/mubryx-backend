@@ -4,6 +4,7 @@ import { UserRole } from '../../generated/prisma/client';
 export interface AuthenticatedUser {
   userId: string;
   role: UserRole;
+  roles?: UserRole[];
   sessionId?: string;
 }
 

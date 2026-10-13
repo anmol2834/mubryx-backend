@@ -28,6 +28,11 @@ export class PrismaService
         connectionString?.includes('neon.tech')
           ? { rejectUnauthorized: false }
           : undefined,
+      max: 30,
+      connectionTimeoutMillis: 30000,
+      idleTimeoutMillis: 60000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
     });
 
     // Catch idle connection errors to prevent unhandled process crashes

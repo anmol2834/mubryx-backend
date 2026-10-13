@@ -10,6 +10,7 @@ datasource db {
 enum UserRole {
   CUSTOMER
   TECHNICIAN
+  D2C_TECHNICIAN
   ADMIN
   SUPER_ADMIN
 }
@@ -34,19 +35,21 @@ enum DispatchStatus {
 }
 
 model User {
-  id        String   @id @default(cuid())
-  phone     String   @unique
-  email     String?  @unique
+  id        String     @id @default(cuid())
+  phone     String     @unique
+  email     String?    @unique
   name      String?
-  role      UserRole @default(CUSTOMER)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  role      UserRole   @default(CUSTOMER)
+  roles     UserRole[] @default([CUSTOMER])
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
 
   sessions          Session[]
   refreshTokens     RefreshToken[]
   customerProfile   CustomerProfile?
   technicianProfile TechnicianProfile?
+  d2cProfile        D2cTechnicianProfile?    @relation("UserToD2cProfile")
   carts             Cart[]
   addresses         CustomerAddress[]
   bookings          Booking[]
@@ -1495,3 +1498,332 @@ model AccountDeletionRequest {
   @@index([userId])
   @@map("account_deletion_requests")
 }
+
+// ─── D2C OEM Tenure Enums ───────────────────────────────────────────────────
+
+enum D2cCity {
+  AHMEDABAD
+  GANDHINAGAR
+  MUMBAI
+  CHENNAI
+}
+
+enum D2cOnboardingStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum D2cJobStatus {
+  PENDING_ASSIGNMENT
+  ASSIGNED
+  ACKNOWLEDGED
+  ON_THE_WAY
+  ARRIVED
+  IN_PROGRESS
+  APPROVAL_PENDING
+  CANCELLATION_PENDING
+  CRM_CONFIRMED
+  COMPLETED
+  RESCHEDULED
+  CANCELLED
+}
+
+enum D2cCancellationStatus {
+  NONE
+  PENDING_APPROVAL
+  APPROVED_CODE_AWAITED
+  CODE_RECEIVED
+  CRM_PENDING
+  CRM_CONFIRMED
+  REJECTED
+}
+
+enum D2cApprovalRequestType {
+  NEXT_DAY_APPOINTMENT
+  CANCELLATION_REQUEST
+  REASSIGN_REQUEST
+  OTHER
+}
+
+enum D2cApprovalStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  WITHDRAWN
+  SUPERSEDED
+}
+
+enum D2cAssignmentStatus {
+  ACTIVE
+  ENDED
+}
+
+enum D2cCrmSyncStatus {
+  NOT_APPLICABLE
+  PENDING_SYNC
+  SYNCED_TO_CRM
+  SYNC_REJECTED
+}
+
+enum D2cEvidenceType {
+  PROFILE_PHOTO
+  AADHAAR_FRONT
+  DRIVING_LICENSE
+  NAMEPLATE_SCAN
+  PRE_INSPECTION_PHOTO
+  POST_REPAIR_PHOTO
+  JOB_SHEET_DOCUMENT
+}
+
+// ─── D2C Technician Profile (Isolated from Marketplace) ─────────────────────
+
+model D2cTechnicianProfile {
+  id                String              @id @default(cuid())
+  userId            String              @unique
+  user              User                @relation("UserToD2cProfile", fields: [userId], references: [id], onDelete: Cascade)
+
+  fullName          String?
+  alternatePhone    String?
+  operatingCity     D2cCity             @default(AHMEDABAD)
+  localityArea      String?
+  servicePincode    String              @default("380001")
+  experienceYears   String?             @default("3-5 Years")
+  selectedSkills    String[]            // e.g. ["Air Conditioner", "Refrigerator"]
+  hasOwnVehicle     Boolean             @default(true)
+  hasOwnToolkit     Boolean             @default(true)
+
+  onboardingStatus  D2cOnboardingStatus @default(DRAFT)
+  profilePhotoUrl   String?
+  aadhaarPhotoUrl   String?
+  drivingLicenseUrl String?
+
+  isOnline          Boolean             @default(false)
+  currentLatitude   Float?
+  currentLongitude  Float?
+  lastActiveAt      DateTime?
+
+  submittedAt       DateTime?
+  approvedAt        DateTime?
+  approvedByAdminId String?
+
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  assignedJobs      D2cOemJob[]
+  jobAssignments    D2cJobAssignment[]
+  approvalRequests  D2cApprovalRequest[]
+
+  @@index([operatingCity])
+  @@index([onboardingStatus])
+  @@index([isOnline])
+  @@map("d2c_technician_profiles")
+}
+
+// ─── D2C OEM Multi-Brand Service Job ────────────────────────────────────────
+
+model D2cOemJob {
+  id                    String                @id @default(cuid())
+  jobTicketNumber       String                @unique // e.g. "MBX-LG-2026-00101"
+  inquiryCode           String?               // Original CRM inquiry code entered by admin
+  canonicalInquiryCode  String?               @unique // Canonical normalized uppercase inquiry code
+  brandName             String                // "LG", "SAMSUNG", "VOLTAS", "DAIKIN", etc.
+  customerName          String
+  customerPhone         String
+  alternatePhone        String?
+  serviceAddress        String
+  city                  D2cCity               @default(AHMEDABAD)
+  pinCode               String?
+
+  applianceCategory     String                // "Air Conditioner", "Refrigerator", etc.
+  modelNumber           String?
+  serialNumber          String?
+  warrantyType          String?               @default("IN_WARRANTY") // "IN_WARRANTY", "OUT_OF_WARRANTY"
+  reportedFault         String?
+  appointmentDate       DateTime
+  timeSlot              String                // "10:00 AM - 01:00 PM"
+  adminRemarks          String?
+  initialRemark         String?
+
+  status                D2cJobStatus          @default(PENDING_ASSIGNMENT)
+  assignedTechnicianId  String?
+  assignedTechnician    D2cTechnicianProfile? @relation(fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
+  assignedAt            DateTime?
+  acknowledgedAt        DateTime?
+  startedAt             DateTime?
+  completedAt           DateTime?
+  cancelledAt           DateTime?
+  cancellationReason    String?
+
+  // High Priority Management
+  isHighPriority        Boolean               @default(false)
+  priorityReason        String?
+  priorityChangedAt     DateTime?
+  priorityChangedBy     String?
+
+  // Cancellation Lifecycle Tracking
+  cancellationStatus          D2cCancellationStatus @default(NONE)
+  cancellationRequestedAt     DateTime?
+  cancellationApprovedAt      DateTime?
+  cancellationApprovedBy      String?
+  cancellationCustomerCode    String?
+  cancellationCodeReceivedAt  DateTime?
+  crmCancellationConfirmedAt  DateTime?
+  crmCancellationConfirmedBy  String?
+  crmCancellationRemark      String?
+
+  // Completion & Field Verification
+  completionOutcome     String?               // "Repaired & Verified", "Part Requisitioned", etc.
+  completionRemark      String?
+  verifiedModel         String?
+  verifiedSerial        String?
+  customerFeedbackScore Int?
+
+  // Manual Brand CRM Reconciliation
+  crmSyncStatus         D2cCrmSyncStatus      @default(PENDING_SYNC)
+  crmSyncedAt           DateTime?
+  crmSyncedByAdminId    String?
+  crmSyncNotes          String?               // Notes from Mubryx operator on OEM portal entry
+
+  version               Int                   @default(1)
+
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  evidences             D2cJobEvidence[]
+  assignments           D2cJobAssignment[]
+  approvalRequests      D2cApprovalRequest[]
+  documents             D2cJobDocument[]
+  auditLogs             D2cJobAuditLog[]
+
+  @@index([brandName])
+  @@index([city])
+  @@index([status])
+  @@index([cancellationStatus])
+  @@index([isHighPriority])
+  @@index([assignedTechnicianId])
+  @@index([crmSyncStatus])
+  @@index([appointmentDate])
+  @@index([canonicalInquiryCode])
+  @@map("d2c_oem_jobs")
+}
+
+// ─── D2C Job Evidentiary Audit Record ───────────────────────────────────────
+
+model D2cJobEvidence {
+  id             String          @id @default(cuid())
+  jobId          String
+  job            D2cOemJob       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  type           D2cEvidenceType
+  fileUrl        String
+  objectKey      String
+  checksumSha256 String?
+  mimeType       String          @default("image/jpeg")
+  fileSize       Int             @default(0)
+  uploadedAt     DateTime        @default(now())
+
+  @@index([jobId])
+  @@index([type])
+  @@map("d2c_job_evidences")
+}
+
+// ─── D2C Job Assignment History ─────────────────────────────────────────────
+
+model D2cJobAssignment {
+  id           String              @id @default(cuid())
+  jobId        String
+  job          D2cOemJob           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  technicianId String
+  technician   D2cTechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  assignedBy   String              // Admin ID
+  reason       String?             // e.g. "Initial Assignment", "Reassigned: technician unavailable"
+  status       D2cAssignmentStatus @default(ACTIVE)
+  assignedAt   DateTime            @default(now())
+  endedAt      DateTime?
+  endedBy      String?
+  endedReason  String?
+
+  @@index([jobId])
+  @@index([technicianId])
+  @@index([status])
+  @@map("d2c_job_assignments")
+}
+
+// ─── D2C Technician Approval Request ────────────────────────────────────────
+
+model D2cApprovalRequest {
+  id                 String                 @id @default(cuid())
+  jobId              String
+  job                D2cOemJob              @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  technicianId       String
+  technician         D2cTechnicianProfile   @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  requestType        D2cApprovalRequestType
+  technicianRemark   String
+  reason             String?
+  proposedDate       DateTime?
+  proposedTimeSlot   String?
+  attachments        Json?
+  status             D2cApprovalStatus      @default(PENDING_REVIEW)
+  reviewedByAdminId  String?
+  reviewReason       String?
+  submittedAt        DateTime               @default(now())
+  reviewedAt         DateTime?
+  version            Int                    @default(1)
+
+  @@index([jobId])
+  @@index([technicianId])
+  @@index([status])
+  @@index([requestType])
+  @@map("d2c_approval_requests")
+}
+
+// ─── D2C Job Document & Proofs ───────────────────────────────────────────────
+
+model D2cJobDocument {
+  id               String    @id @default(cuid())
+  jobId            String
+  job              D2cOemJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  documentType     String    // "BILL", "MODEL_PROOF", "HAPPY_CODE", "JOB_SHEET", "OTHER"
+  documentName     String    // "Bill", "Model", "HappyCode"
+  fileUrl          String
+  objectKey        String?
+  originalFilename String
+  mimeType         String    @default("application/pdf")
+  fileSize         Int       @default(0)
+  checksumSha256   String?
+  uploadedBy       String?
+  uploadedAt       DateTime  @default(now())
+
+  @@index([jobId])
+  @@index([documentType])
+  @@map("d2c_job_documents")
+}
+
+// ─── D2C Job Immutable Audit Trail ──────────────────────────────────────────
+
+model D2cJobAuditLog {
+  id                  String    @id @default(cuid())
+  jobId               String
+  job                 D2cOemJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  inquiryCodeSnapshot String
+  actorId             String
+  actorRole           String    // "ADMIN", "SUPER_ADMIN", "D2C_TECHNICIAN", "SYSTEM"
+  action              String    // "JOB_REGISTERED", "ASSIGNED", "REASSIGNED", "PRIORITY_CHANGED", etc.
+  entityType          String    @default("D2cOemJob")
+  reason              String?
+  beforeState         Json?
+  afterState          Json?
+  source              String    @default("ADMIN_WEB") // "ADMIN_WEB", "TECHNICIAN_APP", "SYSTEM"
+  metadata            Json?
+  timestamp           DateTime  @default(now())
+
+  @@index([jobId])
+  @@index([actorId])
+  @@index([action])
+  @@index([timestamp])
+  @@map("d2c_job_audit_logs")
+}
+

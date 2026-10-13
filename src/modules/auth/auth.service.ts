@@ -58,19 +58,31 @@ export class AuthService {
           phone: normalizedPhone,
           name: fullName?.trim() || null,
           role: 'CUSTOMER',
+          roles: ['CUSTOMER'],
         },
       });
       await this.prisma.customerProfile.create({
         data: { userId: user.id },
       });
-    } else if (
-      fullName &&
-      fullName.trim().length > 0 &&
-      (!user.name || user.name.trim() === '' || user.name === 'User')
-    ) {
+    } else {
+      const existingRoles: any[] =
+        Array.isArray((user as any).roles) && (user as any).roles.length > 0
+          ? (user as any).roles
+          : [user.role];
+
+      const mergedRoles = Array.from(new Set([...existingRoles, 'CUSTOMER']));
+
+      const shouldUpdateName =
+        fullName &&
+        fullName.trim().length > 0 &&
+        (!user.name || user.name.trim() === '' || user.name === 'User');
+
       user = await this.prisma.user.update({
         where: { id: user.id },
-        data: { name: fullName.trim() },
+        data: {
+          ...(shouldUpdateName ? { name: fullName!.trim() } : {}),
+          roles: { set: mergedRoles as any },
+        },
       });
     }
 
@@ -81,12 +93,18 @@ export class AuthService {
     // 2. Generate Tokens
     const tokens = await this.tokenService.generateTokens(user, deviceInfo);
 
+    const userRoles =
+      Array.isArray((user as any).roles) && (user as any).roles.length > 0
+        ? (user as any).roles
+        : [user.role];
+
     return {
       user: {
         id: user.id,
         fullName: user.name,
         phone: user.phone,
         role: user.role,
+        roles: userRoles,
         isPhoneVerified: true,
       },
       ...tokens,

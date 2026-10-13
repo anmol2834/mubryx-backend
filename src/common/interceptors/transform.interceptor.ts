@@ -36,12 +36,12 @@ export class TransformInterceptor<T> implements NestInterceptor<
         if (
           data &&
           typeof data === 'object' &&
-          'data' in data &&
-          'meta' in data
+          'data' in data
         ) {
           return {
             success: true as const,
-            ...(data as { data: T; meta: Record<string, unknown> }),
+            meta: {},
+            ...(data as any),
           };
         }
         return { success: true as const, data };

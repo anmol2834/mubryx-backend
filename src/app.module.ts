@@ -28,6 +28,7 @@ import { LocationSearchModule } from './modules/location-search/location-search.
 import { AdminModule } from './modules/admin/admin.module';
 import { DiagnosticsModule } from './modules/diagnostics/diagnostics.module';
 import { AccountDeletionModule } from './modules/account-deletion/account-deletion.module';
+import { D2cModule } from './modules/d2c/d2c.module';
 
 import configuration from './config/configuration';
 
@@ -91,6 +92,7 @@ import configuration from './config/configuration';
     AdminModule,
     DiagnosticsModule,
     AccountDeletionModule,
+    D2cModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -52,13 +52,21 @@ export class SocketRoomManagerService {
       return;
     }
 
+    const userRoles: UserRole[] =
+      Array.isArray(user.roles) && user.roles.length > 0
+        ? user.roles
+        : [user.role];
+
     const roomsToJoin: string[] = [
       this.getUserRoom(user.userId),
       this.getCustomerRoom(user.userId),
-      this.getRoleRoom(user.role),
+      ...userRoles.map((r) => this.getRoleRoom(r)),
     ];
 
-    if (user.role === UserRole.TECHNICIAN) {
+    if (
+      userRoles.includes(UserRole.TECHNICIAN) ||
+      userRoles.includes(UserRole.D2C_TECHNICIAN)
+    ) {
       roomsToJoin.push(this.getTechnicianRoom(user.userId));
       try {
         const profile = await this.prisma.technicianProfile.findUnique({
@@ -73,9 +81,11 @@ export class SocketRoomManagerService {
           `Failed to fetch technicianProfile.id for room joining: ${err}`,
         );
       }
-    } else if (
-      user.role === UserRole.ADMIN ||
-      user.role === UserRole.SUPER_ADMIN
+    }
+
+    if (
+      userRoles.includes(UserRole.ADMIN) ||
+      userRoles.includes(UserRole.SUPER_ADMIN)
     ) {
       roomsToJoin.push(this.getAdminRoom(user.userId));
     }

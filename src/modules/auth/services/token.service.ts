@@ -23,12 +23,26 @@ export class TokenService {
   async generateTokens(
     user: User,
     deviceInfo?: string,
+    expiresInDays?: number,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    // 1. Generate access token
-    const accessToken = this.jwtService.sign({
-      sub: user.id,
-      role: user.role,
-    });
+    const userRoles: string[] =
+      Array.isArray((user as any).roles) && (user as any).roles.length > 0
+        ? (user as any).roles
+        : [user.role];
+
+    const isTechnician =
+      userRoles.includes('TECHNICIAN') || userRoles.includes('D2C_TECHNICIAN');
+    const days = expiresInDays ?? (isTechnician ? 365 : 30);
+
+    // 1. Generate access token (365d for field technicians)
+    const accessToken = this.jwtService.sign(
+      {
+        sub: user.id,
+        role: user.role,
+        roles: userRoles,
+      },
+      { expiresIn: `${days}d` },
+    );
 
     // 2. Generate secure random string for refresh token
     const refreshToken = crypto.randomBytes(40).toString('hex');
@@ -38,9 +52,8 @@ export class TokenService {
       .digest('hex');
 
     // 3. Calculate expiry dates
-    const jwtExp = this.config.get<string>('JWT_REFRESH_EXPIRES_IN', '7d');
     const refreshExpiresAt = new Date();
-    refreshExpiresAt.setDate(refreshExpiresAt.getDate() + 7); // Handle simple 7d
+    refreshExpiresAt.setDate(refreshExpiresAt.getDate() + days);
 
     // 4. Create Session and RefreshToken records transactionally
     await this.prisma.$transaction(async (tx) => {

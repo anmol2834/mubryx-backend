@@ -81,13 +81,27 @@ export class TechniciansService {
           phone: normalizedPhone,
           name: dto.fullName || null,
           role: 'TECHNICIAN',
+          roles: ['TECHNICIAN'],
         },
       });
-    } else if (user.role !== 'TECHNICIAN' && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
-      // Upgrade role to TECHNICIAN only for customer accounts, preserving ADMIN/SUPER_ADMIN privileges
+    } else {
+      const existingRoles: any[] =
+        Array.isArray((user as any).roles) && (user as any).roles.length > 0
+          ? (user as any).roles
+          : [user.role];
+
+      const mergedRoles = Array.from(new Set([...existingRoles, 'TECHNICIAN']));
+      const primaryRole =
+        user.role === 'SUPER_ADMIN' || user.role === 'ADMIN'
+          ? user.role
+          : 'TECHNICIAN';
+
       user = await this.prisma.user.update({
         where: { id: user.id },
-        data: { role: 'TECHNICIAN' },
+        data: {
+          role: primaryRole,
+          roles: { set: mergedRoles as any },
+        },
       });
     }
 

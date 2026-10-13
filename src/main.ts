@@ -60,7 +60,9 @@ async function bootstrap() {
     logger.error('Unhandled Rejection:', reason);
   });
 
-  await app.register(helmet as any);
+  await app.register(helmet as any, {
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  });
 
   // Register static file serving for public folder
   await app.register(fastifyStatic as any, {
@@ -142,7 +144,7 @@ async function bootstrap() {
         trustedOrigins.has(origin) ||
         /^https?:\/\/(?:[a-zA-Z0-9-]+\.)*mubryx\.com(?::\d+)?$/.test(origin) ||
         /^https?:\/\/(?:[a-zA-Z0-9-]+\.)*vercel\.app$/.test(origin) ||
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+        /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)
       ) {
         return callback(null, true);
       }

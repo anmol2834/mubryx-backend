@@ -43,7 +43,7 @@ export class SocketAuthMiddleware {
         // Verify user account exists and is active in DB
         const user = await this.prisma.user.findUnique({
           where: { id: payload.sub },
-          select: { id: true, role: true, isActive: true },
+          select: { id: true, role: true, roles: true, isActive: true },
         });
 
         if (!user || !user.isActive) {
@@ -57,18 +57,24 @@ export class SocketAuthMiddleware {
           );
         }
 
+        const userRoles: any[] =
+          Array.isArray(user.roles) && user.roles.length > 0
+            ? user.roles
+            : [user.role];
+
         // Attach trusted server identity to socket context
         socket.data = {
           ...socket.data,
           user: {
             userId: user.id,
             role: user.role,
+            roles: userRoles,
             sessionId: payload.sessionId,
           },
         };
 
         this.logger.log(
-          `[SocketAuthMiddleware] Socket ${socket.id} authenticated successfully for user=${user.id} role=${user.role}`,
+          `[SocketAuthMiddleware] Socket ${socket.id} authenticated successfully for user=${user.id} role=${user.role} roles=[${userRoles.join(', ')}]`,
         );
         return next();
       } catch (err: any) {

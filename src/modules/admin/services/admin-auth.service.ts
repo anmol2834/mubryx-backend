@@ -52,8 +52,17 @@ export class AdminAuthService {
       );
     }
 
-    // Hard rejection at Step 1 for non-admin accounts (Customer, Technician, etc.)
-    if (user.role !== UserRole.ADMIN && user.role !== UserRole.SUPER_ADMIN) {
+    // Step 1 check: Verify account has administrator privileges in roles array or role
+    const userRoles =
+      Array.isArray((user as any).roles) && (user as any).roles.length > 0
+        ? ((user as any).roles as UserRole[])
+        : [user.role];
+
+    const hasAdminAccess =
+      userRoles.includes(UserRole.ADMIN) ||
+      userRoles.includes(UserRole.SUPER_ADMIN);
+
+    if (!hasAdminAccess) {
       await this.auditLogService.log({
         userId: user.id,
         userPhone: user.phone,
@@ -62,7 +71,7 @@ export class AdminAuthService {
         ipAddress,
         userAgent,
         status: 'FAILURE',
-        reason: `Insufficient role: ${user.role}`,
+        reason: `Insufficient role: ${userRoles.join(', ')}`,
       });
       throw new ForbiddenException(
         'Access Denied: This account is not an authorized administrator.',
@@ -125,7 +134,20 @@ export class AdminAuthService {
       },
     });
 
-    if (!user || (user.role !== UserRole.ADMIN && user.role !== UserRole.SUPER_ADMIN)) {
+    if (!user) {
+      throw new ForbiddenException('Access Denied: User account not found.');
+    }
+
+    const verifiedUserRoles =
+      Array.isArray((user as any).roles) && (user as any).roles.length > 0
+        ? ((user as any).roles as UserRole[])
+        : [user.role];
+
+    const hasAdminAccess =
+      verifiedUserRoles.includes(UserRole.ADMIN) ||
+      verifiedUserRoles.includes(UserRole.SUPER_ADMIN);
+
+    if (!hasAdminAccess) {
       throw new ForbiddenException('Access Denied: Administrative role required.');
     }
 
@@ -144,7 +166,7 @@ export class AdminAuthService {
       ipAddress,
       userAgent,
       status: 'SUCCESS',
-      details: { role: user.role },
+      details: { role: user.role, roles: verifiedUserRoles },
     });
 
     return {
@@ -154,6 +176,7 @@ export class AdminAuthService {
         phone: user.phone,
         name: user.name || 'System Administrator',
         role: user.role,
+        roles: verifiedUserRoles,
       },
       ...tokens,
     };
@@ -168,6 +191,7 @@ export class AdminAuthService {
         email: true,
         name: true,
         role: true,
+        roles: true,
         isActive: true,
         createdAt: true,
       },
@@ -177,8 +201,20 @@ export class AdminAuthService {
       throw new UnauthorizedException('Admin session is invalid or account deactivated');
     }
 
+    const activeRoles =
+      Array.isArray(user.roles) && user.roles.length > 0
+        ? user.roles
+        : [user.role];
+
+    const isSuperAdmin =
+      activeRoles.includes(UserRole.SUPER_ADMIN) ||
+      user.role === UserRole.SUPER_ADMIN;
+
     return {
-      user,
+      user: {
+        ...user,
+        roles: activeRoles,
+      },
       permissions: [
         'users.read',
         'bookings.read',
@@ -188,7 +224,7 @@ export class AdminAuthService {
         'catalog.manage',
         'finance.read',
         'audit.read',
-        ...(user.role === UserRole.SUPER_ADMIN ? ['admin.manage'] : []),
+        ...(isSuperAdmin ? ['admin.manage'] : []),
       ],
     };
   }

@@ -10,6 +10,8 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { writeFileSync, existsSync, mkdirSync } from 'fs';
+import { join, dirname } from 'path';
 import { StorageProvider, UploadOptions } from './storage.provider';
 
 @Injectable()
@@ -92,6 +94,23 @@ export class WasabiStorageProvider implements StorageProvider {
   async upload(options: UploadOptions): Promise<string> {
     await this.ensureBucketExists();
 
+    const cleanKey = options.key.replace(/^\//, '');
+    const serverHost = process.env.APP_URL || 'http://10.162.197.103:3000';
+    const localAccessibleUrl = `${serverHost}/public/uploads/${cleanKey}`;
+
+    // 1. Always write to local public/uploads/ for guaranteed availability & fast delivery
+    try {
+      const localFilePath = join(process.cwd(), 'public', 'uploads', cleanKey);
+      const parentDir = dirname(localFilePath);
+      if (!existsSync(parentDir)) {
+        mkdirSync(parentDir, { recursive: true });
+      }
+      writeFileSync(localFilePath, options.buffer);
+      this.logger.log(`[STORAGE LOCAL MIRROR] File written to ${localFilePath}`);
+    } catch (fsErr: any) {
+      this.logger.warn(`[STORAGE LOCAL MIRROR] Warning: ${fsErr?.message}`);
+    }
+
     const command = new PutObjectCommand({
       Bucket: this.bucket,
       Key: options.key,
@@ -99,13 +118,20 @@ export class WasabiStorageProvider implements StorageProvider {
       ContentType: options.mimeType,
     });
 
-    await this.s3Client.send(command);
+    const publicUrl = `${this.endpoint.replace(/\/$/, '')}/${this.bucket}/${cleanKey}`;
 
-    const publicUrl = `${this.endpoint.replace(/\/$/, '')}/${this.bucket}/${options.key.replace(/^\//, '')}`;
-    this.logger.log(
-      `[WASABI SUCCESS] File uploaded to Wasabi S3: ${publicUrl}`,
-    );
-    return publicUrl;
+    try {
+      await this.s3Client.send(command);
+      this.logger.log(
+        `[WASABI SUCCESS] File uploaded to Wasabi S3: ${publicUrl}`,
+      );
+      return publicUrl;
+    } catch (err: any) {
+      this.logger.warn(
+        `[WASABI S3 FALLBACK] Remote Wasabi upload unavailable (${err?.message || 'Error'}). Using high-availability local storage URL: ${localAccessibleUrl}`,
+      );
+      return localAccessibleUrl;
+    }
   }
 
   async delete(key: string): Promise<void> {

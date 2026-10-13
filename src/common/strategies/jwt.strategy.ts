@@ -26,7 +26,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Verify user exists and is active in database
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, role: true, isActive: true },
+      select: { id: true, role: true, roles: true, isActive: true },
     });
 
     if (!user || !user.isActive) {
@@ -35,9 +35,17 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       );
     }
 
+    const userRoles =
+      Array.isArray(user.roles) && user.roles.length > 0
+        ? user.roles
+        : [user.role];
+
     return {
       userId: user.id,
+      id: user.id,
+      sub: user.id,
       role: user.role,
+      roles: userRoles,
       sessionId: payload.sessionId,
     };
   }
