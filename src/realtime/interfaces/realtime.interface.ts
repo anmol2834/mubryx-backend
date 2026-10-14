@@ -48,6 +48,7 @@ export interface BookingEventPayload {
     distance: string;
     isTopRated: boolean;
   } | null;
+  otp?: string | null;
   happyCode?: string | null;
   invoiceNumber?: string | null;
   invoiceUrl?: string | null;

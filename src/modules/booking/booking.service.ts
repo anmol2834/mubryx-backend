@@ -191,7 +191,13 @@ async function formatBookingResponse(
         }
       : null,
     otp: booking.otp ?? null,
-    happyCode: booking.happyCode ?? null,
+    happyCode:
+      booking.review ||
+      booking.status === 'SERVICE_COMPLETED' ||
+      booking.status === 'COMPLETED'
+        ? booking.happyCode ?? null
+        : null,
+    reviewRequested: Boolean(booking.reviewRequested),
     review: booking.review
       ? {
           id: booking.review.id,
@@ -496,6 +502,7 @@ export class BookingService {
         bookingNumber: newBooking.bookingNumber,
         customerId: newBooking.customerId,
         status: newBooking.status,
+        otp: newBooking.otp,
         totalAmount: newBooking.totalAmount,
         serviceAddress: {
           label: newBooking.snapshotLabel,
@@ -599,7 +606,27 @@ export class BookingService {
     });
 
     const formatted = await Promise.all(
-      bookings.map((b) => formatBookingResponse(b, this.storageProvider)),
+      bookings.map(async (b) => {
+        if (!b.otp) {
+          const generatedOtp = generateOTP();
+          await this.prisma.booking.update({
+            where: { id: b.id },
+            data: { otp: generatedOtp },
+          }).catch(() => {});
+          b.otp = generatedOtp;
+        }
+        if (b.status === 'SERVICE_STARTED' && !b.happyCode) {
+          const generatedHappy = generateOTP();
+          await this.prisma.booking.update({
+            where: { id: b.id },
+            data: { happyCode: generatedHappy },
+          }).catch(() => {});
+          b.happyCode = generatedHappy;
+        }
+        const isReviewReq = await this.redis.get(`booking:review_requested:${b.id}`).catch(() => null);
+        (b as any).reviewRequested = Boolean(isReviewReq === 'true');
+        return formatBookingResponse(b, this.storageProvider);
+      }),
     );
 
     try {
@@ -614,8 +641,13 @@ export class BookingService {
   // ─── Get Booking By ID ──────────────────────────────────────────────────────
 
   async getBookingById(customerId: string, bookingId: string) {
-    const booking = await this.prisma.booking.findUnique({
-      where: { id: bookingId },
+    let booking = await this.prisma.booking.findFirst({
+      where: {
+        OR: [
+          { id: bookingId },
+          { bookingNumber: bookingId },
+        ],
+      },
       include: {
         items: {
           include: {
@@ -636,6 +668,26 @@ export class BookingService {
       });
     }
 
+    // Ensure booking always has a valid Start OTP
+    if (!booking.otp) {
+      const generatedOtp = generateOTP();
+      await this.prisma.booking.update({
+        where: { id: booking.id },
+        data: { otp: generatedOtp },
+      }).catch(() => {});
+      booking.otp = generatedOtp;
+    }
+
+    // Ensure in-progress service has a Completion Happy Code ready
+    if (booking.status === 'SERVICE_STARTED' && !booking.happyCode) {
+      const generatedHappy = generateOTP();
+      await this.prisma.booking.update({
+        where: { id: booking.id },
+        data: { happyCode: generatedHappy },
+      }).catch(() => {});
+      booking.happyCode = generatedHappy;
+    }
+
     if (booking.customerId !== customerId) {
       // Allow access if caller is the assigned technician
       const techProfile = await this.prisma.technicianProfile.findUnique({
@@ -654,6 +706,9 @@ export class BookingService {
         });
       }
     }
+
+    const isReviewReq = await this.redis.get(`booking:review_requested:${booking.id}`).catch(() => null);
+    (booking as any).reviewRequested = Boolean(isReviewReq === 'true');
 
     const formatted = await formatBookingResponse(
       booking,

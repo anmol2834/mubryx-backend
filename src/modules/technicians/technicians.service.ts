@@ -949,13 +949,19 @@ export class TechniciansService {
     const techSkills = profile.skills || [];
     const skillCategoryIds = techSkills.map((s: any) => s.id);
 
-    // Non-blocking discovery: trigger async discovery without blocking immediate HTTP response
+    // Non-blocking discovery: throttle to at most once every 15 seconds per technician to prevent connection pool starvation
     if (profile.latitude && profile.longitude) {
-      setImmediate(() => {
-        this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
-          () => null,
-        );
-      });
+      const throttleKey = `lock:lead_discovery:${profile.id}`;
+      this.redis.get(throttleKey).then((locked) => {
+        if (!locked) {
+          this.redis.set(throttleKey, '1', 15).catch(() => {});
+          setImmediate(() => {
+            this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
+              () => null,
+            );
+          });
+        }
+      }).catch(() => {});
     }
 
     const whereCondition: any = {

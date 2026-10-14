@@ -888,7 +888,7 @@ export class DiagnosticsService {
     });
 
     if (!record) {
-      throw new NotFoundException('No diagnostic record found for this booking.');
+      return null;
     }
 
     const currentRevision = record.revisions?.length

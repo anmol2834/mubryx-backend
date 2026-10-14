@@ -35,9 +35,9 @@ export class PrismaService
       keepAliveInitialDelayMillis: 10000,
     });
 
-    // Catch idle connection errors to prevent unhandled process crashes
+    // Catch idle connection errors gracefully (e.g. cloud PostgreSQL socket drops)
     pool.on('error', (err) =>
-      this.logger.error('Unexpected error on idle pg client', err),
+      this.logger.warn(`Idle pg client connection closed gracefully: ${err.message}`),
     );
 
     const adapter = new PrismaPg(pool);

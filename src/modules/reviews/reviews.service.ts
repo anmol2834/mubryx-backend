@@ -249,6 +249,22 @@ export class ReviewsService {
       realTimePayload,
     );
 
+    if (customerId) {
+      this.realtimeService.emitToCustomer(
+        customerId,
+        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
+        realTimePayload,
+      );
+      this.realtimeService.emitToUser(
+        customerId,
+        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
+        realTimePayload,
+      );
+    }
+
+    // Clean up review requested cache key
+    this.redis.del(`booking:review_requested:${bookingId}`).catch(() => {});
+
     // Invalidate review L1 cache
     this.serviceReviewsL1.clear();
     if (serviceId) {

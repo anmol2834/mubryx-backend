@@ -119,20 +119,6 @@ export class TechnicianBookingService {
                 Category: true,
               },
             },
-            diagnostic: {
-              include: {
-                brand: true,
-                symptoms: true,
-                findings: true,
-                evidences: true,
-                faults: true,
-                resolutions: true,
-                revisions: {
-                  orderBy: { revisionNumber: 'desc' },
-                  take: 1,
-                },
-              },
-            },
           },
         },
         statusHistory: { orderBy: { createdAt: 'asc' } },
@@ -164,22 +150,13 @@ export class TechnicianBookingService {
     const enrichedItems = (booking.items || []).map((item: any) => {
       const canonicalApplianceCategory = this.resolveApplianceCategory(item);
       const isAppliance = canonicalApplianceCategory !== null;
-      const diagnosticStatus = this.resolveDiagnosticStatus(item.diagnostic);
-      const currentRevision = item.diagnostic?.revisions?.length
-        ? Math.max(...item.diagnostic.revisions.map((r: any) => r.revisionNumber))
-        : (item.diagnostic ? 1 : null);
 
       return {
         ...item,
         canonicalApplianceCategory,
         isAppliance,
-        diagnosticStatus,
-        diagnostic: item.diagnostic
-          ? {
-              ...item.diagnostic,
-              currentRevision,
-            }
-          : null,
+        diagnosticStatus: 'NOT_RECORDED',
+        diagnostic: null,
       };
     });
 
@@ -316,13 +293,17 @@ export class TechnicianBookingService {
     }
 
     const updatedBooking = await this.prisma.$transaction(async (tx) => {
-      // Happy Code generation has been moved to a separate endpoint called when clicking 'End Service'
+      let happyCodeToSet = booking.happyCode;
+      if (nextStatus === 'SERVICE_STARTED' && !happyCodeToSet) {
+        happyCodeToSet = crypto.randomInt(1000, 10000).toString();
+      }
+
       const updatedCount = await tx.booking.updateMany({
         where: { id: bookingId, status: booking.status },
         data: {
           status: nextStatus,
           ...(nextStatus === 'SERVICE_STARTED'
-            ? { startedAt: new Date() }
+            ? { startedAt: new Date(), ...(happyCodeToSet ? { happyCode: happyCodeToSet } : {}) }
             : {}),
           ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED'
             ? { completedAt: new Date() }
@@ -398,6 +379,7 @@ export class TechnicianBookingService {
 
     // Auto-generate legal PDF invoice asynchronously via BullMQ on service completion
     if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
+      this.redis.del(`booking:review_requested:${bookingId}`).catch(() => {});
       this.invoiceService
         .queueInvoiceGeneration(bookingId)
         .catch((invoiceErr: any) => {
@@ -437,7 +419,8 @@ export class TechnicianBookingService {
       technicianId: technician.id,
       status: nextStatus,
       previousStatus: booking.status,
-      happyCode: updatedBooking.happyCode, // Pass happy code to customer track service
+      otp: updatedBooking.otp ?? booking.otp ?? null,
+      happyCode: updatedBooking.happyCode ?? booking.happyCode ?? null, // Pass happy code to customer track service
       invoiceNumber: (updatedBooking as any)?.invoiceNumber || null,
       invoiceUrl: signedInvoiceUrl,
       estimatedArrival: '~15 min',
@@ -621,12 +604,24 @@ export class TechnicianBookingService {
       }
     }
 
+    // Save review requested state in Redis and immediately invalidate customer caches
+    await this.redis.set(`booking:review_requested:${bookingId}`, 'true', 86400).catch(() => {});
+    if (booking.customerId) {
+      await Promise.all([
+        this.redis.del(`booking:customer:${booking.customerId}:all`).catch(() => {}),
+        this.redis.del(`booking:customer:${booking.customerId}:upcoming`).catch(() => {}),
+        this.redis.del(`booking:customer:${booking.customerId}:completed`).catch(() => {}),
+      ]);
+    }
+
     const realTimePayload = {
       bookingId,
       bookingNumber: booking.bookingNumber,
       customerId: booking.customerId,
       technicianId: technician.id,
       status: booking.status,
+      otp: booking.otp ?? null,
+      happyCode: null, // Happy Code is strictly revealed only after customer submits review
       reviewRequested: true,
       serviceTitle: booking.items[0]?.serviceTitleSnapshot || 'Service',
       technician: {
@@ -649,19 +644,12 @@ export class TechnicianBookingService {
       updatedAt: new Date().toISOString(),
     };
 
-    // Emit real-time event to customer so bottom sheet modal opens automatically
+    // Emit real-time event to booking & customer rooms so modal opens automatically
     this.realtimeService.emitBookingEvent(
       bookingId,
       REALTIME_EVENTS.BOOKING.REVIEW_REQUESTED,
       realTimePayload,
     );
-
-    // Invalidate customer bookings Redis caches
-    if (booking.customerId) {
-      this.redis.del(`booking:customer:${booking.customerId}:all`).catch(() => {});
-      this.redis.del(`booking:customer:${booking.customerId}:upcoming`).catch(() => {});
-      this.redis.del(`booking:customer:${booking.customerId}:completed`).catch(() => {});
-    }
 
     // Asynchronous non-blocking push notification to customer
     if (booking.customerId) {
