@@ -313,9 +313,21 @@ export class TechniciansController {
   @UseGuards(JwtAuthGuard)
   @Get('notifications')
   @ApiOperation({ summary: 'Get notifications for technician' })
-  async getNotifications(@CurrentUser() user: any) {
+  async getNotifications(
+    @CurrentUser() user: any,
+    @Query('scope') scope?: string,
+  ) {
     const userId = getUserIdFromUser(user);
-    return this.techniciansService.getNotifications(userId);
+    return this.techniciansService.getNotifications(userId, scope);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Patch('notifications/read-all')
+  @ApiOperation({ summary: 'Mark all notifications as read' })
+  async markAllNotificationsRead(@CurrentUser() user: any) {
+    const userId = getUserIdFromUser(user);
+    return this.techniciansService.markAllNotificationsRead(userId);
   }
 
   @ApiBearerAuth()

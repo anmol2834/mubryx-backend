@@ -102,6 +102,18 @@ export class D2cJobsQueryDto {
   @IsNumber()
   @Min(1)
   limit?: number = 30;
+
+  @ApiPropertyOptional({
+    description: 'Search by customer name, ticket number, phone or address',
+  })
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  statusFilter?: string;
 }
 
 export class D2cSubmitRequestDto {

@@ -491,6 +491,105 @@ export class NotificationsService {
     }
   }
 
+  /**
+   * Dispatches time-critical D2C OEM service notifications to a specific field technician.
+   * Completely isolated to technicianUserId with high-priority Android channel 'd2c_service_jobs'.
+   */
+  async sendD2cNotification(
+    technicianUserId: string,
+    title: string,
+    body: string,
+    payload: Record<string, any> = {},
+    channelId = 'd2c_service_jobs',
+  ): Promise<void> {
+    try {
+      const tokens = await this.prisma.devicePushToken.findMany({
+        where: { userId: technicianUserId, isActive: true },
+      });
+
+      if (!tokens.length) {
+        this.logger.debug(
+          `[NotificationsService] No active device tokens found for technician ${technicianUserId}`,
+        );
+        return;
+      }
+
+      const stringifiedData: Record<string, string> = {};
+      for (const [key, value] of Object.entries(payload)) {
+        stringifiedData[key] =
+          typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
+      }
+
+      const nativeFcmTokens: string[] = [];
+      const expoTokens: string[] = [];
+
+      for (const tokenRecord of tokens) {
+        if (Expo.isExpoPushToken(tokenRecord.pushToken)) {
+          expoTokens.push(tokenRecord.pushToken);
+        } else {
+          nativeFcmTokens.push(tokenRecord.pushToken);
+        }
+      }
+
+      // 1. Native Android FCM Dispatch
+      if (nativeFcmTokens.length > 0) {
+        const result = await this.firebaseAdmin.sendToMultipleDevices(
+          nativeFcmTokens,
+          {
+            title,
+            body,
+            data: stringifiedData,
+            channelId,
+            priority: 'high',
+          },
+        );
+
+        this.logger.log(
+          `[NotificationsService] D2C FCM push to user ${technicianUserId}: ${result.successCount} succeeded, ${result.failureCount} failed`,
+        );
+
+        if (result.invalidTokens && result.invalidTokens.length > 0) {
+          await this.prisma.devicePushToken.updateMany({
+            where: { pushToken: { in: result.invalidTokens } },
+            data: { isActive: false },
+          });
+        }
+      }
+
+      // 2. Expo Push Dispatch
+      if (expoTokens.length > 0) {
+        const messages: ExpoPushMessage[] = expoTokens.map((to) => ({
+          to,
+          sound: 'default',
+          title,
+          body,
+          data: stringifiedData,
+          channelId,
+          priority: 'high',
+        }));
+
+        const chunks = this.expo.chunkPushNotifications(messages);
+        const tickets = [];
+
+        for (const chunk of chunks) {
+          try {
+            const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            tickets.push(...ticketChunk);
+          } catch (error) {
+            this.logger.error(`Error sending Expo push to technician ${technicianUserId}:`, error);
+          }
+        }
+
+        this.processTickets(tickets, tokens);
+      }
+    } catch (error: any) {
+      this.logger.error(
+        `[NotificationsService] Non-fatal error sending D2C push:`,
+        error?.message,
+      );
+    }
+  }
+
   private async processTickets(tickets: any[], tokens: any[]) {
     tickets.forEach(async (ticket, index) => {
       if (

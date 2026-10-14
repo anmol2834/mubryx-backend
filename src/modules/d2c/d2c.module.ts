@@ -3,6 +3,7 @@ import { PrismaModule } from '../../prisma/prisma.module';
 import { AuthModule } from '../auth/auth.module';
 import { RealtimeModule } from '../../realtime/realtime.module';
 import { RedisModule } from '../../infrastructure/redis/redis.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { D2cAuthController } from './controllers/d2c-auth.controller';
 import { D2cOnboardingController } from './controllers/d2c-onboarding.controller';
 import { D2cAdminJobsController } from './admin/controllers/d2c-admin-jobs.controller';
@@ -15,7 +16,7 @@ import { D2cAdminCrmSyncService } from './admin/services/d2c-admin-crm-sync.serv
 import { D2cJobsService } from './jobs/services/d2c-jobs.service';
 
 @Module({
-  imports: [PrismaModule, AuthModule, RealtimeModule, RedisModule],
+  imports: [PrismaModule, AuthModule, RealtimeModule, RedisModule, NotificationsModule],
   controllers: [
     D2cAuthController,
     D2cOnboardingController,

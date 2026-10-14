@@ -1271,12 +1271,14 @@ export class TechniciansService {
     }
   }
 
-  async getNotifications(userId: string) {
+  async getNotifications(userId: string, scope?: string) {
     // 1. Proactively auto-clean stale incoming booking notifications
     const allNotifications = await this.prisma.notification.findMany({
       where: { recipientId: userId },
       orderBy: { createdAt: 'desc' },
     });
+
+    let result = allNotifications;
 
     const incomingBookingNotifs = allNotifications.filter(
       (n) => n.type === 'booking:incoming' && n.bookingId,
@@ -1342,11 +1344,38 @@ export class TechniciansService {
         });
 
         // Filter them out of the return array
-        return allNotifications.filter((n) => !staleNotifIds.includes(n.id));
+        result = allNotifications.filter((n) => !staleNotifIds.includes(n.id));
       }
     }
 
-    return allNotifications;
+    if (scope === 'd2c') {
+      const d2cJobs = await this.prisma.d2cOemJob.findMany({
+        select: { id: true },
+      });
+      const d2cJobIdSet = new Set(d2cJobs.map((j) => j.id));
+
+      return result.filter((n) => {
+        // Strictly exclude standard B2C customer booking requests
+        if (
+          n.type === 'booking:incoming' ||
+          n.type === 'BOOKING_ASSIGNED' ||
+          n.type === 'BOOKING_RESCHEDULED' ||
+          n.type === 'BOOKING_CANCELLED'
+        ) {
+          return false;
+        }
+
+        const meta = n.metadata as any;
+        if (meta?.isD2c === true) return true;
+        if (n.type?.startsWith('D2C_') || n.type?.startsWith('KYC_')) return true;
+        if (meta?.jobId && d2cJobIdSet.has(meta.jobId)) return true;
+        if (n.bookingId && d2cJobIdSet.has(n.bookingId)) return true;
+
+        return false;
+      });
+    }
+
+    return result;
   }
 
   async markNotificationRead(userId: string, notificationId: string) {
@@ -1362,6 +1391,14 @@ export class TechniciansService {
       where: { id: notificationId },
       data: { isRead: true },
     });
+  }
+
+  async markAllNotificationsRead(userId: string) {
+    const result = await this.prisma.notification.updateMany({
+      where: { recipientId: userId, isRead: false },
+      data: { isRead: true },
+    });
+    return { success: true, count: result.count };
   }
 
   async getEarnings(userId: string) {

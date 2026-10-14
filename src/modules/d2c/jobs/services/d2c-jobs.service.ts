@@ -78,6 +78,7 @@ export class D2cJobsService {
     try {
       await this.redis.del('d2c:admin:metrics');
       await this.redis.delByPattern('d2c:admin:batch*');
+      await this.redis.delByPattern('d2c:tech:jobs:*');
     } catch (e: any) {
       this.logger.debug(`Cache invalidation notice: ${e?.message}`);
     }
@@ -87,11 +88,22 @@ export class D2cJobsService {
    * Helper: Resolve technician profile for user.
    */
   private async getTechnicianProfile(userId: string) {
+    if (this.redis) {
+      try {
+        const cached = await this.redis.get(`d2c:tech:profile:${userId}`);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
     const profile = await this.prisma.d2cTechnicianProfile.findUnique({
       where: { userId },
     });
     if (!profile) {
       throw new UnauthorizedException('D2C Technician profile not found for user. Please log in again.');
+    }
+    if (this.redis) {
+      try {
+        await this.redis.set(`d2c:tech:profile:${userId}`, JSON.stringify(profile), 300);
+      } catch {}
     }
     return profile;
   }
@@ -100,7 +112,17 @@ export class D2cJobsService {
    * Helper: Format D2cOemJob entity into rich TechnicianJob for mobile UI.
    */
   private formatJobForMobile(job: any) {
-    const evidences = job.evidences || [];
+    const rawEvidences = job.evidences || [];
+    // Strict deduplication: keep only the latest evidence for each category type
+    const seenTypes = new Set<string>();
+    const evidences: any[] = [];
+    for (const e of rawEvidences) {
+      if (!seenTypes.has(e.type)) {
+        seenTypes.add(e.type);
+        evidences.push(e);
+      }
+    }
+
     const evidenceTypes = new Set(evidences.map((e: any) => e.type));
 
     const evidenceChecklist = {
@@ -119,6 +141,12 @@ export class D2cJobsService {
       mimeType: e.mimeType,
       fileSize: e.fileSize,
     }));
+
+    const pendingApproval = job.approvalRequests?.find(
+      (r: any) => r.status === D2cApprovalStatus.PENDING_REVIEW,
+    );
+    const isTransferring = pendingApproval?.requestType === D2cApprovalRequestType.REASSIGN_REQUEST;
+    const transferReason = isTransferring ? (pendingApproval.reason || pendingApproval.technicianRemark) : null;
 
     return {
       id: job.id,
@@ -160,6 +188,10 @@ export class D2cJobsService {
       isHighPriority: Boolean(job.isHighPriority),
       priorityReason: job.priorityReason,
       cancellationStatus: job.cancellationStatus,
+      isTransferring: Boolean(isTransferring),
+      transferStatus: isTransferring ? 'PENDING_APPROVAL' : 'NONE',
+      transferReason: transferReason || null,
+      pendingApprovalType: pendingApproval?.requestType || null,
       assignedAt: job.assignedAt ? job.assignedAt.toISOString() : null,
       acknowledgedAt: job.acknowledgedAt ? job.acknowledgedAt.toISOString() : null,
       startedAt: job.startedAt ? job.startedAt.toISOString() : null,
@@ -170,44 +202,158 @@ export class D2cJobsService {
   }
 
   /**
-   * 1. Get assigned jobs for authenticated technician.
-   * Supports tabs: 'active', 'pending', 'completed'.
+   * 1. Get assigned jobs for authenticated technician with lean metadata,
+   * high-speed indexing, server-side tab counting, and batch pagination.
    */
   async getJobsForTechnician(userId: string, query: D2cJobsQueryDto) {
     const profile = await this.getTechnicianProfile(userId);
 
-    const where: Prisma.D2cOemJobWhereInput = {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 15));
+    const skip = (page - 1) * limit;
+    const tabKey = (query.tab || 'all').toLowerCase();
+    const searchKey = (query.search || '').trim().toLowerCase();
+    const statusKey = query.status || query.statusFilter || 'all';
+
+    const cacheKey = `d2c:tech:jobs:${profile.id}:${tabKey}:${statusKey}:${page}:${limit}:${searchKey}`;
+
+    if (this.redis) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch {}
+    }
+
+    const baseWhere: Prisma.D2cOemJobWhereInput = {
       assignedTechnicianId: profile.id,
+      cancellationStatus: {
+        notIn: [
+          D2cCancellationStatus.APPROVED_CODE_AWAITED,
+          D2cCancellationStatus.CODE_RECEIVED,
+          D2cCancellationStatus.CRM_PENDING,
+          D2cCancellationStatus.CRM_CONFIRMED,
+        ],
+      },
     };
 
-    if (query.status) {
-      where.status = query.status;
-    } else if (query.tab) {
-      if (query.tab === 'active') {
-        where.status = {
-          in: [
-            D2cJobStatus.ASSIGNED,
-            D2cJobStatus.ACKNOWLEDGED,
-            D2cJobStatus.ON_THE_WAY,
-            D2cJobStatus.ARRIVED,
-            D2cJobStatus.IN_PROGRESS,
-          ],
-        };
-      } else if (query.tab === 'pending') {
-        where.status = {
-          in: [D2cJobStatus.ASSIGNED, D2cJobStatus.ACKNOWLEDGED],
-        };
-      } else if (query.tab === 'completed') {
-        where.status = {
-          in: [D2cJobStatus.COMPLETED],
-        };
+    // 1. Fast metadata aggregation for dynamic tab counters across technician's entire portfolio
+    const allMeta = await this.prisma.d2cOemJob.findMany({
+      where: {
+        assignedTechnicianId: profile.id,
+      },
+      select: {
+        id: true,
+        status: true,
+        appointmentDate: true,
+        cancellationStatus: true,
+      },
+    });
+
+    const now = new Date();
+    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    let todayCount = 0;
+    let upcomingCount = 0;
+    let completedCount = 0;
+    let cancellationCount = 0;
+
+    for (const r of allMeta) {
+      if (r.cancellationStatus === D2cCancellationStatus.PENDING_APPROVAL) {
+        cancellationCount++;
+      }
+      if (r.status === D2cJobStatus.COMPLETED) {
+        completedCount++;
+      } else {
+        const isApprovedCancelled = (
+          [
+            D2cCancellationStatus.APPROVED_CODE_AWAITED,
+            D2cCancellationStatus.CODE_RECEIVED,
+            D2cCancellationStatus.CRM_PENDING,
+            D2cCancellationStatus.CRM_CONFIRMED,
+          ] as D2cCancellationStatus[]
+        ).includes(r.cancellationStatus as D2cCancellationStatus);
+
+        if (!isApprovedCancelled && r.cancellationStatus !== D2cCancellationStatus.PENDING_APPROVAL) {
+          const appt = r.appointmentDate ? new Date(r.appointmentDate) : null;
+          if (!appt || appt <= todayEnd) {
+            todayCount++;
+          } else {
+            upcomingCount++;
+          }
+        }
       }
     }
 
-    const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.max(1, Math.min(100, Number(query.limit) || 30));
-    const skip = (page - 1) * limit;
+    // 2. Build target query where condition based on segmented tab
+    const where: Prisma.D2cOemJobWhereInput = { ...baseWhere };
 
+    if (tabKey === 'today') {
+      where.status = { not: D2cJobStatus.COMPLETED };
+      where.appointmentDate = { lte: todayEnd };
+      where.cancellationStatus = {
+        notIn: [
+          D2cCancellationStatus.PENDING_APPROVAL,
+          D2cCancellationStatus.APPROVED_CODE_AWAITED,
+          D2cCancellationStatus.CODE_RECEIVED,
+          D2cCancellationStatus.CRM_PENDING,
+          D2cCancellationStatus.CRM_CONFIRMED,
+        ],
+      };
+    } else if (tabKey === 'upcoming') {
+      where.status = { not: D2cJobStatus.COMPLETED };
+      where.appointmentDate = {
+        gt: todayEnd,
+      };
+      where.cancellationStatus = {
+        notIn: [
+          D2cCancellationStatus.PENDING_APPROVAL,
+          D2cCancellationStatus.APPROVED_CODE_AWAITED,
+          D2cCancellationStatus.CODE_RECEIVED,
+          D2cCancellationStatus.CRM_PENDING,
+          D2cCancellationStatus.CRM_CONFIRMED,
+        ],
+      };
+    } else if (tabKey === 'completed') {
+      where.status = D2cJobStatus.COMPLETED;
+    } else if (tabKey === 'cancellation') {
+      delete (where as any).cancellationStatus;
+      where.cancellationStatus = D2cCancellationStatus.PENDING_APPROVAL;
+    } else if (tabKey === 'active') {
+      where.status = {
+        in: [
+          D2cJobStatus.ASSIGNED,
+          D2cJobStatus.ACKNOWLEDGED,
+          D2cJobStatus.ON_THE_WAY,
+          D2cJobStatus.ARRIVED,
+          D2cJobStatus.IN_PROGRESS,
+        ],
+      };
+    } else if (tabKey === 'pending') {
+      where.status = {
+        in: [D2cJobStatus.ASSIGNED, D2cJobStatus.ACKNOWLEDGED],
+      };
+    }
+
+    if (query.status) {
+      where.status = query.status;
+    } else if (query.statusFilter && query.statusFilter !== 'ALL') {
+      where.status = query.statusFilter as D2cJobStatus;
+    }
+
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { customerName: { contains: q, mode: 'insensitive' } },
+        { jobTicketNumber: { contains: q, mode: 'insensitive' } },
+        { inquiryCode: { contains: q, mode: 'insensitive' } },
+        { serviceAddress: { contains: q, mode: 'insensitive' } },
+        { customerPhone: { contains: q } },
+        { applianceCategory: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    // 3. Lean batch pagination query (Notice: Omit heavy evidences join for fast sub-50ms execution!)
     const [total, jobs] = await Promise.all([
       this.prisma.d2cOemJob.count({ where }),
       this.prisma.d2cOemJob.findMany({
@@ -216,8 +362,16 @@ export class D2cJobsService {
         take: limit,
         orderBy: { appointmentDate: 'asc' },
         include: {
-          evidences: {
-            orderBy: { uploadedAt: 'desc' },
+          approvalRequests: {
+            where: { status: D2cApprovalStatus.PENDING_REVIEW },
+            orderBy: { submittedAt: 'desc' },
+            select: {
+              id: true,
+              requestType: true,
+              status: true,
+              reason: true,
+              technicianRemark: true,
+            },
           },
         },
       }),
@@ -225,16 +379,42 @@ export class D2cJobsService {
 
     const formatted = jobs.map((j) => this.formatJobForMobile(j));
 
-    return {
+    // Sort low-priority cancellation and transfer jobs to the bottom of the batch
+    if (tabKey === 'today' || tabKey === 'upcoming') {
+      formatted.sort((a, b) => {
+        const aLow = Boolean((a.cancellationStatus && a.cancellationStatus !== 'NONE') || a.isTransferring);
+        const bLow = Boolean((b.cancellationStatus && b.cancellationStatus !== 'NONE') || b.isTransferring);
+        if (aLow && !bLow) return 1;
+        if (!aLow && bLow) return -1;
+        return 0;
+      });
+    }
+
+    const responsePayload = {
       success: true,
       meta: {
         total,
         page,
         limit,
         totalPages: Math.ceil(total / limit),
+        hasMore: skip + jobs.length < total,
+        counts: {
+          today: todayCount,
+          upcoming: upcomingCount,
+          completed: completedCount,
+          cancellation: cancellationCount,
+        },
       },
       data: formatted,
     };
+
+    if (this.redis) {
+      try {
+        await this.redis.set(cacheKey, JSON.stringify(responsePayload), 20);
+      } catch {}
+    }
+
+    return responsePayload;
   }
 
   /**
@@ -249,6 +429,10 @@ export class D2cJobsService {
         evidences: {
           orderBy: { uploadedAt: 'desc' },
         },
+        approvalRequests: {
+          where: { status: D2cApprovalStatus.PENDING_REVIEW },
+          orderBy: { submittedAt: 'desc' },
+        },
       },
     });
 
@@ -258,7 +442,7 @@ export class D2cJobsService {
 
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException(
-        'You are not authorized to view this ticket (assigned to another technician).',
+        'This ticket is no longer assigned to your queue (reassigned to another technician).',
       );
     }
 
@@ -341,6 +525,7 @@ export class D2cJobsService {
     });
 
     this.logger.log(`Job ${job.jobTicketNumber} acknowledged by technician ${profile.id}`);
+    await this.invalidateD2cCache();
     return {
       success: true,
       message: 'Job ticket acknowledged successfully.',
@@ -374,6 +559,7 @@ export class D2cJobsService {
     });
 
     this.logger.log(`Job ${job.jobTicketNumber} started by technician ${profile.id}`);
+    await this.invalidateD2cCache();
     return {
       success: true,
       message: 'Service marked in-progress.',
@@ -436,6 +622,14 @@ export class D2cJobsService {
       isPrivate: false,
     });
 
+    // Enforce strict 1 document per category: delete any existing evidence for this type on this job
+    await this.prisma.d2cJobEvidence.deleteMany({
+      where: {
+        jobId: job.id,
+        type: upperType,
+      },
+    });
+
     const evidence = await this.prisma.d2cJobEvidence.create({
       data: {
         jobId: job.id,
@@ -452,6 +646,8 @@ export class D2cJobsService {
       `Job evidence uploaded: jobId=${job.id}, type=${upperType}, checksum=${checksumSha256.slice(0, 8)}...`,
     );
 
+    await this.invalidateD2cCache();
+
     return {
       success: true,
       message: 'Evidence document uploaded successfully.',
@@ -462,6 +658,63 @@ export class D2cJobsService {
         checksum: evidence.checksumSha256,
         uploadedAt: evidence.uploadedAt.toISOString(),
       },
+    };
+  }
+
+  /**
+   * Delete all evidence attachments from a job ticket (Clear All).
+   */
+  async clearAllEvidence(userId: string, jobId: string) {
+    const profile = await this.getTechnicianProfile(userId);
+
+    const job = await this.prisma.d2cOemJob.findUnique({
+      where: { id: jobId },
+    });
+
+    if (!job) throw new NotFoundException(`Job "${jobId}" not found.`);
+    if (job.assignedTechnicianId !== profile.id) {
+      throw new ForbiddenException('You are not assigned to this job.');
+    }
+
+    const result = await this.prisma.d2cJobEvidence.deleteMany({
+      where: { jobId: job.id },
+    });
+
+    this.logger.log(`Cleared ${result.count} evidence attachments from job ${job.id}`);
+    await this.invalidateD2cCache();
+
+    return {
+      success: true,
+      message: 'All evidence attachments have been cleared.',
+      count: result.count,
+    };
+  }
+
+  /**
+   * Delete a single evidence attachment by ID.
+   */
+  async deleteEvidence(userId: string, jobId: string, evidenceId: string) {
+    const profile = await this.getTechnicianProfile(userId);
+
+    const job = await this.prisma.d2cOemJob.findUnique({
+      where: { id: jobId },
+    });
+
+    if (!job) throw new NotFoundException(`Job "${jobId}" not found.`);
+    if (job.assignedTechnicianId !== profile.id) {
+      throw new ForbiddenException('You are not assigned to this job.');
+    }
+
+    await this.prisma.d2cJobEvidence.deleteMany({
+      where: { id: evidenceId, jobId: job.id },
+    });
+
+    this.logger.log(`Deleted evidence ${evidenceId} from job ${job.id}`);
+    await this.invalidateD2cCache();
+
+    return {
+      success: true,
+      message: 'Evidence attachment removed.',
     };
   }
 
@@ -582,6 +835,8 @@ export class D2cJobsService {
       `Job ${job.jobTicketNumber} completed by technician ${profile.id}. Flagged for CRM Sync: PENDING_SYNC`,
     );
 
+    await this.invalidateD2cCache();
+
     return {
       success: true,
       message: 'Job completed successfully and submitted to Admin CRM Audit queue.',
@@ -617,6 +872,8 @@ export class D2cJobsService {
       },
       include: { evidences: true },
     });
+
+    await this.invalidateD2cCache();
 
     return {
       success: true,
@@ -704,5 +961,150 @@ export class D2cJobsService {
       data: req,
     };
   }
+
+  /**
+   * Get operational notifications specifically for D2C technician.
+   * Strictly filters out standard customer bookings and only returns D2C OEM job updates.
+   */
+  async getNotifications(userId: string) {
+    const profile = await this.getTechnicianProfile(userId);
+    const all = await this.prisma.notification.findMany({
+      where: { recipientId: userId },
+      orderBy: { createdAt: 'desc' },
+      take: 80,
+    });
+
+    const jobIds = all
+      .map((n) => (n.metadata as any)?.jobId || n.bookingId)
+      .filter(Boolean) as string[];
+
+    const jobs = await this.prisma.d2cOemJob.findMany({
+      where: { id: { in: jobIds } },
+      select: {
+        id: true,
+        status: true,
+        cancellationStatus: true,
+        assignedTechnicianId: true,
+        jobTicketNumber: true,
+        customerName: true,
+        appointmentDate: true,
+        timeSlot: true,
+        completionOutcome: true,
+      },
+    });
+    const jobMap = new Map(jobs.map((j) => [j.id, j]));
+    const d2cJobIdSet = new Set(jobs.map((j) => j.id));
+
+    const obsoleteNotificationIds: string[] = [];
+
+    const filtered = all.filter((n) => {
+      // Strictly ignore regular B2C customer booking dispatch notices
+      if (
+        n.type === 'booking:incoming' ||
+        n.type === 'BOOKING_ASSIGNED' ||
+        n.type === 'BOOKING_RESCHEDULED' ||
+        n.type === 'BOOKING_CANCELLED'
+      ) {
+        return false;
+      }
+
+      const meta = n.metadata as any;
+      const refJobId = meta?.jobId || n.bookingId;
+      const job = refJobId ? jobMap.get(refJobId) : null;
+
+      // Enterprise Filter: Remove obsolete assignment notifications for jobs that are cancelled or transferred away
+      const isAssignmentNotice =
+        n.type === 'D2C_JOB_ASSIGNED' ||
+        n.type === 'JOB_ASSIGNED' ||
+        (n.title && n.title.startsWith('New OEM Ticket'));
+
+      if (isAssignmentNotice && job) {
+        const isCancelled =
+          Boolean(job.cancellationStatus && job.cancellationStatus !== D2cCancellationStatus.NONE) ||
+          job.status === D2cJobStatus.CANCELLED;
+        const isTransferredAway = job.assignedTechnicianId !== profile.id;
+
+        if (isCancelled || isTransferredAway) {
+          obsoleteNotificationIds.push(n.id);
+          return false;
+        }
+      }
+
+      if (meta?.isD2c === true) return true;
+      if (n.type?.startsWith('D2C_') || n.type?.startsWith('KYC_')) return true;
+      if (meta?.jobId && d2cJobIdSet.has(meta.jobId)) return true;
+      if (n.bookingId && d2cJobIdSet.has(n.bookingId)) return true;
+
+      return false;
+    });
+
+    // Delete obsolete notifications from database
+    if (obsoleteNotificationIds.length > 0) {
+      this.prisma.notification
+        .deleteMany({
+          where: { id: { in: obsoleteNotificationIds } },
+        })
+        .catch((err) =>
+          this.logger.warn(`Failed to clean obsolete notifications: ${err?.message}`),
+        );
+    }
+
+    // Enrich notifications with live job data
+    return filtered.map((n) => {
+      const meta = (n.metadata as any) || {};
+      const refJobId = meta?.jobId || n.bookingId;
+      const job = refJobId ? jobMap.get(refJobId) : null;
+      return {
+        ...n,
+        metadata: {
+          ...meta,
+          jobStatus: job?.status || meta.jobStatus,
+          jobCancellationStatus: job?.cancellationStatus || meta.jobCancellationStatus,
+          isAssignedToMe: job ? job.assignedTechnicianId === profile.id : true,
+          completionOutcome: job?.completionOutcome,
+          appointmentDate: job?.appointmentDate ? job.appointmentDate.toISOString() : meta.appointmentDate,
+          timeSlot: job?.timeSlot || meta.timeSlot,
+          jobTicketNumber: job?.jobTicketNumber || meta.jobTicketNumber,
+          customerName: job?.customerName || meta.customerName,
+        },
+      };
+    });
+  }
+
+  /**
+   * Mark a single D2C notification as read.
+   */
+  async markNotificationRead(userId: string, notificationId: string) {
+    const notification = await this.prisma.notification.findUnique({
+      where: { id: notificationId },
+    });
+
+    if (!notification || notification.recipientId !== userId) {
+      throw new BadRequestException('Notification not found.');
+    }
+
+    return this.prisma.notification.update({
+      where: { id: notificationId },
+      data: { isRead: true },
+    });
+  }
+
+  /**
+   * Mark all D2C notifications as read for authenticated technician.
+   */
+  async markAllNotificationsRead(userId: string) {
+    const notifs = await this.getNotifications(userId);
+    const notifIds = notifs.map((n) => n.id);
+
+    if (notifIds.length > 0) {
+      await this.prisma.notification.updateMany({
+        where: { id: { in: notifIds } },
+        data: { isRead: true },
+      });
+    }
+
+    return { success: true, count: notifIds.length };
+  }
 }
+
 

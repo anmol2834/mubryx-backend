@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpException,
@@ -71,6 +72,33 @@ export class D2cJobsController {
   async getMetrics(@CurrentUser() user: any) {
     const userId = getUserId(user);
     return this.d2cJobsService.getMetrics(userId);
+  }
+
+  @Get('notifications')
+  @ApiOperation({ summary: 'Get notifications specifically for D2C technician' })
+  @ApiResponse({ status: 200, description: 'D2C notifications returned' })
+  async getNotifications(@CurrentUser() user: any) {
+    const userId = getUserId(user);
+    return this.d2cJobsService.getNotifications(userId);
+  }
+
+  @Patch('notifications/read-all')
+  @ApiOperation({ summary: 'Mark all D2C notifications as read' })
+  @ApiResponse({ status: 200, description: 'Notifications marked as read' })
+  async markAllNotificationsRead(@CurrentUser() user: any) {
+    const userId = getUserId(user);
+    return this.d2cJobsService.markAllNotificationsRead(userId);
+  }
+
+  @Patch('notifications/:notifId/read')
+  @ApiOperation({ summary: 'Mark D2C notification as read' })
+  @ApiResponse({ status: 200, description: 'Notification marked as read' })
+  async markNotificationRead(
+    @CurrentUser() user: any,
+    @Param('notifId') notifId: string,
+  ) {
+    const userId = getUserId(user);
+    return this.d2cJobsService.markNotificationRead(userId, notifId);
   }
 
   @Get(':id')
@@ -156,6 +184,29 @@ export class D2cJobsController {
         `Evidence upload failed: ${err?.message || 'Unknown error'}`,
       );
     }
+  }
+
+  @Delete(':id/evidence')
+  @ApiOperation({ summary: 'Clear all evidence attachments from job ticket' })
+  @ApiResponse({ status: 200, description: 'All evidence cleared' })
+  async clearAllEvidence(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+  ) {
+    const userId = getUserId(user);
+    return this.d2cJobsService.clearAllEvidence(userId, id);
+  }
+
+  @Delete(':id/evidence/:evidenceId')
+  @ApiOperation({ summary: 'Delete a single evidence attachment by ID' })
+  @ApiResponse({ status: 200, description: 'Evidence attachment deleted' })
+  async deleteEvidence(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Param('evidenceId') evidenceId: string,
+  ) {
+    const userId = getUserId(user);
+    return this.d2cJobsService.deleteEvidence(userId, id, evidenceId);
   }
 
   @Post(':id/reschedule')

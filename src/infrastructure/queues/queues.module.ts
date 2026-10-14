@@ -39,6 +39,7 @@ import { QUEUE_NAMES } from './queues.constants';
               maxRetriesPerRequest: null,
               keepAlive: 10000,
               connectTimeout: 20000,
+              skipVersionCheck: true,
               retryStrategy: (times: number) => Math.min(times * 100, 3000),
             },
           };

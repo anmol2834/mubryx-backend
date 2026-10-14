@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { RealtimeService } from '../../../../realtime/services/realtime.service';
 import { RedisService } from '../../../../infrastructure/redis/redis.service';
+import { NotificationsService } from '../../../notifications/notifications.service';
 import {
   D2cApprovalRequestType,
   D2cApprovalStatus,
@@ -56,6 +57,64 @@ export function sanitizeFilename(name: string): string {
   return name.trim().replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_');
 }
 
+/**
+ * Standardized Document Filename Formatter:
+ * - Bill / Invoice: <customername>_bill.<ext>
+ * - Model Plate:    <customername>_model.<ext>
+ * - Happy Code:     <customername>_happycode.<ext>
+ * - Demo:           <customername>_demo.<ext>
+ */
+export function formatStandardDocumentFilename(
+  customerName: string,
+  typeOrDoc: string,
+  ext: string = 'jpg',
+): string {
+  const safeCustomer = (customerName || 'customer')
+    .trim()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const upper = (typeOrDoc || '').toUpperCase();
+  let suffix = 'document';
+
+  if (
+    upper === 'JOB_SHEET_DOCUMENT' ||
+    upper.includes('BILL') ||
+    upper.includes('INVOICE') ||
+    upper.includes('SHEET')
+  ) {
+    suffix = 'bill';
+  } else if (
+    upper === 'NAMEPLATE_SCAN' ||
+    upper.includes('MODEL') ||
+    upper.includes('PLATE') ||
+    upper.includes('BARCODE')
+  ) {
+    suffix = 'model';
+  } else if (
+    upper === 'PRE_INSPECTION_PHOTO' ||
+    upper.includes('HAPPY') ||
+    upper.includes('CODE') ||
+    upper.includes('INSPECTION') ||
+    upper.includes('PRE')
+  ) {
+    suffix = 'happycode';
+  } else if (
+    upper === 'POST_REPAIR_PHOTO' ||
+    upper.includes('DEMO') ||
+    upper.includes('WORKING') ||
+    upper.includes('REPAIR') ||
+    upper.includes('POST')
+  ) {
+    suffix = 'demo';
+  } else {
+    suffix = typeOrDoc.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  }
+
+  const cleanExt = ext.replace(/^\./, '').toLowerCase() || 'jpg';
+  return `${safeCustomer}_${suffix}.${cleanExt}`;
+}
+
 @Injectable()
 export class D2cAdminJobsService {
   private readonly logger = new Logger(D2cAdminJobsService.name);
@@ -64,6 +123,7 @@ export class D2cAdminJobsService {
     private readonly prisma: PrismaService,
     private readonly realtimeService: RealtimeService,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   /**
@@ -75,6 +135,7 @@ export class D2cAdminJobsService {
     try {
       await this.redis.del('d2c:admin:metrics');
       await this.redis.delByPattern('d2c:admin:batch*');
+      await this.redis.delByPattern('d2c:tech:jobs:*');
     } catch (e: any) {
       this.logger.debug(`Cache invalidation notice: ${e?.message}`);
     }
@@ -929,30 +990,21 @@ export class D2cAdminJobsService {
       `Job ${job.jobTicketNumber} reassigned: from ${oldTechnicianId || 'NONE'} to ${replacementTech.id} by Admin ${adminId || 'ADMIN'}`,
     );
 
-    // Revocation socket push to old technician
-    if (oldTechnicianId) {
-      try {
-        const payload = {
+    // Isolated notification to relieved old technician (Push + DB + Socket)
+    if (oldTechnicianId || oldTechnicianUserId) {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: oldTechnicianId,
+        userId: oldTechnicianUserId,
+        type: 'D2C_JOB_TRANSFERRED',
+        title: 'Job Reassigned by Admin',
+        message: `Ticket #${job.jobTicketNumber} was reassigned to another technician. Reason: ${dto.reassignmentReason}`,
+        metadata: {
           jobId: job.id,
           jobTicketNumber: job.jobTicketNumber,
           reason: dto.reassignmentReason,
-          revokedAt: new Date().toISOString(),
-        };
-        (this.realtimeService as any).emitToRoom?.(
-          `technician:${oldTechnicianId}`,
-          'd2c:job:revoked',
-          payload,
-        );
-        if (oldTechnicianUserId) {
-          (this.realtimeService as any).emitToRoom?.(
-            `user:${oldTechnicianUserId}`,
-            'd2c:job:revoked',
-            payload,
-          );
-        }
-      } catch (e) {
-        this.logger.warn('Failed to emit revocation event:', e);
-      }
+        },
+        socketEvent: 'd2c:job:revoked',
+      });
     }
 
     // Assignment push to replacement technician
@@ -1161,7 +1213,7 @@ export class D2cAdminJobsService {
           });
         }
       } else if (request.requestType === D2cApprovalRequestType.CANCELLATION_REQUEST) {
-        // Move to APPROVED_CODE_AWAITED — DO NOT auto close the job!
+        // Move to APPROVED_CODE_AWAITED and relieve technician immediately
         await tx.d2cOemJob.update({
           where: { id: request.jobId },
           data: {
@@ -1169,6 +1221,18 @@ export class D2cAdminJobsService {
             cancellationApprovedAt: new Date(),
             cancellationApprovedBy: adminId || 'ADMIN',
             cancellationReason: request.reason || request.technicianRemark,
+            assignedTechnicianId: null,
+          },
+        });
+
+        // End active technician assignment so technician is relieved
+        await tx.d2cJobAssignment.updateMany({
+          where: { jobId: request.jobId, status: D2cAssignmentStatus.ACTIVE },
+          data: {
+            status: D2cAssignmentStatus.ENDED,
+            endedAt: new Date(),
+            endedBy: adminId || 'ADMIN',
+            endedReason: 'Cancellation approved by operations admin',
           },
         });
       } else if (request.requestType === D2cApprovalRequestType.REASSIGN_REQUEST) {
@@ -1232,6 +1296,85 @@ export class D2cAdminJobsService {
       return updatedReq;
     }, { timeout: 30000, maxWait: 15000 });
 
+    // Notify technician that request was approved with strict user isolation (Push + DB + Socket)
+    if (request.technicianId) {
+      if (request.requestType === D2cApprovalRequestType.NEXT_DAY_APPOINTMENT) {
+        const dateStr = request.proposedDate ? new Date(request.proposedDate).toLocaleDateString() : 'Scheduled Date';
+        const slotStr = request.proposedTimeSlot || request.job?.timeSlot || '';
+        await this.dispatchIsolatedTechnicianNotification({
+          technicianId: request.technicianId,
+          type: 'D2C_RESCHEDULE_APPROVED',
+          title: 'Reschedule Request Approved',
+          message: `Reschedule request for Ticket #${request.job?.jobTicketNumber || 'N/A'} was approved. New appointment: ${dateStr}${slotStr ? ' (' + slotStr + ')' : ''}.`,
+          metadata: {
+            jobId: request.jobId,
+            jobTicketNumber: request.job?.jobTicketNumber,
+            status: 'APPROVED',
+            proposedDate: request.proposedDate,
+            proposedTimeSlot: request.proposedTimeSlot,
+          },
+          socketEvent: 'd2c:job:updated',
+        });
+      } else if (request.requestType === D2cApprovalRequestType.CANCELLATION_REQUEST) {
+        await this.dispatchIsolatedTechnicianNotification({
+          technicianId: request.technicianId,
+          type: 'D2C_CANCELLATION_APPROVED',
+          title: 'Cancellation Request Approved',
+          message: `Cancellation for Ticket #${request.job?.jobTicketNumber || 'N/A'} has been approved by operations admin.`,
+          metadata: {
+            jobId: request.jobId,
+            jobTicketNumber: request.job?.jobTicketNumber,
+            status: 'APPROVED',
+          },
+          socketEvent: 'd2c:job:revoked',
+        });
+      } else if (request.requestType === D2cApprovalRequestType.REASSIGN_REQUEST) {
+        await this.dispatchIsolatedTechnicianNotification({
+          technicianId: request.technicianId,
+          type: 'D2C_TRANSFER_APPROVED',
+          title: 'Transfer Request Approved',
+          message: `Transfer request for Ticket #${request.job?.jobTicketNumber || 'N/A'} was approved. The ticket has been transferred from your queue.`,
+          metadata: {
+            jobId: request.jobId,
+            jobTicketNumber: request.job?.jobTicketNumber,
+            status: 'APPROVED',
+          },
+          socketEvent: 'd2c:job:revoked',
+        });
+
+        // If a replacement engineer was specified, notify them of the new assignment
+        if (dto.replacementTechnicianId) {
+          try {
+            const updatedJobFull = await this.prisma.d2cOemJob.findUnique({
+              where: { id: request.jobId },
+              include: {
+                assignedTechnician: {
+                  select: {
+                    id: true,
+                    userId: true,
+                    fullName: true,
+                    alternatePhone: true,
+                    isOnline: true,
+                    operatingCity: true,
+                    user: { select: { phone: true } },
+                  },
+                },
+              },
+            });
+            if (updatedJobFull) {
+              await this.dispatchAssignmentRealtimeEvent(
+                dto.replacementTechnicianId,
+                updatedJobFull,
+                updatedJobFull.assignedTechnician?.userId,
+              );
+            }
+          } catch (err: any) {
+            this.logger.warn(`Failed to dispatch assignment notice to replacement technician: ${err?.message}`);
+          }
+        }
+      }
+    }
+
     await this.invalidateD2cCache();
 
     return {
@@ -1279,6 +1422,19 @@ export class D2cAdminJobsService {
             cancellationStatus: D2cCancellationStatus.REJECTED,
           },
         });
+      } else if (request.requestType === D2cApprovalRequestType.NEXT_DAY_APPOINTMENT) {
+        // If job was marked RESCHEDULED pending review, restore status so it remains workable
+        if (request.job.status === D2cJobStatus.RESCHEDULED) {
+          await tx.d2cOemJob.update({
+            where: { id: request.jobId },
+            data: {
+              status: D2cJobStatus.ACKNOWLEDGED,
+              adminRemarks: request.job.adminRemarks
+                ? `${request.job.adminRemarks} | Reschedule declined: ${dto.reviewReason}`
+                : `Reschedule declined: ${dto.reviewReason}`,
+            },
+          });
+        }
       }
 
       await tx.d2cJobAuditLog.create({
@@ -1297,6 +1453,22 @@ export class D2cAdminJobsService {
 
       return updatedReq;
     }, { timeout: 30000, maxWait: 15000 });
+
+    if (request.technicianId) {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: request.technicianId,
+        type: 'D2C_REQUEST_REJECTED',
+        title: 'Request Declined by Operations Desk',
+        message: `Your request for Ticket #${request.job?.jobTicketNumber || 'N/A'} was declined: ${dto.reviewReason}`,
+        metadata: {
+          jobId: request.jobId,
+          jobTicketNumber: request.job?.jobTicketNumber,
+          status: 'REJECTED',
+          reviewReason: dto.reviewReason,
+        },
+        socketEvent: 'd2c:request:rejected',
+      });
+    }
 
     await this.invalidateD2cCache();
 
@@ -1430,6 +1602,8 @@ export class D2cAdminJobsService {
       throw new BadRequestException('External CRM cancellation has already been confirmed for this job.');
     }
 
+    const remarkText = dto.confirmationRemark?.trim() || 'Confirmed in external OEM CRM';
+
     const updated = await this.prisma.$transaction(async (tx) => {
       // End any active technician assignment
       await tx.d2cJobAssignment.updateMany({
@@ -1442,8 +1616,6 @@ export class D2cAdminJobsService {
         },
       });
 
-      const remarkText = dto.confirmationRemark?.trim() || 'Confirmed in external OEM CRM';
-
       const j = await tx.d2cOemJob.update({
         where: { id: jobId },
         data: {
@@ -1453,6 +1625,7 @@ export class D2cAdminJobsService {
           crmCancellationRemark: remarkText,
           status: D2cJobStatus.CANCELLED,
           cancelledAt: new Date(),
+          assignedTechnicianId: null,
         },
       });
 
@@ -1484,6 +1657,21 @@ export class D2cAdminJobsService {
       `Job ${job.jobTicketNumber} CRM cancellation confirmed by Admin ${adminId || 'ADMIN'}`,
     );
 
+    if (job.assignedTechnicianId) {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: job.assignedTechnicianId,
+        type: 'D2C_CANCELLATION_APPROVED',
+        title: 'Job Cancelled in CRM',
+        message: `Ticket #${job.jobTicketNumber} was confirmed cancelled by admin. Reason: ${remarkText}`,
+        metadata: {
+          jobId: job.id,
+          jobTicketNumber: job.jobTicketNumber,
+          status: 'CANCELLED',
+        },
+        socketEvent: 'd2c:job:revoked',
+      });
+    }
+
     await this.invalidateD2cCache();
 
     return {
@@ -1512,6 +1700,12 @@ export class D2cAdminJobsService {
       throw new BadRequestException('Job is not currently in a cancellation state.');
     }
 
+    if (job.cancellationStatus === D2cCancellationStatus.CRM_CONFIRMED) {
+      throw new BadRequestException(
+        'Cannot revoke a cancellation that has already been reconciled and confirmed in external CRM.',
+      );
+    }
+
     const updated = await this.prisma.$transaction(async (tx) => {
       // Prepare core fields to reset cancellation state
       const dataToUpdate: Prisma.D2cOemJobUpdateInput = {
@@ -1529,7 +1723,10 @@ export class D2cAdminJobsService {
       };
 
       if (dto.newDate) {
-        dataToUpdate.appointmentDate = dto.newDate;
+        const parsedDate = new Date(dto.newDate);
+        if (!isNaN(parsedDate.getTime())) {
+          dataToUpdate.appointmentDate = parsedDate;
+        }
       }
       if (dto.newTimeSlot) {
         dataToUpdate.timeSlot = dto.newTimeSlot;
@@ -1538,7 +1735,7 @@ export class D2cAdminJobsService {
       let newStatus = job.status;
       let finalTechId = job.assignedTechnicianId;
 
-      if (dto.technicianId) {
+      if (dto.technicianId && dto.technicianId !== 'UNASSIGN') {
         // Explicit technician assignment
         finalTechId = dto.technicianId;
         newStatus = D2cJobStatus.ASSIGNED;
@@ -1567,6 +1764,23 @@ export class D2cAdminJobsService {
         dataToUpdate.assignedTechnician = { connect: { id: dto.technicianId } };
         dataToUpdate.assignedAt = new Date();
         dataToUpdate.status = D2cJobStatus.ASSIGNED;
+      } else if (dto.technicianId === '' || dto.technicianId === null || dto.technicianId === 'UNASSIGN') {
+        // Explicitly unassign to pending assignment pool
+        finalTechId = null;
+        newStatus = D2cJobStatus.PENDING_ASSIGNMENT;
+        dataToUpdate.assignedTechnician = { disconnect: true };
+        dataToUpdate.assignedAt = null;
+        dataToUpdate.status = D2cJobStatus.PENDING_ASSIGNMENT;
+
+        await tx.d2cJobAssignment.updateMany({
+          where: { jobId, status: D2cAssignmentStatus.ACTIVE },
+          data: {
+            status: D2cAssignmentStatus.ENDED,
+            endedAt: new Date(),
+            endedBy: adminId || 'ADMIN',
+            endedReason: 'Revoked cancellation and reset to unassigned pool',
+          },
+        });
       } else if (job.assignedTechnicianId) {
         // Keep previously assigned technician
         newStatus = D2cJobStatus.ASSIGNED;
@@ -1599,6 +1813,7 @@ export class D2cAdminJobsService {
           assignedTechnician: {
             select: {
               id: true,
+              userId: true,
               fullName: true,
               operatingCity: true,
               user: { select: { phone: true } },
@@ -1639,6 +1854,30 @@ export class D2cAdminJobsService {
     this.logger.log(
       `Job ${job.jobTicketNumber} cancellation revoked by Admin ${adminId || 'ADMIN'}`,
     );
+
+    // Realtime notification dispatch
+    if (updated.assignedTechnician) {
+      this.dispatchAssignmentRealtimeEvent(
+        updated.assignedTechnician.id,
+        updated,
+        updated.assignedTechnician.userId,
+      );
+    }
+
+    if (job.assignedTechnicianId && job.assignedTechnicianId !== updated.assignedTechnicianId) {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: job.assignedTechnicianId,
+        type: 'D2C_JOB_TRANSFERRED',
+        title: 'Job Reassigned Following Reschedule',
+        message: `Ticket #${job.jobTicketNumber} was reassigned to another technician.`,
+        metadata: {
+          jobId,
+          jobTicketNumber: job.jobTicketNumber,
+          reason: 'Cancellation revoked and reassigned',
+        },
+        socketEvent: 'd2c:job:revoked',
+      });
+    }
 
     await this.invalidateD2cCache();
 
@@ -1717,10 +1956,8 @@ export class D2cAdminJobsService {
     });
 
     if (doc) {
-      const safeCustomer = sanitizeFilename(doc.job.customerName);
-      const safeDoc = sanitizeFilename(doc.documentName);
       const ext = doc.originalFilename.split('.').pop() || 'pdf';
-      const filename = `${safeCustomer}_${safeDoc}.${ext}`;
+      const filename = formatStandardDocumentFilename(doc.job.customerName, doc.documentName, ext);
 
       // Record download audit event
       await this.prisma.d2cJobAuditLog.create({
@@ -1750,11 +1987,8 @@ export class D2cAdminJobsService {
     });
 
     if (evidence) {
-      const safeCustomer = sanitizeFilename(evidence.job.customerName);
-      const typeLabel = evidence.type.replace(/_/g, ' ');
-      const safeDoc = sanitizeFilename(typeLabel);
       const ext = evidence.mimeType.includes('pdf') ? 'pdf' : 'jpg';
-      const filename = `${safeCustomer}_${safeDoc}.${ext}`;
+      const filename = formatStandardDocumentFilename(evidence.job.customerName, evidence.type, ext);
 
       await this.prisma.d2cJobAuditLog.create({
         data: {
@@ -2271,6 +2505,28 @@ export class D2cAdminJobsService {
       `Technician ${id} status updated to ${dto.status} by Admin ${adminId || 'ADMIN'}`,
     );
 
+    // Notify technician of account status change in real time
+    try {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: tech.id,
+        userId: tech.userId,
+        type: isApproved ? 'D2C_ONBOARDING_APPROVED' : 'D2C_ONBOARDING_STATUS_CHANGED',
+        title: isApproved ? 'Onboarding Approved! Welcome to Mubryx' : `Account Status: ${dto.status}`,
+        message: isApproved
+          ? 'Your D2C field technician profile has been approved. You are now authorized to receive OEM tickets.'
+          : (dto.adminRemarks || `Your technician onboarding status has been updated to ${dto.status}.`),
+        metadata: {
+          status: dto.status,
+          adminRemarks: dto.adminRemarks,
+        },
+        socketEvent: 'd2c:profile:updated',
+      });
+    } catch (err: any) {
+      this.logger.warn(`Failed to dispatch status notice to technician ${id}: ${err?.message}`);
+    }
+
+    await this.invalidateD2cCache();
+
     return {
       success: true,
       message: `Technician onboarding status updated to "${dto.status}".`,
@@ -2279,14 +2535,115 @@ export class D2cAdminJobsService {
   }
 
   /**
-   * Private: Dispatches Socket.IO notification to the assigned technician.
+   * Enterprise Isolated Notification Dispatcher:
+   * Guarantees that only the targeted technician receives the notification, both in the
+   * database (strictly filtered by recipientId: userId) and via push / real-time socket.
    */
-  private dispatchAssignmentRealtimeEvent(
+  async dispatchIsolatedTechnicianNotification(params: {
+    technicianId?: string | null;
+    userId?: string | null;
+    type: string;
+    title: string;
+    message: string;
+    metadata?: Record<string, any>;
+    socketEvent?: string;
+  }) {
+    try {
+      let targetUserId = params.userId;
+      let targetTechnicianId = params.technicianId;
+
+      if (!targetUserId && targetTechnicianId) {
+        const profile = await this.prisma.d2cTechnicianProfile.findUnique({
+          where: { id: targetTechnicianId },
+          select: { userId: true },
+        });
+        targetUserId = profile?.userId;
+      } else if (!targetTechnicianId && targetUserId) {
+        const profile = await this.prisma.d2cTechnicianProfile.findUnique({
+          where: { userId: targetUserId },
+          select: { id: true },
+        });
+        targetTechnicianId = profile?.id;
+      }
+
+      if (!targetUserId) {
+        this.logger.warn(`Cannot dispatch isolated notification: no target userId resolved`);
+        return;
+      }
+
+      const socketPayload = {
+        type: params.type,
+        title: params.title,
+        message: params.message,
+        metadata: params.metadata || {},
+        sentAt: new Date().toISOString(),
+      };
+
+      // 1. Isolated Realtime Socket Broadcast (Technician + User room only)
+      if (targetTechnicianId) {
+        (this.realtimeService as any).emitToRoom?.(
+          `technician:${targetTechnicianId}`,
+          params.socketEvent || 'd2c:notification',
+          socketPayload,
+        );
+      }
+      (this.realtimeService as any).emitToRoom?.(
+        `user:${targetUserId}`,
+        params.socketEvent || 'd2c:notification',
+        socketPayload,
+      );
+
+      // 2. Persist in database strictly isolated to target technician's user account
+      await this.prisma.notification.create({
+        data: {
+          recipientId: targetUserId,
+          type: params.type,
+          title: params.title,
+          message: params.message,
+          bookingId: null,
+          metadata: {
+            isD2c: true,
+            ...(params.metadata || {}),
+          },
+        },
+      });
+
+      // 3. High-Priority FCM Push Notification to technician's mobile device
+      if (this.notificationsService) {
+        await this.notificationsService.sendD2cNotification(
+          targetUserId,
+          params.title,
+          params.message,
+          {
+            type: params.type,
+            ...(params.metadata || {}),
+          },
+          'd2c_service_jobs',
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to dispatch isolated technician notification: ${err?.message}`);
+    }
+  }
+
+  /**
+   * Private: Dispatches Socket.IO notification, FCM push notification, and persists D2C Notification for the assigned technician.
+   */
+  private async dispatchAssignmentRealtimeEvent(
     technicianId: string,
     job: any,
     userId?: string,
   ) {
     try {
+      let targetUserId = userId;
+      if (!targetUserId && technicianId) {
+        const profile = await this.prisma.d2cTechnicianProfile.findUnique({
+          where: { id: technicianId },
+          select: { userId: true },
+        });
+        targetUserId = profile?.userId;
+      }
+
       const payload = {
         jobId: job.id,
         jobTicketNumber: job.jobTicketNumber,
@@ -2311,13 +2668,52 @@ export class D2cAdminJobsService {
         payload,
       );
 
-      if (userId) {
-        const userRoom = `user:${userId}`;
+      if (targetUserId) {
+        const userRoom = `user:${targetUserId}`;
         (this.realtimeService as any).emitToRoom?.(
           userRoom,
           'd2c:job:assigned',
           payload,
         );
+
+        // Authoritatively persist D2C job notification in DB
+        await this.prisma.notification.create({
+          data: {
+            recipientId: targetUserId,
+            type: 'D2C_JOB_ASSIGNED',
+            title: `New OEM Ticket: ${job.brandName || 'OEM'} (${job.jobTicketNumber || 'Assigned'})`,
+            message: `${job.brandName || 'OEM'} ${job.applianceCategory || 'Service'} • Ticket #${job.jobTicketNumber || 'N/A'}${job.city ? ' • ' + job.city : ''}`,
+            bookingId: null,
+            metadata: {
+              isD2c: true,
+              jobId: job.id,
+              jobTicketNumber: job.jobTicketNumber,
+              brandName: job.brandName,
+              applianceCategory: job.applianceCategory,
+              customerName: job.customerName,
+              customerPhone: job.customerPhone,
+              serviceAddress: job.serviceAddress,
+              city: job.city,
+              appointmentDate: job.appointmentDate,
+              timeSlot: job.timeSlot,
+            },
+          },
+        });
+
+        // FCM Push Notification to technician
+        if (this.notificationsService) {
+          await this.notificationsService.sendD2cNotification(
+            targetUserId,
+            `New Job Assigned: ${job.brandName || 'OEM'} #${job.jobTicketNumber}`,
+            `${job.customerName || 'Customer'} • ${job.applianceCategory || 'Appliance'} • ${job.timeSlot || 'Scheduled'}`,
+            {
+              jobId: job.id,
+              jobTicketNumber: job.jobTicketNumber,
+              type: 'D2C_JOB_ASSIGNED',
+            },
+            'd2c_service_jobs',
+          );
+        }
       }
     } catch (err) {
       this.logger.warn(
