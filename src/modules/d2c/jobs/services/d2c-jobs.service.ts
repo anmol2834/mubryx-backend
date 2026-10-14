@@ -360,7 +360,11 @@ export class D2cJobsService {
         where,
         skip,
         take: limit,
-        orderBy: { appointmentDate: 'asc' },
+        orderBy: [
+          { isHighPriority: 'desc' },
+          { appointmentDate: 'asc' },
+          { createdAt: 'desc' },
+        ],
         include: {
           approvalRequests: {
             where: { status: D2cApprovalStatus.PENDING_REVIEW },
