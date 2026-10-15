@@ -1419,7 +1419,17 @@ export class TechniciansService {
       });
     }
 
-    return result;
+    // Enterprise Isolation: Strictly filter OUT all D2C notifications from regular technician dashboard.
+    // Even if registered under the exact same phone number or userId, D2C notifications belong strictly to the D2C application.
+    return result.filter((n) => {
+      const meta = n.metadata as any;
+      if (meta?.isD2c === true) return false;
+      if (meta?.jobTicketNumber) return false;
+      if (meta?.inquiryCode) return false;
+      if (meta?.appType === 'D2C' || meta?.appType === 'D2C_TECHNICIAN') return false;
+      if (n.type?.startsWith('D2C_') || n.type?.startsWith('d2c:')) return false;
+      return true;
+    });
   }
 
   async markNotificationRead(userId: string, notificationId: string) {
@@ -1438,8 +1448,16 @@ export class TechniciansService {
   }
 
   async markAllNotificationsRead(userId: string) {
+    // Strictly isolate: mark only regular technician notifications as read so unread D2C notifications in D2C app are preserved
     const result = await this.prisma.notification.updateMany({
-      where: { recipientId: userId, isRead: false },
+      where: {
+        recipientId: userId,
+        isRead: false,
+        NOT: [
+          { type: { startsWith: 'D2C_' } },
+          { type: { startsWith: 'd2c:' } },
+        ],
+      },
       data: { isRead: true },
     });
     return { success: true, count: result.count };

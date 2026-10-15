@@ -35,8 +35,18 @@ export class NotificationsService {
     }
 
     const pushToken = data.pushToken.trim();
-    const appType = data.appType?.toUpperCase() === 'CUSTOMER' ? 'CUSTOMER' : 'TECHNICIAN';
-    const role = data.role || (appType === 'CUSTOMER' ? 'CUSTOMER' : 'TECHNICIAN');
+    const rawAppType = data.appType?.toUpperCase();
+    let appType = 'TECHNICIAN';
+    if (rawAppType === 'CUSTOMER') {
+      appType = 'CUSTOMER';
+    } else if (rawAppType === 'D2C' || rawAppType === 'D2C_TECHNICIAN') {
+      appType = 'D2C';
+    } else if (data.deviceId && data.deviceId.toLowerCase().includes('d2c')) {
+      appType = 'D2C';
+    } else {
+      appType = 'TECHNICIAN';
+    }
+    const role = data.role || (appType === 'CUSTOMER' ? 'CUSTOMER' : appType === 'D2C' ? 'D2C_TECHNICIAN' : 'TECHNICIAN');
 
     try {
       const existingToken = await this.prisma.devicePushToken.findUnique({
@@ -519,13 +529,28 @@ export class NotificationsService {
     channelId = 'd2c_service_jobs',
   ): Promise<void> {
     try {
+      // Strictly isolate: dispatch D2C notifications ONLY to D2C application push tokens.
+      // Under no circumstances send to regular TECHNICIAN or CUSTOMER dashboard device tokens,
+      // even if the user has registered with the exact same phone number across both applications.
       const tokens = await this.prisma.devicePushToken.findMany({
-        where: { userId: technicianUserId, isActive: true },
+        where: {
+          userId: technicianUserId,
+          isActive: true,
+          OR: [
+            { appType: { in: ['D2C', 'D2C_TECHNICIAN'] } },
+            {
+              AND: [
+                { deviceId: { contains: 'd2c', mode: 'insensitive' } },
+                { appType: { notIn: ['TECHNICIAN', 'CUSTOMER'] } },
+              ],
+            },
+          ],
+        },
       });
 
       if (!tokens.length) {
         this.logger.debug(
-          `[NotificationsService] No active device tokens found for technician ${technicianUserId}`,
+          `[NotificationsService] No active D2C device tokens found for technician ${technicianUserId} (regular technician tokens strictly excluded)`,
         );
         return;
       }

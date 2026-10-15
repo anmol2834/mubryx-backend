@@ -46,13 +46,13 @@ export class RegisterDeviceDto {
   appVersion?: string;
 
   @ApiPropertyOptional({
-    description: 'Application client type (CUSTOMER or TECHNICIAN)',
-    enum: ['CUSTOMER', 'TECHNICIAN'],
+    description: 'Application client type (CUSTOMER, TECHNICIAN, D2C, or D2C_TECHNICIAN)',
+    enum: ['CUSTOMER', 'TECHNICIAN', 'D2C', 'D2C_TECHNICIAN'],
     default: 'TECHNICIAN',
   })
   @IsString()
   @IsOptional()
-  @IsIn(['CUSTOMER', 'TECHNICIAN'])
+  @IsIn(['CUSTOMER', 'TECHNICIAN', 'D2C', 'D2C_TECHNICIAN'])
   appType?: string;
 
   @ApiPropertyOptional({

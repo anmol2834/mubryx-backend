@@ -2579,16 +2579,16 @@ export class D2cAdminJobsService {
         sentAt: new Date().toISOString(),
       };
 
-      // 1. Isolated Realtime Socket Broadcast (Technician + User room only)
+      // 1. Isolated Realtime Socket Broadcast (Dedicated D2C rooms only)
       if (targetTechnicianId) {
         (this.realtimeService as any).emitToRoom?.(
-          `technician:${targetTechnicianId}`,
+          `d2c:technician:${targetTechnicianId}`,
           params.socketEvent || 'd2c:notification',
           socketPayload,
         );
       }
       (this.realtimeService as any).emitToRoom?.(
-        `user:${targetUserId}`,
+        `d2c:user:${targetUserId}`,
         params.socketEvent || 'd2c:notification',
         socketPayload,
       );
@@ -2661,17 +2661,17 @@ export class D2cAdminJobsService {
         isHighPriority: job.isHighPriority,
       };
 
-      const techRoom = `technician:${technicianId}`;
+      const d2cTechRoom = `d2c:technician:${technicianId}`;
       (this.realtimeService as any).emitToRoom?.(
-        techRoom,
+        d2cTechRoom,
         'd2c:job:assigned',
         payload,
       );
 
       if (targetUserId) {
-        const userRoom = `user:${targetUserId}`;
+        const d2cUserRoom = `d2c:user:${targetUserId}`;
         (this.realtimeService as any).emitToRoom?.(
-          userRoom,
+          d2cUserRoom,
           'd2c:job:assigned',
           payload,
         );

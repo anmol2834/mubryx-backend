@@ -106,9 +106,68 @@ describe('Incident 1 & 3: Notification Role Isolation and Invariants', () => {
         }),
       });
     });
+    it('should register a device token with appType D2C', async () => {
+      prisma.devicePushToken.findUnique.mockResolvedValue(null);
+      prisma.devicePushToken.create.mockResolvedValue({ id: 'token-3' });
+
+      const res = await notificationsService.registerDevice('user-123', {
+        pushToken: 'fcm-token-d2c-device-999',
+        platform: 'android',
+        appVersion: '1.0.0',
+        appType: 'D2C',
+      } as any);
+
+      expect(res.success).toBe(true);
+      expect(prisma.devicePushToken.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-123',
+          pushToken: 'fcm-token-d2c-device-999',
+          appType: 'D2C',
+          role: 'D2C_TECHNICIAN',
+          isActive: true,
+        }),
+      });
+    });
   });
 
   describe('Push Dispatch Role Scoping', () => {
+    it('sendD2cNotification must ONLY query active D2C tokens and strictly exclude TECHNICIAN tokens', async () => {
+      prisma.devicePushToken.findMany.mockResolvedValue([
+        { pushToken: 'd2c-fcm-token-1', appType: 'D2C', isActive: true },
+      ]);
+
+      await notificationsService.sendD2cNotification(
+        'user-123',
+        'New D2C Job Assigned',
+        'Brand OEM Washing Machine',
+        { jobId: 'd2c-job-1' }
+      );
+
+      expect(prisma.devicePushToken.findMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-123',
+          isActive: true,
+          OR: [
+            { appType: { in: ['D2C', 'D2C_TECHNICIAN'] } },
+            {
+              AND: [
+                { deviceId: { contains: 'd2c', mode: 'insensitive' } },
+                { appType: { notIn: ['TECHNICIAN', 'CUSTOMER'] } },
+              ],
+            },
+          ],
+        },
+      });
+
+      expect(firebaseAdmin.sendToMultipleDevices).toHaveBeenCalledWith(
+        ['d2c-fcm-token-1'],
+        expect.objectContaining({
+          title: 'New D2C Job Assigned',
+          data: expect.objectContaining({ jobId: 'd2c-job-1' }),
+        })
+      );
+    });
+
     it('sendBookingRequest must ONLY query active TECHNICIAN tokens', async () => {
       prisma.devicePushToken.findMany.mockResolvedValue([
         { pushToken: 'tech-fcm-token-1', appType: 'TECHNICIAN', isActive: true },
@@ -202,14 +261,14 @@ describe('Incident 1 & 3: Notification Role Isolation and Invariants', () => {
       expect(joinedRooms).not.toContain('role:TECHNICIAN');
     });
 
-    it('Technician App socket should NOT join customer rooms even if user has CUSTOMER role', async () => {
+    it('Technician App socket should NOT join customer or D2C rooms even if user has multiple roles', async () => {
       const socket: any = {
         id: 'sock-tech-1',
         data: {
           user: {
             userId: 'shared-user-123',
             role: UserRole.TECHNICIAN,
-            roles: [UserRole.CUSTOMER, UserRole.TECHNICIAN],
+            roles: [UserRole.CUSTOMER, UserRole.TECHNICIAN, UserRole.D2C_TECHNICIAN],
           },
         },
         handshake: {
@@ -228,6 +287,7 @@ describe('Incident 1 & 3: Notification Role Isolation and Invariants', () => {
       expect(joinedRooms).toContain('role:TECHNICIAN');
 
       expect(joinedRooms).not.toContain('customer:shared-user-123');
+      expect(joinedRooms).not.toContain('d2c:user:shared-user-123');
     });
   });
 });

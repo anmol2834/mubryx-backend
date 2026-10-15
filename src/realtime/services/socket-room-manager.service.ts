@@ -65,17 +65,18 @@ export class SocketRoomManagerService {
 
     const isExplicitCustomer = appTypeRaw === 'CUSTOMER';
     const isExplicitTechnician = appTypeRaw === 'TECHNICIAN';
+    const isExplicitD2c = appTypeRaw === 'D2C' || appTypeRaw === 'D2C_TECHNICIAN';
 
     const roomsToJoin: string[] = [this.getUserRoom(user.userId)];
 
     // 1. Customer application socket scoping
-    if (isExplicitCustomer || (!isExplicitTechnician && userRoles.includes(UserRole.CUSTOMER))) {
+    if (isExplicitCustomer || (!isExplicitTechnician && !isExplicitD2c && userRoles.includes(UserRole.CUSTOMER))) {
       roomsToJoin.push(this.getCustomerRoom(user.userId));
       roomsToJoin.push(this.getRoleRoom(UserRole.CUSTOMER));
     }
 
-    // 2. Technician application socket scoping (strictly exclude if client is explicitly Customer app)
-    if (!isExplicitCustomer && (userRoles.includes(UserRole.TECHNICIAN) || userRoles.includes(UserRole.D2C_TECHNICIAN))) {
+    // 2. Regular Technician application socket scoping (strictly exclude if client is Customer or D2C app)
+    if (!isExplicitCustomer && !isExplicitD2c && userRoles.includes(UserRole.TECHNICIAN)) {
       roomsToJoin.push(this.getRoleRoom(UserRole.TECHNICIAN));
       roomsToJoin.push(this.getTechnicianRoom(user.userId));
       try {
@@ -89,6 +90,24 @@ export class SocketRoomManagerService {
       } catch (err) {
         this.logger.warn(
           `Failed to fetch technicianProfile.id for room joining: ${err}`,
+        );
+      }
+    }
+
+    // 3. D2C Technician application socket scoping (strictly isolated to D2C rooms)
+    if (isExplicitD2c || (!isExplicitCustomer && !isExplicitTechnician && userRoles.includes(UserRole.D2C_TECHNICIAN))) {
+      roomsToJoin.push(`d2c:user:${user.userId}`);
+      try {
+        const d2cProfile = await this.prisma.d2cTechnicianProfile.findUnique({
+          where: { userId: user.userId },
+          select: { id: true },
+        });
+        if (d2cProfile?.id) {
+          roomsToJoin.push(`d2c:technician:${d2cProfile.id}`);
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Failed to fetch d2cTechnicianProfile.id for room joining: ${err}`,
         );
       }
     }
