@@ -60,6 +60,7 @@ export const envValidationSchema = Joi.object({
       'stpl',
       'smartping',
       '2factor',
+      'twofactor',
     )
     .default('mock'),
   MSG91_AUTH_KEY: Joi.string().when('SMS_PROVIDER', {
