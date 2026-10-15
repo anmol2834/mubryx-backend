@@ -81,6 +81,8 @@ export class TwoFactorOtpProvider implements OtpProvider {
     // Construct official 2Factor OTP API URL (delivers pure instant SMS)
     const url = `https://2factor.in/API/V1/${this.apiKey}/SMS/${cleanPhone}/${otp}${templatePath}`;
 
+    this.logger.log(`Dispatching 2Factor pure SMS request for phone +91${cleanPhone}...`);
+
     let response: Response;
 
     try {
