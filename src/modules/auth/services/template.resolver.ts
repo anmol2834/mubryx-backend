@@ -27,8 +27,9 @@ export class TemplateResolver {
     }
 
     if (!templateName) {
-      this.logger.error(`SMS template for ${internalKey} (${envKey}) is not configured.`);
-      throw new Error(`SMS template for ${internalKey} is not configured.`);
+      templateName =
+        this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN') ||
+        'Customer Login';
     }
 
     return templateName;

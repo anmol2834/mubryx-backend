@@ -61,9 +61,25 @@ export class TwoFactorOtpProvider implements OtpProvider {
       ctid = this.config.get<string>('TWOFACTOR_CTID_ENGINEER') || '';
     }
 
-    // Construct official 2Factor OTP API URL (delivers instant SMS)
-    const templatePath = template ? template : 'AUTOGEN';
-    const url = `https://2factor.in/API/V1/${this.apiKey}/SMS/${phone}/${otp}/${templatePath}`;
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+
+    // In 2Factor, only append custom template path if a verified DLT template without spaces is provided.
+    // Appending unmapped template names (like "Customer Login") causes 2Factor carrier scrubbing to fail and trigger an automated Voice Call fallback.
+    const customTemplate = this.config.get<string>('TWOFACTOR_CUSTOM_DLT_TEMPLATE');
+    let templatePath = '';
+    if (customTemplate && customTemplate !== 'test-api-key') {
+      templatePath = `/${encodeURIComponent(customTemplate)}`;
+    } else if (
+      template &&
+      !template.includes(' ') &&
+      template !== 'Customer Login' &&
+      template !== 'Engineer Login'
+    ) {
+      templatePath = `/${encodeURIComponent(template)}`;
+    }
+
+    // Construct official 2Factor OTP API URL (delivers pure instant SMS)
+    const url = `https://2factor.in/API/V1/${this.apiKey}/SMS/${cleanPhone}/${otp}${templatePath}`;
 
     let response: Response;
 

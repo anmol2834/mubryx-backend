@@ -992,25 +992,16 @@ export class TechniciansService {
     const techSkills = profile.skills || [];
     const skillCategoryIds = techSkills.map((s: any) => s.id);
 
-    // Non-blocking discovery: throttle to at most once every 15 seconds per technician to prevent connection pool starvation
+    // Discover eligible open leads matching skills & location (city & <=30km) before query
     if (profile.latitude && profile.longitude) {
-      const throttleKey = `lock:lead_discovery:${profile.id}`;
-      this.redis.get(throttleKey).then((locked) => {
-        if (!locked) {
-          this.redis.set(throttleKey, '1', 15).catch(() => {});
-          setImmediate(() => {
-            this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
-              () => null,
-            );
-          });
-        }
-      }).catch(() => {});
+      await this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
+        (err) => this.logger.warn(`Lead discovery non-critical error: ${err.message}`),
+      );
     }
 
     const whereCondition: any = {
       technicianId: profile.id,
       status: 'OFFERED',
-      expiresAt: { gt: new Date() },
       booking: {
         status: {
           in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'],
@@ -1249,7 +1240,7 @@ export class TechniciansService {
         },
       });
 
-      const expiresAt = new Date(Date.now() + 60 * 1000);
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
       for (const booking of openBookings) {
         // Strict Tier 1: City Boundary Check
@@ -1296,6 +1287,7 @@ export class TechniciansService {
               status: 'OFFERED',
               distanceKm: Number(distance.toFixed(1)),
               bookingId: booking.id,
+              expiresAt,
             },
             create: {
               bookingId: booking.id,

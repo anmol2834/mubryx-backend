@@ -285,6 +285,16 @@ export class DispatchService {
             'booking:dispatch_offer',
             payload,
           );
+          this.realtimeService.emitToTechnician(
+            match.tech.user.id,
+            'booking:new_nearby',
+            payload,
+          );
+          this.realtimeService.emitToTechnician(
+            match.tech.id,
+            'booking:new_nearby',
+            payload,
+          );
           this.realtimeService.emitNotification(match.tech.user.id, {
             id: dispatch.id,
             userId: match.tech.user.id,
