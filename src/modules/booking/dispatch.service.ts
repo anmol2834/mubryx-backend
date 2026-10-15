@@ -95,8 +95,15 @@ export class DispatchService {
         `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId} in city=${bookingCity || 'all'}`,
       );
 
-      // Multi-Tier Query: Online, approved, possesses specific category skill
-      // Dual-Lock: If booking city is known, filter at the database level where currentCity contains the city
+      // Two-Stage Geographic Algorithm:
+      // Stage 1: Bounding-box database prefilter capable of containing the 30 km radius circle
+      // 1 deg latitude ≈ 111.32 km.
+      const hasCoords =
+        typeof booking.serviceLatitude === 'number' &&
+        typeof booking.serviceLongitude === 'number' &&
+        booking.serviceLatitude !== 0 &&
+        booking.serviceLongitude !== 0;
+
       const whereCondition: any = {
         isOnline: true,
         onboardingStatus: {
@@ -111,7 +118,25 @@ export class DispatchService {
         },
       };
 
-      if (bookingCity) {
+      if (hasCoords) {
+        const lat0 = booking.serviceLatitude!;
+        const lng0 = booking.serviceLongitude!;
+        const deltaLat = TECHNICIAN_DISPATCH_RADIUS_KM / 111.32;
+        const radLat = (lat0 * Math.PI) / 180;
+        const cosLat = Math.cos(radLat);
+        const safeCos = Math.abs(cosLat) > 0.01 ? Math.abs(cosLat) : 1;
+        const deltaLng = TECHNICIAN_DISPATCH_RADIUS_KM / (111.32 * safeCos);
+
+        whereCondition.latitude = {
+          gte: lat0 - deltaLat,
+          lte: lat0 + deltaLat,
+        };
+        whereCondition.longitude = {
+          gte: lng0 - deltaLng,
+          lte: lng0 + deltaLng,
+        };
+      } else if (bookingCity) {
+        // Fallback: If service coordinates are absent, use administrative city filtering
         whereCondition.OR = [
           { currentCity: { contains: bookingCity, mode: 'insensitive' } },
           { currentCity: { equals: bookingCity, mode: 'insensitive' } },
@@ -127,50 +152,40 @@ export class DispatchService {
 
       const matches = [];
       for (const tech of eligibleTechnicians) {
-        // Strict Tier 1: Administrative City Lock
-        // A technician in Ahmedabad MUST NEVER receive a booking in Surat
-        if (bookingCity) {
-          if (
-            !tech.currentCity ||
-            !isCityMatch(bookingCity, tech.currentCity)
-          ) {
-            this.logger.debug(
-              `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): city mismatch (booking=${bookingCity}, tech=${tech.currentCity ?? 'none'})`,
-            );
-            continue;
-          }
-        }
-
-        // Strict Tier 1b: State Lock (when both provided)
-        if (bookingState && tech.currentState) {
-          if (!isStateMatch(bookingState, tech.currentState)) {
-            this.logger.debug(
-              `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): state mismatch (booking=${bookingState}, tech=${tech.currentState})`,
-            );
-            continue;
-          }
-        }
-
-        // Strict Tier 2: Radial Proximity (Haversine distance <= 30km)
-        const distance = calculateHaversineDistanceKm(
-          booking.serviceLatitude,
-          booking.serviceLongitude,
-          tech.latitude,
-          tech.longitude,
-        );
-
-        if (distance > TECHNICIAN_DISPATCH_RADIUS_KM) {
-          this.logger.debug(
-            `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): distance ${distance.toFixed(1)}km > ${TECHNICIAN_DISPATCH_RADIUS_KM}km limit`,
+        // Stage 2: Exact radial verification (Haversine distance <= 30.0 km)
+        if (hasCoords && tech.latitude && tech.longitude) {
+          const distance = calculateHaversineDistanceKm(
+            booking.serviceLatitude,
+            booking.serviceLongitude,
+            tech.latitude,
+            tech.longitude,
           );
-          continue;
-        }
 
-        matches.push({ tech, distance });
+          if (distance > TECHNICIAN_DISPATCH_RADIUS_KM) {
+            this.logger.debug(
+              `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): distance ${distance.toFixed(1)}km > ${TECHNICIAN_DISPATCH_RADIUS_KM}km limit`,
+            );
+            continue;
+          }
+
+          matches.push({ tech, distance });
+        } else {
+          // Coordinate-less fallback: administrative checks
+          if (bookingCity && tech.currentCity && !isCityMatch(bookingCity, tech.currentCity)) {
+            continue;
+          }
+          if (bookingState && tech.currentState && !isStateMatch(bookingState, tech.currentState)) {
+            continue;
+          }
+          matches.push({ tech, distance: 2.5 });
+        }
       }
 
+      // Sort by nearest technician
+      matches.sort((a, b) => a.distance - b.distance);
+
       this.logger.log(
-        `[DispatchService] Found ${matches.length} eligible technicians in ${bookingCity || 'region'} within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
+        `[DispatchService] Found ${matches.length} eligible technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
       );
 
       for (const match of matches) {
@@ -202,7 +217,8 @@ export class DispatchService {
           Math.round((item.lineTotal + itemTax) * 100) / 100;
 
         const payload = {
-          type: 'booking:incoming',
+          type: 'NEW_BOOKING',
+          eventType: 'booking:incoming',
           dispatchId: dispatch.id,
           bookingId: booking.id,
           bookingItemId: item.id,

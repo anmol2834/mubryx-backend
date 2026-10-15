@@ -178,6 +178,7 @@ model TechnicianProfile {
   @@index([isOnline])
   @@index([isOnline, onboardingStatus])
   @@index([currentCity])
+  @@index([latitude, longitude])
   @@map("technician_profiles")
 }
 
@@ -639,6 +640,7 @@ model BookingDispatch {
   @@index([expiresAt])
   @@index([bookingId, technicianId])
   @@index([technicianId, status])
+  @@index([technicianId, status, expiresAt])
   @@map("booking_dispatches")
 }
 

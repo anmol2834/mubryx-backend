@@ -323,6 +323,7 @@ export class NotificationsService {
       const title = '🚨 NEW SERVICE REQUEST';
       const body = `${serviceTitle} • ${distanceText} • ${cityText} • ${amountText}`;
       const fcmData = {
+        ...payload,
         type: 'NEW_BOOKING',
         bookingId: String(payload.bookingId || ''),
         bookingNumber: String(payload.bookingNumber || ''),
@@ -332,7 +333,6 @@ export class NotificationsService {
         city: String(cityText),
         amount: String(payload.totalAmount || ''),
         expiresAt: String(payload.expiresAt || ''),
-        ...payload,
       };
 
       const nativeFcmTokens: string[] = [];

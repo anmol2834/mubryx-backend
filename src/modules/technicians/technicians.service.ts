@@ -1010,16 +1010,11 @@ export class TechniciansService {
     const whereCondition: any = {
       technicianId: profile.id,
       status: 'OFFERED',
+      expiresAt: { gt: new Date() },
       booking: {
-        status: 'TECHNICIAN_SEARCHING',
-        ...(profile.currentCity
-          ? {
-              snapshotCity: {
-                contains: profile.currentCity.trim(),
-                mode: 'insensitive',
-              },
-            }
-          : {}),
+        status: {
+          in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'],
+        },
       },
     };
 
