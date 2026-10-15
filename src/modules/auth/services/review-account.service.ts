@@ -1,0 +1,137 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
+import { normalizeIndianPhoneNumber } from '../../../common/utils/phone.util';
+import * as crypto from 'crypto';
+
+/**
+ * ReviewAccountService
+ *
+ * Provides a production-safe OTP bypass ONLY for the explicitly configured
+ * Google Play Console review account.
+ *
+ * Security invariants:
+ *  - Disabled by default (REVIEW_ACCOUNT_ENABLED must be exactly "true")
+ *  - Only the single configured phone number is eligible
+ *  - The static OTP is stored hashed in Redis using the same HMAC used by OtpService
+ *  - Does NOT affect any other phone number
+ *  - Does NOT disable rate limiting, cooldown, or attempt tracking for real users
+ *  - OTP value is never logged
+ */
+@Injectable()
+export class ReviewAccountService {
+  private readonly logger = new Logger(ReviewAccountService.name);
+
+  private readonly enabled: boolean;
+  private readonly reviewPhone: string | null;
+  private readonly reviewOtp: string | null;
+  private readonly hashSecret: string;
+
+  // Must match OtpService key scheme exactly
+  private readonly OTP_TTL_SEC = 365 * 24 * 3600; // 1 year — survives restarts
+
+  constructor(
+    private readonly config: ConfigService,
+    private readonly redis: RedisService,
+  ) {
+    this.enabled =
+      this.config.get<string>('REVIEW_ACCOUNT_ENABLED') === 'true';
+
+    const rawPhone = this.config.get<string>('REVIEW_ACCOUNT_PHONE') ?? '';
+    this.reviewPhone = normalizeIndianPhoneNumber(rawPhone);
+
+    this.reviewOtp = this.config.get<string>('REVIEW_ACCOUNT_OTP') ?? null;
+
+    this.hashSecret =
+      this.config.get<string>('OTP_HASH_SECRET') ||
+      this.config.get<string>('JWT_ACCESS_SECRET') ||
+      'mubryx-secure-otp-hash-secret-2026';
+
+    if (this.enabled) {
+      if (!this.reviewPhone || !this.reviewOtp) {
+        this.logger.error(
+          'REVIEW_ACCOUNT_ENABLED=true but REVIEW_ACCOUNT_PHONE or REVIEW_ACCOUNT_OTP is missing or invalid. Review login will not work.',
+        );
+      } else {
+        this.logger.warn(
+          `[REVIEW] Review account is ENABLED for phone ending in ****${this.reviewPhone.slice(-4)}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Returns true if this phone is the configured review account
+   * and the feature is enabled.
+   */
+  isReviewPhone(normalizedPhone: string): boolean {
+    return (
+      this.enabled &&
+      !!this.reviewPhone &&
+      normalizedPhone === this.reviewPhone
+    );
+  }
+
+  /**
+   * Seeds the review OTP hash into Redis so the account can log in
+   * without receiving an SMS. Called during app bootstrap and on
+   * each send-otp request for the review phone.
+   *
+   * Uses the same HMAC + Redis key scheme as OtpService so verifyOtp
+   * works without any changes to OtpService itself.
+   */
+  async seedReviewOtp(normalizedPhone: string): Promise<void> {
+    if (!this.isReviewPhone(normalizedPhone) || !this.reviewOtp) return;
+
+    const hashedOtp = this.hashOtp(
+      this.reviewOtp,
+      normalizedPhone,
+      'technician',
+      'login',
+    );
+
+    const otpKey = this.getOtpKey(normalizedPhone);
+    const attemptsKey = this.getAttemptsKey(normalizedPhone);
+
+    await this.redis.set(otpKey, hashedOtp, this.OTP_TTL_SEC);
+    await this.redis.set(attemptsKey, '0', this.OTP_TTL_SEC);
+
+    // Re-seed immediately after each successful verify so the OTP
+    // remains valid for repeated review attempts.
+    this.logger.warn(
+      `[REVIEW] Seeded static OTP hash for review account ****${normalizedPhone.slice(-4)}`,
+    );
+  }
+
+  /**
+   * Called after a successful OTP verification for the review phone.
+   * Re-seeds the hash so the reviewer can log in again without
+   * requesting a new OTP.
+   */
+  async reseedAfterVerify(normalizedPhone: string): Promise<void> {
+    if (!this.isReviewPhone(normalizedPhone)) return;
+    await this.seedReviewOtp(normalizedPhone);
+  }
+
+  // ─── Private helpers — must match OtpService exactly ─────────────────────
+
+  private getOtpKey(phone: string): string {
+    return `otp:technician:login:${phone}`;
+  }
+
+  private getAttemptsKey(phone: string): string {
+    return `otp:attempts:technician:login:${phone}`;
+  }
+
+  private hashOtp(
+    otp: string,
+    phone: string,
+    actor: string,
+    purpose: string,
+  ): string {
+    return crypto
+      .createHmac('sha256', this.hashSecret)
+      .update(`${otp}:${phone}:${actor}:${purpose}`)
+      .digest('hex');
+  }
+}

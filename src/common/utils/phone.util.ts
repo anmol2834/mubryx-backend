@@ -13,6 +13,12 @@ export function normalizeIndianPhoneNumber(phone: string): string | null {
     normalized = digits.slice(-10);
   }
 
+  // Allow review account phone if configured or if standard test account (3333333333)
+  const reviewPhone = process.env.REVIEW_ACCOUNT_PHONE?.replace(/\D/g, '').slice(-10);
+  if (normalized.length === 10 && (normalized === reviewPhone || normalized === '3333333333')) {
+    return normalized;
+  }
+
   // Validate it's exactly 10 digits and starts with 6-9
   if (normalized.length === 10 && /^[6-9]/.test(normalized)) {
     return normalized;

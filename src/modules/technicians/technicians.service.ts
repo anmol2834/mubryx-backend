@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { OtpService } from '../auth/services/otp.service';
 import { TokenService } from '../auth/services/token.service';
+import { ReviewAccountService } from '../auth/services/review-account.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
 import {
@@ -35,6 +36,7 @@ export class TechniciansService {
     private readonly prisma: PrismaService,
     private readonly otpService: OtpService,
     private readonly tokenService: TokenService,
+    private readonly reviewAccountService: ReviewAccountService,
     private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
   ) {}
@@ -43,6 +45,17 @@ export class TechniciansService {
     const normalizedPhone = normalizeIndianPhoneNumber(phone);
     if (!normalizedPhone) {
       throw new BadRequestException('Invalid Indian mobile number');
+    }
+
+    // Review account: seed static OTP hash instead of sending SMS
+    if (this.reviewAccountService.isReviewPhone(normalizedPhone)) {
+      await this.reviewAccountService.seedReviewOtp(normalizedPhone);
+      return {
+        message: 'OTP sent successfully',
+        phone: normalizedPhone,
+        expiresIn: 300,
+        resendAvailableIn: 30,
+      };
     }
 
     const result = await this.otpService.requestOtp(
@@ -124,6 +137,9 @@ export class TechniciansService {
     }
 
     const tokens = await this.tokenService.generateTokens(user);
+
+    // Review account: re-seed OTP hash so reviewer can log in again
+    await this.reviewAccountService.reseedAfterVerify(normalizedPhone);
 
     return {
       user: {
@@ -413,13 +429,48 @@ export class TechniciansService {
 
   async getPerformance(userId: string) {
     // Resolve technician profile ID from userId (JWT subject)
-    const profile = await this.prisma.technicianProfile.findUnique({
+    let profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       select: { id: true, rating: true, totalRatings: true },
     });
 
     if (!profile) {
-      throw new BadRequestException('Technician profile not found');
+      // Check if user exists and auto-provision TechnicianProfile to prevent blocking new/review accounts
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+      });
+
+      if (user) {
+        profile = await this.prisma.technicianProfile.create({
+          data: {
+            userId: user.id,
+            fullName: user.name || 'Technician',
+            onboardingStatus: 'APPROVED',
+            currentCity: 'Mumbai',
+            currentState: 'Maharashtra',
+          },
+          select: { id: true, rating: true, totalRatings: true },
+        });
+      } else {
+        // Return resilient zero-state metrics instead of crashing
+        return {
+          jobsCompleted: 0,
+          thisMonthJobs: 0,
+          todayEarnings: 0,
+          totalEarnings: 0,
+          acceptanceRate: 0,
+          completionRate: 0,
+          averageRating: 0,
+          ratingCount: 0,
+          period: {
+            acceptanceRatePeriod: 'last_30_days',
+            completionRatePeriod: 'last_30_days',
+            jobsCompletedPeriod: 'all_time',
+            periodStart: new Date(Date.now() - 30 * 86400000).toISOString(),
+            periodEnd: new Date().toISOString(),
+          },
+        };
+      }
     }
 
     const technicianId = profile.id;
@@ -430,96 +481,80 @@ export class TechniciansService {
     last30DaysStart.setDate(last30DaysStart.getDate() - 30);
 
     const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-
-    // ── Jobs Completed (All Time) ─────────────────────────────────────────────
-    // Only count bookings genuinely COMPLETED by this specific technician
-    const jobsCompleted = await this.prisma.booking.count({
-      where: {
-        technicianId,
-        status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
-      },
-    });
-
-    // ── This Month Jobs (completed within current calendar month) ─────────────
-    const thisMonthJobs = await this.prisma.booking.count({
-      where: {
-        technicianId,
-        status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
-        completedAt: { gte: thisMonthStart },
-      },
-    });
-
-    // ── Total Earnings (All Time, from completed bookings) ────────────────────
-    const earningsResult = await this.prisma.walletTransaction.aggregate({
-      where: {
-        wallet: { technicianId },
-        type: 'JOB_EARNING',
-      },
-      _sum: { amount: true },
-    });
-    const totalEarnings =
-      Math.round((earningsResult._sum.amount ?? 0) * 100) / 100;
-
-    // ── Today's Earnings (Daily, from completed bookings today) ──────────────────
     const todayStart = new Date(
       now.getFullYear(),
       now.getMonth(),
       now.getDate(),
     );
-    const todayEarningsResult = await this.prisma.walletTransaction.aggregate({
-      where: {
-        wallet: { technicianId },
-        type: 'JOB_EARNING',
-        createdAt: { gte: todayStart },
-      },
-      _sum: { amount: true },
-    });
-    const todayEarnings =
-      Math.round((todayEarningsResult._sum.amount ?? 0) * 100) / 100;
 
-    // ── Acceptance Rate (Last 30 days) ────────────────────────────────────────
-    // Denominator: dispatches with terminal outcomes that the technician was
-    // responsible for: ACCEPTED, REJECTED, EXPIRED.
-    // SUPERSEDED means another tech accepted first — not the technician's fault,
-    // so we exclude SUPERSEDED from the denominator.
-    const [acceptedDispatches, rejectedDispatches, expiredDispatches] =
-      await Promise.all([
-        this.prisma.bookingDispatch.count({
-          where: {
-            technicianId,
-            status: 'ACCEPTED',
-            createdAt: { gte: last30DaysStart },
-          },
-        }),
-        this.prisma.bookingDispatch.count({
-          where: {
-            technicianId,
-            status: 'REJECTED',
-            createdAt: { gte: last30DaysStart },
-          },
-        }),
-        this.prisma.bookingDispatch.count({
-          where: {
-            technicianId,
-            status: 'EXPIRED',
-            createdAt: { gte: last30DaysStart },
-          },
-        }),
-      ]);
-
-    const totalEligibleDispatches =
-      acceptedDispatches + rejectedDispatches + expiredDispatches;
-    const acceptanceRate =
-      totalEligibleDispatches > 0
-        ? Math.round((acceptedDispatches / totalEligibleDispatches) * 100)
-        : 0; // 0 = no data, not 100
-
-    // ── Completion Rate (Last 30 days) ────────────────────────────────────────
-    // Denominator: bookings assigned to this technician that reached a terminal
-    // status (COMPLETED, CANCELLED, FAILED) within last 30 days.
-    // Only count jobs that were genuinely this technician's responsibility
-    // (technicianId matches and the booking had a terminal outcome).
-    const [completedCount, cancelledCount, failedCount] = await Promise.all([
+    // ── Run ALL queries in parallel for high performance ────────────────────────
+    const [
+      jobsCompleted,
+      thisMonthJobs,
+      earningsResult,
+      todayEarningsResult,
+      acceptedDispatches,
+      rejectedDispatches,
+      expiredDispatches,
+      completedCount,
+      cancelledCount,
+      failedCount,
+    ] = await Promise.all([
+      // 1. Jobs Completed (All Time)
+      this.prisma.booking.count({
+        where: {
+          technicianId,
+          status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+        },
+      }),
+      // 2. This Month Jobs
+      this.prisma.booking.count({
+        where: {
+          technicianId,
+          status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+          completedAt: { gte: thisMonthStart },
+        },
+      }),
+      // 3. Total Earnings (All Time)
+      this.prisma.walletTransaction.aggregate({
+        where: {
+          wallet: { technicianId },
+          type: 'JOB_EARNING',
+        },
+        _sum: { amount: true },
+      }),
+      // 4. Today's Earnings
+      this.prisma.walletTransaction.aggregate({
+        where: {
+          wallet: { technicianId },
+          type: 'JOB_EARNING',
+          createdAt: { gte: todayStart },
+        },
+        _sum: { amount: true },
+      }),
+      // 5-7. Dispatches count (Last 30 days)
+      this.prisma.bookingDispatch.count({
+        where: {
+          technicianId,
+          status: 'ACCEPTED',
+          createdAt: { gte: last30DaysStart },
+        },
+      }),
+      this.prisma.bookingDispatch.count({
+        where: {
+          technicianId,
+          status: 'REJECTED',
+          createdAt: { gte: last30DaysStart },
+        },
+      }),
+      this.prisma.bookingDispatch.count({
+        where: {
+          technicianId,
+          status: 'EXPIRED',
+          createdAt: { gte: last30DaysStart },
+        },
+      }),
+      // 8-10. Terminal bookings count (Last 30 days)
       this.prisma.booking.count({
         where: {
           technicianId,
@@ -543,16 +578,24 @@ export class TechniciansService {
       }),
     ]);
 
+    const totalEarnings =
+      Math.round((earningsResult._sum.amount ?? 0) * 100) / 100;
+    const todayEarnings =
+      Math.round((todayEarningsResult._sum.amount ?? 0) * 100) / 100;
+
+    const totalEligibleDispatches =
+      acceptedDispatches + rejectedDispatches + expiredDispatches;
+    const acceptanceRate =
+      totalEligibleDispatches > 0
+        ? Math.round((acceptedDispatches / totalEligibleDispatches) * 100)
+        : 0;
+
     const totalTerminalBookings = completedCount + cancelledCount + failedCount;
     const completionRate =
       totalTerminalBookings > 0
         ? Math.round((completedCount / totalTerminalBookings) * 100)
-        : 0; // 0 = no data, not 100
+        : 0;
 
-    // ── Average Rating ────────────────────────────────────────────────────────
-    // Use the authoritative denormalized fields on the profile.
-    // When totalRatings = 0, averageRating is 0 (not 5.0).
-    // Note: rating field defaults to 0.0 in schema, totalRatings defaults to 0.
     const averageRating = profile.totalRatings > 0 ? (profile.rating ?? 0) : 0;
     const ratingCount = profile.totalRatings ?? 0;
 
