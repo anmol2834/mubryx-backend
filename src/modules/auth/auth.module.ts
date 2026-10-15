@@ -48,8 +48,8 @@ import { ReviewAccountService } from './services/review-account.service';
         shreeSmsOtpProvider: ShreeSmsOtpProvider,
         developmentOtpProvider: DevelopmentOtpProvider,
       ) => {
-        const smsProvider = configService.get<string>('SMS_PROVIDER');
-        if (smsProvider === 'twofactor') {
+        const smsProvider = (configService.get<string>('SMS_PROVIDER') || 'twofactor').toLowerCase();
+        if (smsProvider === 'twofactor' || smsProvider === '2factor') {
           return twoFactorOtpProvider;
         } else if (smsProvider === 'msg91') {
           return msg91OtpProvider;
@@ -59,8 +59,10 @@ import { ReviewAccountService } from './services/review-account.service';
           smsProvider === 'smartping'
         ) {
           return shreeSmsOtpProvider;
+        } else if (smsProvider === 'mock' || smsProvider === 'development') {
+          return developmentOtpProvider;
         }
-        return developmentOtpProvider;
+        return twoFactorOtpProvider;
       },
       inject: [
         ConfigService,

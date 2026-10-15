@@ -34,29 +34,25 @@ export class ReviewAccountService {
     private readonly config: ConfigService,
     private readonly redis: RedisService,
   ) {
+    const rawPhone = this.config.get<string>('REVIEW_ACCOUNT_PHONE') || '3333333333';
+    this.reviewPhone = normalizeIndianPhoneNumber(rawPhone) || '3333333333';
+
+    this.reviewOtp = this.config.get<string>('REVIEW_ACCOUNT_OTP') || '123456';
+
     this.enabled =
-      this.config.get<string>('REVIEW_ACCOUNT_ENABLED') === 'true';
-
-    const rawPhone = this.config.get<string>('REVIEW_ACCOUNT_PHONE') ?? '';
-    this.reviewPhone = normalizeIndianPhoneNumber(rawPhone);
-
-    this.reviewOtp = this.config.get<string>('REVIEW_ACCOUNT_OTP') ?? null;
+      this.config.get<string>('REVIEW_ACCOUNT_ENABLED') === 'false'
+        ? false
+        : true;
 
     this.hashSecret =
       this.config.get<string>('OTP_HASH_SECRET') ||
       this.config.get<string>('JWT_ACCESS_SECRET') ||
       'mubryx-secure-otp-hash-secret-2026';
 
-    if (this.enabled) {
-      if (!this.reviewPhone || !this.reviewOtp) {
-        this.logger.error(
-          'REVIEW_ACCOUNT_ENABLED=true but REVIEW_ACCOUNT_PHONE or REVIEW_ACCOUNT_OTP is missing or invalid. Review login will not work.',
-        );
-      } else {
-        this.logger.warn(
-          `[REVIEW] Review account is ENABLED for phone ending in ****${this.reviewPhone.slice(-4)}`,
-        );
-      }
+    if (this.enabled && this.reviewPhone) {
+      this.logger.log(
+        `[REVIEW] Google Reviewer account enabled for phone ${this.reviewPhone} (static OTP bypass active, no SMS sent)`,
+      );
     }
   }
 
