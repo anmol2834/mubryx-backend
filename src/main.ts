@@ -14,6 +14,7 @@ import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { ReviewAccountService } from './modules/auth/services/review-account.service';
 
 async function bootstrap() {
   const fastifyAdapter = new FastifyAdapter({
@@ -200,6 +201,20 @@ async function bootstrap() {
   }
 
   app.enableShutdownHooks();
+
+  // Seed review account OTP in Redis on startup if review account is enabled
+  try {
+    const reviewAccountService = app.get(ReviewAccountService);
+    const reviewPhone = reviewAccountService.getReviewPhone();
+    if (reviewAccountService.isEnabled() && reviewPhone) {
+      await reviewAccountService.seedReviewOtp(reviewPhone, 'all');
+      logger.log(
+        `[REVIEW] Seeded review OTP on startup for phone ending in ****${reviewPhone.slice(-4)}`,
+      );
+    }
+  } catch (err: any) {
+    logger.warn(`Failed to seed review account on bootstrap: ${err.message}`);
+  }
 
   const rawPort = process.env.PORT || configService.get('PORT');
   const port = Number(rawPort) || 3000;

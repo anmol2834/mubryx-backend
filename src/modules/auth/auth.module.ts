@@ -13,6 +13,7 @@ import { TwoFactorOtpProvider } from './providers/twofactor-otp.provider';
 import { Msg91OtpProvider } from './providers/msg91-otp.provider';
 import { ShreeSmsOtpProvider } from './providers/shreesms-otp.provider';
 import { JwtStrategy } from '../../common/strategies/jwt.strategy';
+import { ReviewAccountService } from './services/review-account.service';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { JwtStrategy } from '../../common/strategies/jwt.strategy';
     OtpService,
     TokenService,
     TemplateResolver,
+    ReviewAccountService,
     JwtStrategy,
     TwoFactorOtpProvider,
     Msg91OtpProvider,
@@ -69,6 +71,12 @@ import { JwtStrategy } from '../../common/strategies/jwt.strategy';
       ],
     },
   ],
-  exports: [AuthService, OtpService, TokenService, JwtModule],
+  exports: [
+    AuthService,
+    OtpService,
+    TokenService,
+    ReviewAccountService,
+    JwtModule,
+  ],
 })
 export class AuthModule {}

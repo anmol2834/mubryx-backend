@@ -74,9 +74,11 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     try {
-      await this.client.quit();
+      if (this.client) {
+        await this.client.quit();
+      }
     } catch {
-      this.client.disconnect();
+      this.client?.disconnect();
     }
     this.logger.log('Redis disconnected');
   }

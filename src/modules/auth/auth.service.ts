@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { OtpService } from './services/otp.service';
 import { TokenService } from './services/token.service';
+import { ReviewAccountService } from './services/review-account.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { normalizeIndianPhoneNumber } from '../../common/utils/phone.util';
 
@@ -14,12 +15,24 @@ export class AuthService {
     private readonly otpService: OtpService,
     private readonly tokenService: TokenService,
     private readonly prisma: PrismaService,
+    private readonly reviewAccountService: ReviewAccountService,
   ) {}
 
   async sendOtp(phone: string) {
     const normalizedPhone = normalizeIndianPhoneNumber(phone);
     if (!normalizedPhone) {
       throw new BadRequestException('Invalid Indian mobile number');
+    }
+
+    // Dedicated review account: seed static OTP hash instead of sending real SMS
+    if (this.reviewAccountService.isReviewPhone(normalizedPhone)) {
+      await this.reviewAccountService.seedReviewOtp(normalizedPhone, 'customer');
+      return {
+        message: 'OTP sent successfully',
+        phone: normalizedPhone,
+        expiresIn: 300,
+        resendAvailableIn: 30,
+      };
     }
 
     const result = await this.otpService.requestOtp(normalizedPhone);
@@ -42,8 +55,17 @@ export class AuthService {
       throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    // This will throw if invalid or too many attempts
-    await this.otpService.verifyOtp(normalizedPhone, code);
+    // Review account validation
+    if (this.reviewAccountService.isReviewPhone(normalizedPhone)) {
+      if (!this.reviewAccountService.validateReviewOtp(normalizedPhone, code)) {
+        throw new BadRequestException('Invalid OTP. Please check the code and try again.');
+      }
+      // Re-seed so repeated review logins work across multiple test passes
+      await this.reviewAccountService.reseedAfterVerify(normalizedPhone, 'customer');
+    } else {
+      // Normal user: standard OTP verification with Redis and attempt tracking
+      await this.otpService.verifyOtp(normalizedPhone, code);
+    }
 
     // 1. Upsert User
     let isNewUser = false;
@@ -84,6 +106,16 @@ export class AuthService {
           roles: { set: mergedRoles as any },
         },
       });
+
+      // Ensure customer profile exists for existing users transitioning or logging into customer app
+      const existingProfile = await this.prisma.customerProfile.findUnique({
+        where: { userId: user.id },
+      });
+      if (!existingProfile) {
+        await this.prisma.customerProfile.create({
+          data: { userId: user.id },
+        });
+      }
     }
 
     // If user's name is missing, empty, or placeholder 'User', they are considered "new" for profile completion purposes

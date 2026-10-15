@@ -61,6 +61,27 @@ export class ReviewAccountService {
   }
 
   /**
+   * Returns true if review account is globally enabled.
+   */
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  /**
+   * Returns configured review phone if enabled.
+   */
+  getReviewPhone(): string | null {
+    return this.reviewPhone;
+  }
+
+  /**
+   * Returns configured review OTP if enabled.
+   */
+  getReviewOtp(): string | null {
+    return this.enabled ? this.reviewOtp : null;
+  }
+
+  /**
    * Returns true if this phone is the configured review account
    * and the feature is enabled.
    */
@@ -73,6 +94,18 @@ export class ReviewAccountService {
   }
 
   /**
+   * Validates OTP for the review phone in-memory.
+   * Ensures review login succeeds safely and reliably across repeated attempts
+   * and Redis restarts.
+   */
+  validateReviewOtp(normalizedPhone: string, code: string): boolean {
+    if (!this.isReviewPhone(normalizedPhone) || !this.reviewOtp) {
+      return false;
+    }
+    return code === this.reviewOtp;
+  }
+
+  /**
    * Seeds the review OTP hash into Redis so the account can log in
    * without receiving an SMS. Called during app bootstrap and on
    * each send-otp request for the review phone.
@@ -80,26 +113,32 @@ export class ReviewAccountService {
    * Uses the same HMAC + Redis key scheme as OtpService so verifyOtp
    * works without any changes to OtpService itself.
    */
-  async seedReviewOtp(normalizedPhone: string): Promise<void> {
+  async seedReviewOtp(
+    normalizedPhone: string,
+    actor: 'technician' | 'customer' | 'all' = 'all',
+  ): Promise<void> {
     if (!this.isReviewPhone(normalizedPhone) || !this.reviewOtp) return;
 
-    const hashedOtp = this.hashOtp(
-      this.reviewOtp,
-      normalizedPhone,
-      'technician',
-      'login',
-    );
+    const actors =
+      actor === 'all' ? ['technician', 'customer'] : [actor.toLowerCase()];
 
-    const otpKey = this.getOtpKey(normalizedPhone);
-    const attemptsKey = this.getAttemptsKey(normalizedPhone);
+    for (const act of actors) {
+      const hashedOtp = this.hashOtp(
+        this.reviewOtp,
+        normalizedPhone,
+        act,
+        'login',
+      );
 
-    await this.redis.set(otpKey, hashedOtp, this.OTP_TTL_SEC);
-    await this.redis.set(attemptsKey, '0', this.OTP_TTL_SEC);
+      const otpKey = this.getOtpKey(normalizedPhone, act);
+      const attemptsKey = this.getAttemptsKey(normalizedPhone, act);
 
-    // Re-seed immediately after each successful verify so the OTP
-    // remains valid for repeated review attempts.
+      await this.redis.set(otpKey, hashedOtp, this.OTP_TTL_SEC);
+      await this.redis.set(attemptsKey, '0', this.OTP_TTL_SEC);
+    }
+
     this.logger.warn(
-      `[REVIEW] Seeded static OTP hash for review account ****${normalizedPhone.slice(-4)}`,
+      `[REVIEW] Seeded static OTP hash for review account ****${normalizedPhone.slice(-4)} (actors: ${actors.join(', ')})`,
     );
   }
 
@@ -108,19 +147,22 @@ export class ReviewAccountService {
    * Re-seeds the hash so the reviewer can log in again without
    * requesting a new OTP.
    */
-  async reseedAfterVerify(normalizedPhone: string): Promise<void> {
+  async reseedAfterVerify(
+    normalizedPhone: string,
+    actor: 'technician' | 'customer' | 'all' = 'all',
+  ): Promise<void> {
     if (!this.isReviewPhone(normalizedPhone)) return;
-    await this.seedReviewOtp(normalizedPhone);
+    await this.seedReviewOtp(normalizedPhone, actor);
   }
 
   // ─── Private helpers — must match OtpService exactly ─────────────────────
 
-  private getOtpKey(phone: string): string {
-    return `otp:technician:login:${phone}`;
+  private getOtpKey(phone: string, actor: string = 'technician'): string {
+    return `otp:${actor.toLowerCase()}:login:${phone}`;
   }
 
-  private getAttemptsKey(phone: string): string {
-    return `otp:attempts:technician:login:${phone}`;
+  private getAttemptsKey(phone: string, actor: string = 'technician'): string {
+    return `otp:attempts:${actor.toLowerCase()}:login:${phone}`;
   }
 
   private hashOtp(
@@ -131,7 +173,7 @@ export class ReviewAccountService {
   ): string {
     return crypto
       .createHmac('sha256', this.hashSecret)
-      .update(`${otp}:${phone}:${actor}:${purpose}`)
+      .update(`${otp}:${phone}:${actor.toLowerCase()}:${purpose.toLowerCase()}`)
       .digest('hex');
   }
 }
