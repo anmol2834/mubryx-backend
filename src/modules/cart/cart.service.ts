@@ -31,7 +31,7 @@ export class CartService {
     }
   }
 
-  private async invalidateCachedCart(customerId: string): Promise<void> {
+  public async invalidateCachedCart(customerId: string): Promise<void> {
     try {
       await this.redis.del(this.getCartCacheKey(customerId));
     } catch {
@@ -171,7 +171,11 @@ export class CartService {
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        const parsed = JSON.parse(cached);
+        if (parsed && parsed.status === 'ACTIVE' && parsed.customerId === customerId) {
+          return parsed;
+        }
+        await this.redis.del(cacheKey);
       }
     } catch {}
 

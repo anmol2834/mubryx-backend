@@ -523,6 +523,9 @@ export class BookingService {
       );
     });
 
+    // Invalidate customer active cart cache in Redis immediately
+    this.redis.del(`cart:user:${customerId}`).catch(() => {});
+
     // Invalidate customer bookings cache
     this.invalidateCustomerBookingsCache(customerId).catch(() => {});
 
