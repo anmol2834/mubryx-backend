@@ -339,10 +339,16 @@ export class AdminTechniciansService {
           : dto.reason || `Your verification status was updated to ${dto.status}.`;
 
       this.notificationsService
-        .sendBookingUpdate(current.userId, statusTitle, statusBody, {
-          type: 'TECHNICIAN_STATUS_UPDATE',
-          status: dto.status,
-        })
+        .sendBookingUpdate(
+          current.userId,
+          statusTitle,
+          statusBody,
+          {
+            type: 'TECHNICIAN_STATUS_UPDATE',
+            status: dto.status,
+          },
+          'TECHNICIAN',
+        )
         .catch((err: any) => {
           this.logger.warn(`Failed to send push notification to technician: ${err?.message}`);
         });

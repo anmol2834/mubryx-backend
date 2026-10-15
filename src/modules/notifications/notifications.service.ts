@@ -35,6 +35,8 @@ export class NotificationsService {
     }
 
     const pushToken = data.pushToken.trim();
+    const appType = data.appType?.toUpperCase() === 'CUSTOMER' ? 'CUSTOMER' : 'TECHNICIAN';
+    const role = data.role || (appType === 'CUSTOMER' ? 'CUSTOMER' : 'TECHNICIAN');
 
     try {
       const existingToken = await this.prisma.devicePushToken.findUnique({
@@ -42,12 +44,13 @@ export class NotificationsService {
       });
 
       if (existingToken) {
-        // Skip redundant database updates if token is already active for this user within the last 5 minutes
+        // Skip redundant database updates if token is already active for this user, appType, within the last 5 minutes
         const isRecent =
           existingToken.updatedAt &&
           Date.now() - existingToken.updatedAt.getTime() < 300000;
         if (
           existingToken.userId === userId &&
+          existingToken.appType === appType &&
           existingToken.isActive &&
           isRecent
         ) {
@@ -64,13 +67,15 @@ export class NotificationsService {
             deviceId: data.deviceId || existingToken.deviceId,
             platform: data.platform || existingToken.platform,
             appVersion: data.appVersion || existingToken.appVersion,
+            appType,
+            role,
             isActive: true,
             lastSeenAt: new Date(),
             updatedAt: new Date(),
           },
         });
         this.logger.log(
-          `[NotificationsService] Reactivated/updated push token for user ${userId}`,
+          `[NotificationsService] Reactivated/updated push token for user ${userId} (appType=${appType})`,
         );
       } else {
         await this.prisma.devicePushToken.create({
@@ -80,12 +85,14 @@ export class NotificationsService {
             deviceId: data.deviceId,
             platform: data.platform || 'android',
             appVersion: data.appVersion,
+            appType,
+            role,
             isActive: true,
             lastSeenAt: new Date(),
           },
         });
         this.logger.log(
-          `[NotificationsService] Created new device push token for user ${userId}`,
+          `[NotificationsService] Created new device push token for user ${userId} (appType=${appType})`,
         );
       }
 
@@ -289,7 +296,11 @@ export class NotificationsService {
   async sendBookingRequest(technicianUserId: string, payload: any) {
     try {
       const tokens = await this.prisma.devicePushToken.findMany({
-        where: { userId: technicianUserId, isActive: true },
+        where: {
+          userId: technicianUserId,
+          appType: 'TECHNICIAN',
+          isActive: true,
+        },
       });
 
       if (!tokens.length) {
@@ -412,14 +423,19 @@ export class NotificationsService {
    * Dispatches lifecycle booking updates (assignment changes, cancellation, customer notes).
    */
   async sendBookingUpdate(
-    technicianUserId: string,
+    targetUserId: string,
     title: string,
     body: string,
     payload: any,
+    targetAppType: 'CUSTOMER' | 'TECHNICIAN' = 'CUSTOMER',
   ) {
     try {
       const tokens = await this.prisma.devicePushToken.findMany({
-        where: { userId: technicianUserId, isActive: true },
+        where: {
+          userId: targetUserId,
+          appType: targetAppType,
+          isActive: true,
+        },
       });
 
       if (!tokens.length) return;

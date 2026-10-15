@@ -506,14 +506,20 @@ export class TechnicianBookingService {
       }
 
       this.notificationsService
-        .sendBookingUpdate(booking.customerId, pushTitle, pushBody, {
-          type: 'BOOKING_STATUS_UPDATE',
-          bookingId,
-          status: nextStatus,
-          happyCode: updatedBooking?.happyCode,
-          technicianId: technician.id,
-          technicianName: techName,
-        })
+        .sendBookingUpdate(
+          booking.customerId,
+          pushTitle,
+          pushBody,
+          {
+            type: 'BOOKING_STATUS_UPDATE',
+            bookingId,
+            status: nextStatus,
+            happyCode: updatedBooking?.happyCode,
+            technicianId: technician.id,
+            technicianName: techName,
+          },
+          'CUSTOMER',
+        )
         .catch((err) => {
           this.logger.warn(
             `Failed to dispatch customer push notification: ${err?.message}`,
@@ -664,6 +670,7 @@ export class TechnicianBookingService {
             technicianId: technician.id,
             technicianName: techName,
           },
+          'CUSTOMER',
         )
         .catch((err) => {
           this.logger.warn(

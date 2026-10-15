@@ -57,16 +57,26 @@ export class SocketRoomManagerService {
         ? user.roles
         : [user.role];
 
-    const roomsToJoin: string[] = [
-      this.getUserRoom(user.userId),
-      this.getCustomerRoom(user.userId),
-      ...userRoles.map((r) => this.getRoleRoom(r)),
-    ];
+    const appTypeRaw = (
+      socket.handshake.query?.appType ||
+      (socket.handshake.auth as any)?.appType ||
+      ''
+    ).toString().toUpperCase();
 
-    if (
-      userRoles.includes(UserRole.TECHNICIAN) ||
-      userRoles.includes(UserRole.D2C_TECHNICIAN)
-    ) {
+    const isExplicitCustomer = appTypeRaw === 'CUSTOMER';
+    const isExplicitTechnician = appTypeRaw === 'TECHNICIAN';
+
+    const roomsToJoin: string[] = [this.getUserRoom(user.userId)];
+
+    // 1. Customer application socket scoping
+    if (isExplicitCustomer || (!isExplicitTechnician && userRoles.includes(UserRole.CUSTOMER))) {
+      roomsToJoin.push(this.getCustomerRoom(user.userId));
+      roomsToJoin.push(this.getRoleRoom(UserRole.CUSTOMER));
+    }
+
+    // 2. Technician application socket scoping (strictly exclude if client is explicitly Customer app)
+    if (!isExplicitCustomer && (userRoles.includes(UserRole.TECHNICIAN) || userRoles.includes(UserRole.D2C_TECHNICIAN))) {
+      roomsToJoin.push(this.getRoleRoom(UserRole.TECHNICIAN));
       roomsToJoin.push(this.getTechnicianRoom(user.userId));
       try {
         const profile = await this.prisma.technicianProfile.findUnique({
@@ -83,16 +93,15 @@ export class SocketRoomManagerService {
       }
     }
 
-    if (
-      userRoles.includes(UserRole.ADMIN) ||
-      userRoles.includes(UserRole.SUPER_ADMIN)
-    ) {
+    // 3. Admin socket scoping
+    if (!isExplicitCustomer && !isExplicitTechnician && (userRoles.includes(UserRole.ADMIN) || userRoles.includes(UserRole.SUPER_ADMIN))) {
       roomsToJoin.push(this.getAdminRoom(user.userId));
+      roomsToJoin.push(this.getRoleRoom(UserRole.ADMIN));
     }
 
     await socket.join(roomsToJoin);
     this.logger.log(
-      `[RoomManager] Socket ${socket.id} (User=${user.userId}) joined default rooms: [${roomsToJoin.join(', ')}]`,
+      `[RoomManager] Socket ${socket.id} (User=${user.userId}, appType=${appTypeRaw || 'AUTO'}) joined scoped rooms: [${roomsToJoin.join(', ')}]`,
     );
   }
 

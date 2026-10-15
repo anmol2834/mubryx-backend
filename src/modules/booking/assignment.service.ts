@@ -255,6 +255,7 @@ export class AssignmentService {
                   bookingId,
                   bookingItemId,
                 },
+                'TECHNICIAN',
               );
             }
           }

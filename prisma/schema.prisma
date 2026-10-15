@@ -669,6 +669,8 @@ model DevicePushToken {
   deviceId   String?
   platform   String?
   appVersion String?
+  appType    String    @default("TECHNICIAN")
+  role       String?
   isActive   Boolean   @default(true)
   lastSeenAt DateTime? @default(now())
   createdAt  DateTime  @default(now())
@@ -678,6 +680,7 @@ model DevicePushToken {
 
   @@index([userId])
   @@index([pushToken])
+  @@index([userId, appType, isActive])
   @@map("device_push_tokens")
 }
 

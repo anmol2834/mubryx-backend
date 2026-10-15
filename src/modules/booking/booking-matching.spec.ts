@@ -14,6 +14,7 @@ import { RealtimeService } from '../../realtime/services/realtime.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { WalletService } from '../wallet/wallet.service';
 import { STORAGE_PROVIDER } from '../../infrastructure/storage/storage.provider';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 
 describe('Multi-Service Technician Matching & Assignment', () => {
   let dispatchService: DispatchService;
@@ -87,6 +88,14 @@ describe('Multi-Service Technician Matching & Assignment', () => {
         { provide: RealtimeService, useValue: realtimeService },
         { provide: NotificationsService, useValue: notificationsService },
         { provide: WalletService, useValue: walletService },
+        {
+          provide: RedisService,
+          useValue: {
+            del: jest.fn().mockResolvedValue(1),
+            get: jest.fn().mockResolvedValue(null),
+            set: jest.fn().mockResolvedValue('OK'),
+          },
+        },
         {
           provide: STORAGE_PROVIDER,
           useValue: {

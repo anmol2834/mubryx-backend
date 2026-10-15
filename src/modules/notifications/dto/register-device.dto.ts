@@ -44,4 +44,23 @@ export class RegisterDeviceDto {
   @IsOptional()
   @MaxLength(32)
   appVersion?: string;
+
+  @ApiPropertyOptional({
+    description: 'Application client type (CUSTOMER or TECHNICIAN)',
+    enum: ['CUSTOMER', 'TECHNICIAN'],
+    default: 'TECHNICIAN',
+  })
+  @IsString()
+  @IsOptional()
+  @IsIn(['CUSTOMER', 'TECHNICIAN'])
+  appType?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional explicit role associated with device registration',
+    example: 'TECHNICIAN',
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(32)
+  role?: string;
 }
