@@ -54,20 +54,26 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const templateId =
       template && /^\d+$/.test(template) ? template : configuredTemplateId;
 
-    // Use DLT-approved template text matching Template ID 1707176943243218249 for instant carrier delivery
-    const defaultDltTemplate = `Dear Customer, {{otp}} is your Mubryx website login verification code. Do not share otp with anyone for account safety. Team Mubryx.`;
-    const templateText =
+    // Exact TRAI DLT approved template text for Template ID 1707176943243218249
+    // Note: In DLT carrier scrubbing, CRLF linebreaks (\r\n\r\n) and spacing must match the registered template exactly.
+    const defaultDltTemplate =
+      'Dear Customer,  {{otp}} is your Mubryx website login verification code.\r\n\r\nDo not share otp with anyone for account safety.\r\n\r\nTeam Mubryx.';
+    const rawTemplateText =
       (isTechnician
         ? this.config.get<string>('SHREESMS_MSG_TEXT_TECHNICIAN')
         : this.config.get<string>('SHREESMS_MSG_TEXT')) || defaultDltTemplate;
 
+    const templateText = rawTemplateText.replace(/\\r\\n/g, '\r\n').replace(/\\n/g, '\r\n');
     const finalMsg = templateText
       .replace('{{otp}}', otp)
       .replace('${otp}', otp);
     const msgText = encodeURIComponent(finalMsg);
 
-    const targetMobile = phone.length === 10 ? `91${phone}` : phone;
-    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=2&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
+    const cleanDigits = phone.replace(/\D/g, '').slice(-10);
+    const targetMobile = `91${cleanDigits}`;
+    // SMSType=1 is Transactional / OTP route (SMSType=2 is promotional and gets scrubbed/blocked)
+    const smsType = this.config.get<string>('SHREESMS_TYPE') || '1';
+    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=${smsType}&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
 
     this.logger.log(
       `Dispatching ShreeSMS API request for phone +${targetMobile} (TemplateID: ${templateId})...`,

@@ -48,21 +48,17 @@ import { ReviewAccountService } from './services/review-account.service';
         shreeSmsOtpProvider: ShreeSmsOtpProvider,
         developmentOtpProvider: DevelopmentOtpProvider,
       ) => {
-        const smsProvider = (configService.get<string>('SMS_PROVIDER') || 'twofactor').toLowerCase();
-        if (smsProvider === 'twofactor' || smsProvider === '2factor') {
+        const smsProvider = (configService.get<string>('SMS_PROVIDER') || 'shreesms').toLowerCase();
+        if (smsProvider === 'shreesms' || smsProvider === 'stpl' || smsProvider === 'smartping') {
+          return shreeSmsOtpProvider;
+        } else if (smsProvider === 'twofactor' || smsProvider === '2factor') {
           return twoFactorOtpProvider;
         } else if (smsProvider === 'msg91') {
           return msg91OtpProvider;
-        } else if (
-          smsProvider === 'shreesms' ||
-          smsProvider === 'stpl' ||
-          smsProvider === 'smartping'
-        ) {
-          return shreeSmsOtpProvider;
         } else if (smsProvider === 'mock' || smsProvider === 'development') {
           return developmentOtpProvider;
         }
-        return twoFactorOtpProvider;
+        return shreeSmsOtpProvider;
       },
       inject: [
         ConfigService,
