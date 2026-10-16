@@ -16,6 +16,8 @@ import {
   StorageProvider,
 } from '../../infrastructure/storage/storage.provider';
 import { RedisService } from '../../infrastructure/redis/redis.service';
+import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
+import { ApplianceCategory } from '../../generated/prisma/client';
 
 @Injectable()
 export class AssignmentService {
@@ -350,6 +352,7 @@ export class AssignmentService {
       this.redis.del(`booking:customer:${updatedBooking.customerId}:all`).catch(() => {});
       this.redis.del(`booking:customer:${updatedBooking.customerId}:upcoming`).catch(() => {});
       this.redis.del(`booking:customer:${updatedBooking.customerId}:completed`).catch(() => {});
+      this.redis.del(`booking:tech-detail:${bookingId}`).catch(() => {});
 
       const techName = technician.user.name || 'A technician';
       this.notificationsService
@@ -386,10 +389,12 @@ export class AssignmentService {
       },
     );
 
-    // Fetch full booking with items & service relations for immediate client hydration
+    // Fetch full authoritative booking with all relations for immediate client hydration
     const fullBooking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
+        customer: true,
+        address: true,
         items: {
           include: {
             service: { include: { Category: true } },
@@ -397,10 +402,111 @@ export class AssignmentService {
           },
         },
         technician: { include: { user: true } },
+        statusHistory: { orderBy: { createdAt: 'asc' } },
+        spareParts: true,
       },
     });
 
-    return fullBooking || updatedBooking;
+    if (fullBooking) {
+      const bLat = fullBooking.serviceLatitude ?? fullBooking.address?.latitude ?? null;
+      const bLng = fullBooking.serviceLongitude ?? fullBooking.address?.longitude ?? null;
+      const distanceKm =
+        technician.latitude && technician.longitude && bLat && bLng
+          ? calculateHaversineDistanceKm(
+              technician.latitude,
+              technician.longitude,
+              bLat,
+              bLng,
+            )
+          : 0;
+
+      const enrichedItems = (fullBooking.items || []).map((item: any) => {
+        const canonicalApplianceCategory = this.resolveApplianceCategory(item);
+        const isAppliance = canonicalApplianceCategory !== null;
+
+        return {
+          ...item,
+          canonicalApplianceCategory,
+          isAppliance,
+          diagnosticStatus: 'NOT_RECORDED',
+          diagnostic: null,
+        };
+      });
+
+      return {
+        ...fullBooking,
+        items: enrichedItems,
+        distanceKm,
+      };
+    }
+
+    return updatedBooking;
+  }
+
+  private resolveApplianceCategory(item: any): ApplianceCategory | null {
+    const service = item.service;
+    const category = service?.Category;
+    const rawText = `${item.serviceTitleSnapshot || ''} ${item.categoryNameSnapshot || ''} ${category?.name || ''} ${category?.slug || ''} ${service?.title || ''}`.toLowerCase();
+
+    if (
+      rawText.includes('air conditioner') ||
+      rawText.includes('ac ') ||
+      rawText.includes('split ac') ||
+      rawText.includes('window ac') ||
+      category?.slug?.includes('ac') ||
+      category?.slug?.includes('air-conditioner')
+    ) {
+      return ApplianceCategory.AIR_CONDITIONER;
+    }
+    if (
+      rawText.includes('washing machine') ||
+      rawText.includes('washer') ||
+      category?.slug?.includes('washing-machine')
+    ) {
+      return ApplianceCategory.WASHING_MACHINE;
+    }
+    if (
+      rawText.includes('refrigerator') ||
+      rawText.includes('fridge') ||
+      category?.slug?.includes('refrigerator')
+    ) {
+      return ApplianceCategory.REFRIGERATOR;
+    }
+    if (
+      rawText.includes('water purifier') ||
+      rawText.includes('ro ') ||
+      rawText.includes('ro service') ||
+      category?.slug?.includes('water-purifier') ||
+      category?.slug?.includes('ro')
+    ) {
+      return ApplianceCategory.WATER_PURIFIER;
+    }
+    if (
+      rawText.includes('geyser') ||
+      rawText.includes('water heater') ||
+      category?.slug?.includes('geyser')
+    ) {
+      return ApplianceCategory.GEYSER;
+    }
+    if (
+      rawText.includes('microwave') ||
+      rawText.includes('oven') ||
+      category?.slug?.includes('microwave')
+    ) {
+      return ApplianceCategory.MICROWAVE_OVEN;
+    }
+    if (
+      rawText.includes('television') ||
+      rawText.includes('tv') ||
+      category?.slug?.includes('tv') ||
+      category?.slug?.includes('television')
+    ) {
+      return ApplianceCategory.TELEVISION;
+    }
+    if (category?.placement === 'APPLIANCE') {
+      return ApplianceCategory.OTHER;
+    }
+    return null;
   }
 
   async rejectBooking(

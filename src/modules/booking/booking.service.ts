@@ -206,6 +206,14 @@ async function formatBookingResponse(
           suggestion: booking.review.suggestion,
         }
       : null,
+    customer: booking.customer
+      ? {
+          id: booking.customer.id,
+          name: booking.customer.name,
+          phone: booking.customer.phone,
+          email: booking.customer.email,
+        }
+      : null,
     isReviewed: Boolean(booking.review),
     cancelledAt: booking.cancelledAt ?? null,
     cancellationReason: booking.cancellationReason ?? null,
@@ -835,6 +843,8 @@ export class BookingService {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
+        customer: true,
+        address: true,
         items: {
           include: {
             service: { include: { Category: true } },

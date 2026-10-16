@@ -38,6 +38,14 @@ export class TechnicianBookingService {
   ) {}
 
   private async getTechnicianProfile(userId: string) {
+    const cacheKey = `tech:profile:${userId}`;
+    const cached = await this.redis.get(cacheKey).catch(() => null);
+    if (cached) {
+      try {
+        return JSON.parse(cached);
+      } catch {}
+    }
+
     const technician = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       include: { user: true },
@@ -45,6 +53,10 @@ export class TechnicianBookingService {
     if (!technician) {
       throw new ForbiddenException('Technician profile not found');
     }
+
+    await this.redis
+      .set(cacheKey, JSON.stringify(technician), 300)
+      .catch(() => {});
     return technician;
   }
 
@@ -107,6 +119,22 @@ export class TechnicianBookingService {
   async getTechnicianBookingById(userId: string, bookingId: string) {
     const technician = await this.getTechnicianProfile(userId);
 
+    const cacheKey = `booking:tech-detail:${bookingId}`;
+    const cached = await this.redis.get(cacheKey).catch(() => null);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        const hasAccess =
+          parsed.technicianId === technician.id ||
+          parsed.items?.some(
+            (item: any) => item.technicianId === technician.id,
+          );
+        if (hasAccess) {
+          return parsed;
+        }
+      } catch {}
+    }
+
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
@@ -160,11 +188,17 @@ export class TechnicianBookingService {
       };
     });
 
-    return {
+    const enrichedBooking = {
       ...booking,
       items: enrichedItems,
       distanceKm,
     };
+
+    await this.redis
+      .set(cacheKey, JSON.stringify(enrichedBooking), 30)
+      .catch(() => {});
+
+    return enrichedBooking;
   }
 
   private resolveApplianceCategory(item: any): ApplianceCategory | null {
@@ -376,6 +410,8 @@ export class TechnicianBookingService {
 
       return b;
     });
+
+    this.redis.del(`booking:tech-detail:${bookingId}`).catch(() => {});
 
     // Auto-generate legal PDF invoice asynchronously via BullMQ on service completion
     if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {

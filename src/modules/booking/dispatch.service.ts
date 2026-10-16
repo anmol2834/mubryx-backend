@@ -32,6 +32,8 @@ export class DispatchService {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
+        customer: true,
+        address: true,
         items: {
           include: {
             service: true,
@@ -227,12 +229,24 @@ export class DispatchService {
           bookingStatus: booking.status,
           bookingType: booking.bookingType,
           scheduledAt: booking.scheduledAt,
+          customerName: booking.customer?.name || 'Customer',
+          customerPhone: booking.customer?.phone || null,
+          customer: {
+            name: booking.customer?.name || 'Customer',
+            phone: booking.customer?.phone || null,
+          },
           serviceLocation: {
             latitude: booking.serviceLatitude,
             longitude: booking.serviceLongitude,
             address: booking.snapshotAddress,
             landmark: booking.snapshotLandmark,
             city: booking.snapshotCity,
+          },
+          address: {
+            completeAddress: booking.snapshotAddress,
+            landmark: booking.snapshotLandmark,
+            latitude: booking.serviceLatitude,
+            longitude: booking.serviceLongitude,
           },
           serviceSummary: item.serviceTitleSnapshot,
           categoryName: item.categoryNameSnapshot,
