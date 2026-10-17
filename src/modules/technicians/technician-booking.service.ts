@@ -140,6 +140,7 @@ export class TechnicianBookingService {
       include: {
         customer: true,
         address: true,
+        review: true,
         items: {
           include: {
             service: {
@@ -188,8 +189,20 @@ export class TechnicianBookingService {
       };
     });
 
+    const isReviewReq = await this.redis
+      .get(`booking:review_requested:${bookingId}`)
+      .catch(() => null);
+    const hasReviewed = Boolean(booking.review);
+    const canSeeHappyCode =
+      hasReviewed ||
+      booking.status === 'SERVICE_COMPLETED' ||
+      booking.status === 'COMPLETED';
+
     const enrichedBooking = {
       ...booking,
+      happyCode: canSeeHappyCode ? booking.happyCode : null,
+      reviewRequested: Boolean(isReviewReq === 'true'),
+      isReviewSubmitted: hasReviewed,
       items: enrichedItems,
       distanceKm,
     };
@@ -327,17 +340,12 @@ export class TechnicianBookingService {
     }
 
     const updatedBooking = await this.prisma.$transaction(async (tx) => {
-      let happyCodeToSet = booking.happyCode;
-      if (nextStatus === 'SERVICE_STARTED' && !happyCodeToSet) {
-        happyCodeToSet = crypto.randomInt(1000, 10000).toString();
-      }
-
       const updatedCount = await tx.booking.updateMany({
         where: { id: bookingId, status: booking.status },
         data: {
           status: nextStatus,
           ...(nextStatus === 'SERVICE_STARTED'
-            ? { startedAt: new Date(), ...(happyCodeToSet ? { happyCode: happyCodeToSet } : {}) }
+            ? { startedAt: new Date() }
             : {}),
           ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED'
             ? { completedAt: new Date() }
@@ -448,6 +456,11 @@ export class TechnicianBookingService {
       }
     }
 
+    const canExposeHappyCode =
+      Boolean((booking as any).review) ||
+      nextStatus === 'SERVICE_COMPLETED' ||
+      nextStatus === 'COMPLETED';
+
     const eventPayload = {
       bookingId,
       bookingNumber: booking.bookingNumber,
@@ -456,7 +469,9 @@ export class TechnicianBookingService {
       status: nextStatus,
       previousStatus: booking.status,
       otp: updatedBooking.otp ?? booking.otp ?? null,
-      happyCode: updatedBooking.happyCode ?? booking.happyCode ?? null, // Pass happy code to customer track service
+      happyCode: canExposeHappyCode
+        ? (updatedBooking.happyCode ?? booking.happyCode ?? null)
+        : null,
       invoiceNumber: (updatedBooking as any)?.invoiceNumber || null,
       invoiceUrl: signedInvoiceUrl,
       estimatedArrival: '~15 min',

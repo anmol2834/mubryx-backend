@@ -626,14 +626,6 @@ export class BookingService {
           }).catch(() => {});
           b.otp = generatedOtp;
         }
-        if (b.status === 'SERVICE_STARTED' && !b.happyCode) {
-          const generatedHappy = generateOTP();
-          await this.prisma.booking.update({
-            where: { id: b.id },
-            data: { happyCode: generatedHappy },
-          }).catch(() => {});
-          b.happyCode = generatedHappy;
-        }
         const isReviewReq = await this.redis.get(`booking:review_requested:${b.id}`).catch(() => null);
         (b as any).reviewRequested = Boolean(isReviewReq === 'true');
         return formatBookingResponse(b, this.storageProvider);
@@ -687,16 +679,6 @@ export class BookingService {
         data: { otp: generatedOtp },
       }).catch(() => {});
       booking.otp = generatedOtp;
-    }
-
-    // Ensure in-progress service has a Completion Happy Code ready
-    if (booking.status === 'SERVICE_STARTED' && !booking.happyCode) {
-      const generatedHappy = generateOTP();
-      await this.prisma.booking.update({
-        where: { id: booking.id },
-        data: { happyCode: generatedHappy },
-      }).catch(() => {});
-      booking.happyCode = generatedHappy;
     }
 
     if (booking.customerId !== customerId) {

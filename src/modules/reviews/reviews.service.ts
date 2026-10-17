@@ -260,10 +260,29 @@ export class ReviewsService {
         REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
         realTimePayload,
       );
+      this.redis.del(`booking:customer:${customerId}:all`).catch(() => {});
+      this.redis.del(`booking:customer:${customerId}:upcoming`).catch(() => {});
+      this.redis.del(`booking:customer:${customerId}:completed`).catch(() => {});
     }
 
-    // Clean up review requested cache key
+    if (technicianId) {
+      this.realtimeService.emitToTechnician(
+        technicianId,
+        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
+        realTimePayload,
+      );
+      if (booking.technician?.user?.id || (booking.technician as any)?.userId) {
+        this.realtimeService.emitToUser(
+          booking.technician.user?.id || (booking.technician as any)?.userId,
+          REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
+          realTimePayload,
+        );
+      }
+    }
+
+    // Clean up review requested cache key and technician job detail cache
     this.redis.del(`booking:review_requested:${bookingId}`).catch(() => {});
+    this.redis.del(`booking:tech-detail:${bookingId}`).catch(() => {});
 
     // Invalidate review L1 cache
     this.serviceReviewsL1.clear();
