@@ -66,9 +66,17 @@ async function bootstrap() {
   });
 
   // Register static file serving for public folder
+  const publicDir = join(process.cwd(), 'public');
   await app.register(fastifyStatic as any, {
-    root: join(__dirname, '..', 'public'),
-    prefix: '/public/', // Serves as /public/checkout.html
+    root: publicDir,
+    prefix: '/public/', // Serves as /public/...
+    maxAge: '30d',
+  });
+
+  await app.register(fastifyStatic as any, {
+    root: publicDir,
+    prefix: '/api/v1/public/',
+    decorateReply: false,
     maxAge: '30d',
   });
 
@@ -177,7 +185,9 @@ async function bootstrap() {
   });
 
   const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';
-  app.setGlobalPrefix(apiPrefix);
+  app.setGlobalPrefix(apiPrefix, {
+    exclude: ['public/(.*)', 'images/(.*)'],
+  });
 
   app.useGlobalPipes(
     new ValidationPipe({

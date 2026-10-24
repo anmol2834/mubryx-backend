@@ -136,6 +136,7 @@ export class D2cAdminJobsService {
       await this.redis.del('d2c:admin:metrics');
       await this.redis.delByPattern('d2c:admin:batch*');
       await this.redis.delByPattern('d2c:tech:jobs:*');
+      await this.redis.delByPattern('d2c:tech:profile:*');
     } catch (e: any) {
       this.logger.debug(`Cache invalidation notice: ${e?.message}`);
     }

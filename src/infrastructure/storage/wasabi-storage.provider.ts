@@ -95,8 +95,7 @@ export class WasabiStorageProvider implements StorageProvider {
     await this.ensureBucketExists();
 
     const cleanKey = options.key.replace(/^\//, '');
-    const serverHost = process.env.APP_URL || 'http://10.162.197.103:3000';
-    const localAccessibleUrl = `${serverHost}/public/uploads/${cleanKey}`;
+    const localAccessibleUrl = `/public/uploads/${cleanKey}`;
 
     // 1. Always write to local public/uploads/ for guaranteed availability & fast delivery
     try {

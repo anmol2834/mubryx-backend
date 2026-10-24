@@ -79,6 +79,7 @@ export class D2cJobsService {
       await this.redis.del('d2c:admin:metrics');
       await this.redis.delByPattern('d2c:admin:batch*');
       await this.redis.delByPattern('d2c:tech:jobs:*');
+      await this.redis.delByPattern('d2c:tech:profile:*');
     } catch (e: any) {
       this.logger.debug(`Cache invalidation notice: ${e?.message}`);
     }
@@ -132,15 +133,23 @@ export class D2cJobsService {
       diagnosisConfirmed: Boolean(job.completionOutcome || job.reportedFault),
     };
 
-    const attachments = evidences.map((e: any) => ({
-      id: e.id,
-      url: e.fileUrl,
-      label: e.type,
-      uploadedAt: e.uploadedAt.toISOString(),
-      checksum: e.checksumSha256,
-      mimeType: e.mimeType,
-      fileSize: e.fileSize,
-    }));
+    const attachments = evidences.map((e: any) => {
+      let resolvedUrl = e.fileUrl || '';
+      const marker = '/public/uploads/';
+      const idx = resolvedUrl.indexOf(marker);
+      if (idx !== -1) {
+        resolvedUrl = resolvedUrl.substring(idx);
+      }
+      return {
+        id: e.id,
+        url: resolvedUrl,
+        label: e.type,
+        uploadedAt: e.uploadedAt.toISOString(),
+        checksum: e.checksumSha256,
+        mimeType: e.mimeType,
+        fileSize: e.fileSize,
+      };
+    });
 
     const pendingApproval = job.approvalRequests?.find(
       (r: any) => r.status === D2cApprovalStatus.PENDING_REVIEW,
@@ -183,7 +192,18 @@ export class D2cJobsService {
       crmSyncStatus: job.crmSyncStatus,
       evidenceChecklist,
       attachments,
-      evidences,
+      evidences: evidences.map((e: any) => {
+        let resolvedUrl = e.fileUrl || '';
+        const marker = '/public/uploads/';
+        const idx = resolvedUrl.indexOf(marker);
+        if (idx !== -1) {
+          resolvedUrl = resolvedUrl.substring(idx);
+        }
+        return {
+          ...e,
+          fileUrl: resolvedUrl,
+        };
+      }),
       inquiryCode: job.inquiryCode || job.jobTicketNumber,
       isHighPriority: Boolean(job.isHighPriority),
       priorityReason: job.priorityReason,
@@ -558,6 +578,7 @@ export class D2cJobsService {
       data: {
         status: D2cJobStatus.IN_PROGRESS,
         startedAt: new Date(),
+        ...(job.acknowledgedAt ? {} : { acknowledgedAt: new Date() }),
       },
       include: { evidences: true },
     });
@@ -657,7 +678,9 @@ export class D2cJobsService {
       message: 'Evidence document uploaded successfully.',
       data: {
         id: evidence.id,
-        url: evidence.fileUrl,
+        url: evidence.fileUrl.includes('/public/uploads/')
+          ? evidence.fileUrl.substring(evidence.fileUrl.indexOf('/public/uploads/'))
+          : evidence.fileUrl,
         label: evidence.type,
         checksum: evidence.checksumSha256,
         uploadedAt: evidence.uploadedAt.toISOString(),
@@ -767,6 +790,9 @@ export class D2cJobsService {
           proposedDate: new Date(dto.newDate),
           proposedTimeSlot: dto.newTimeSlot,
           status: D2cApprovalStatus.PENDING_REVIEW,
+          attachments:
+            dto.attachments ||
+            (dto.proofUrl ? [{ url: dto.proofUrl, label: 'Call Proof Screenshot' }] : null),
         },
       });
 

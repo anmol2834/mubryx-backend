@@ -9,6 +9,7 @@ import { D2cOnboardingController } from './controllers/d2c-onboarding.controller
 import { D2cAdminJobsController } from './admin/controllers/d2c-admin-jobs.controller';
 import { D2cAdminCrmSyncController } from './admin/controllers/d2c-admin-crm-sync.controller';
 import { D2cJobsController } from './jobs/controllers/d2c-jobs.controller';
+import { D2cPublicFilesController } from './controllers/d2c-public-files.controller';
 import { D2cAuthService } from './services/d2c-auth.service';
 import { D2cOnboardingService } from './services/d2c-onboarding.service';
 import { D2cAdminJobsService } from './admin/services/d2c-admin-jobs.service';
@@ -23,6 +24,7 @@ import { D2cJobsService } from './jobs/services/d2c-jobs.service';
     D2cAdminJobsController,
     D2cAdminCrmSyncController,
     D2cJobsController,
+    D2cPublicFilesController,
   ],
   providers: [
     D2cAuthService,

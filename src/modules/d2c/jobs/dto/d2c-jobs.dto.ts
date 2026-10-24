@@ -34,6 +34,15 @@ export class D2cRescheduleJobDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @ApiPropertyOptional({ example: 'https://storage.mubryx.com/proof.jpg' })
+  @IsOptional()
+  @IsString()
+  proofUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  attachments?: any;
 }
 
 export class D2cCompleteJobDto {
