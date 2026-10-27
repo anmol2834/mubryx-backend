@@ -432,8 +432,18 @@ export class D2cJobsService {
     // Sort low-priority cancellation and transfer jobs to the bottom of the batch
     if (tabKey === 'today' || tabKey === 'upcoming') {
       formatted.sort((a, b) => {
-        const aLow = Boolean((a.cancellationStatus && a.cancellationStatus !== 'NONE') || a.isTransferring);
-        const bLow = Boolean((b.cancellationStatus && b.cancellationStatus !== 'NONE') || b.isTransferring);
+        const aLow = Boolean(
+          (a.cancellationStatus &&
+            a.cancellationStatus !== 'NONE' &&
+            a.cancellationStatus !== 'REJECTED') ||
+            a.isTransferring,
+        );
+        const bLow = Boolean(
+          (b.cancellationStatus &&
+            b.cancellationStatus !== 'NONE' &&
+            b.cancellationStatus !== 'REJECTED') ||
+            b.isTransferring,
+        );
         if (aLow && !bLow) return 1;
         if (!aLow && bLow) return -1;
         return 0;

@@ -1289,8 +1289,17 @@ export class D2cAdminJobsService {
     if (job.assignedTechnicianId) {
       try {
         (this.realtimeService as any).emitToRoom?.(
-          `technician:${job.assignedTechnicianId}`,
+          `d2c:technician:${job.assignedTechnicianId}`,
           'd2c:job:priority_changed',
+          {
+            jobId: job.id,
+            isHighPriority: dto.isHighPriority,
+            reason: dto.reason,
+          },
+        );
+        (this.realtimeService as any).emitToRoom?.(
+          `d2c:technician:${job.assignedTechnicianId}`,
+          'd2c:job:updated',
           {
             jobId: job.id,
             isHighPriority: dto.isHighPriority,
@@ -1650,7 +1659,7 @@ export class D2cAdminJobsService {
         await tx.d2cOemJob.update({
           where: { id: request.jobId },
           data: {
-            cancellationStatus: D2cCancellationStatus.REJECTED,
+            cancellationStatus: D2cCancellationStatus.NONE,
           },
         });
       } else if (request.requestType === D2cApprovalRequestType.NEXT_DAY_APPOINTMENT) {
@@ -1739,10 +1748,11 @@ export class D2cAdminJobsService {
           status: 'REJECTED',
           reviewReason: effectiveReason,
         },
-        socketEvent: isTransfer ? 'd2c:job:updated' : 'd2c:request:rejected',
+        socketEvent: 'd2c:job:updated',
       });
 
-      if (isTransfer) {
+      // Also emit explicit d2c:request:rejected event
+      if (request.technicianId) {
         // Also emit second event so any listeners on d2c:request:rejected get it
         await this.dispatchIsolatedTechnicianNotification({
           technicianId: request.technicianId,
