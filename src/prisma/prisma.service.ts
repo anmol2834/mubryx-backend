@@ -28,9 +28,9 @@ export class PrismaService
         connectionString?.includes('neon.tech')
           ? { rejectUnauthorized: false }
           : undefined,
-      max: 30,
+      max: process.env.DATABASE_POOL_MAX ? parseInt(process.env.DATABASE_POOL_MAX, 10) : 25,
       connectionTimeoutMillis: 30000,
-      idleTimeoutMillis: 60000,
+      idleTimeoutMillis: 120000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10000,
     });

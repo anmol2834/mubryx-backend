@@ -30,7 +30,18 @@ export class GetNearbyLeadsQueryDto {
   @IsOptional()
   @IsString()
   category?: string;
+
+  @ApiPropertyOptional({ description: 'Current technician latitude' })
+  @IsOptional()
+  @Type(() => Number)
+  latitude?: number;
+
+  @ApiPropertyOptional({ description: 'Current technician longitude' })
+  @IsOptional()
+  @Type(() => Number)
+  longitude?: number;
 }
+
 
 export class NearbyLeadItemDto {
   @ApiProperty()

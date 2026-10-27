@@ -100,10 +100,26 @@ export class UpdateLocationDto {
   longitude?: number;
 
   @IsOptional()
+  @IsNumber()
+  accuracy?: number;
+
+  @IsOptional()
+  @IsNumber()
+  heading?: number;
+
+  @IsOptional()
+  @IsNumber()
+  speed?: number;
+
+  @IsOptional()
   @IsString()
   city?: string;
 
   @IsOptional()
   @IsString()
   state?: string;
+
+  @IsOptional()
+  timestamp?: number | string;
 }
+

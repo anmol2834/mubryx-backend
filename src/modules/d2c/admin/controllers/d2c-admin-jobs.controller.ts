@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -36,6 +37,8 @@ import {
   D2cCreateOemJobDto,
   D2cMarkCodeReceivedDto,
   D2cReassignJobDto,
+  D2cUnassignJobDto,
+  D2cDeleteJobDto,
   D2cRejectRequestDto,
   D2cRevokeCancellationDto,
   D2cUpdateJobDetailsDto,
@@ -167,6 +170,33 @@ export class D2cAdminJobsController {
   ) {
     const adminId = getAdminId(user);
     return this.adminJobsService.reassignJob(id, dto, adminId);
+  }
+
+  
+  @Post('jobs/:id/unassign')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Unassign assigned technician from job atomically with realtime revocation' })
+  @ApiResponse({ status: 200, description: 'Job unassigned successfully' })
+  async unassignJob(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: D2cUnassignJobDto,
+  ) {
+    const adminId = getAdminId(user);
+    return this.adminJobsService.unassignJob(id, dto, adminId);
+  }
+
+  @Delete('jobs/:id')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Delete D2C OEM job completely with cascade cleanup and realtime notification' })
+  @ApiResponse({ status: 200, description: 'Job deleted successfully' })
+  async deleteJob(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Query('reason') reason?: string,
+  ) {
+    const adminId = getAdminId(user);
+    return this.adminJobsService.deleteJob(id, reason, adminId);
   }
 
   @Patch('jobs/:id/priority')

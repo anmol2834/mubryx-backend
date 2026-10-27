@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { AuthenticatedSocket } from '../interfaces/realtime.interface';
 
 @Injectable()
@@ -12,6 +13,7 @@ export class SocketAuthMiddleware {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
+    private readonly redisService: RedisService,
   ) {}
 
   public use() {
@@ -40,11 +42,35 @@ export class SocketAuthMiddleware {
           return next(new Error('Unauthorized: Invalid token structure'));
         }
 
-        // Verify user account exists and is active in DB
-        const user = await this.prisma.user.findUnique({
-          where: { id: payload.sub },
-          select: { id: true, role: true, roles: true, isActive: true },
-        });
+        // 1. Try high-speed Redis cache lookaside first (prevents DB connection exhaustion on surges)
+        let user: any = null;
+        const cacheKey = `auth:socket:user:${payload.sub}`;
+        if (this.redisService?.isReady()) {
+          try {
+            const cached = await this.redisService.get(cacheKey);
+            if (cached) {
+              user = JSON.parse(cached);
+            }
+          } catch {
+            // Safe fallback to database on cache error
+          }
+        }
+
+        // 2. Fallback to Prisma database lookup if cache miss
+        if (!user) {
+          user = await this.prisma.user.findUnique({
+            where: { id: payload.sub },
+            select: { id: true, role: true, roles: true, isActive: true },
+          });
+
+          if (user && this.redisService?.isReady()) {
+            try {
+              await this.redisService.set(cacheKey, JSON.stringify(user), 60);
+            } catch {
+              // Safe no-op on cache write failure
+            }
+          }
+        }
 
         if (!user || !user.isActive) {
           this.logger.warn(

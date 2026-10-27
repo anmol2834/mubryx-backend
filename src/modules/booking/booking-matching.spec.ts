@@ -29,7 +29,7 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       booking: {
         findUnique: jest.fn(),
         update: jest.fn(),
-        updateMany: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       bookingItem: {
         findUnique: jest.fn(),
@@ -441,6 +441,7 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       };
       prisma.bookingItem.findUnique.mockResolvedValue(mockItemAc);
       prisma.bookingItem.updateMany.mockResolvedValue({ count: 1 });
+      prisma.booking.updateMany.mockResolvedValue({ count: 1 });
 
       // After acceptance, item-ac is ASSIGNED, but item-geyser is still SEARCHING
       prisma.bookingItem.findMany.mockResolvedValue([
@@ -482,9 +483,9 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       );
 
       // Verify booking overall status updated to PARTIALLY_ASSIGNED
-      expect(prisma.booking.update).toHaveBeenCalledWith(
+      expect(prisma.booking.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'booking-1' },
+          where: expect.objectContaining({ id: 'booking-1' }),
           data: expect.objectContaining({
             status: 'PARTIALLY_ASSIGNED',
           }),
@@ -530,6 +531,7 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       };
       prisma.bookingItem.findUnique.mockResolvedValue(mockItemGeyser);
       prisma.bookingItem.updateMany.mockResolvedValue({ count: 1 });
+      prisma.booking.updateMany.mockResolvedValue({ count: 1 });
 
       // All items now assigned
       prisma.bookingItem.findMany.mockResolvedValue([
@@ -550,9 +552,9 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       await assignmentService.acceptBooking('user-tech-geyser', 'item-geyser');
 
       // Verify booking overall status updated to TECHNICIAN_ASSIGNED
-      expect(prisma.booking.update).toHaveBeenCalledWith(
+      expect(prisma.booking.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'booking-1' },
+          where: expect.objectContaining({ id: 'booking-1' }),
           data: expect.objectContaining({
             status: 'TECHNICIAN_ASSIGNED',
           }),

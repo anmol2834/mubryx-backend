@@ -17,6 +17,7 @@ import { NotificationsService } from './notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FirebaseAdminService } from '../../infrastructure/firebase/firebase-admin.service';
 import { SocketRoomManagerService } from '../../realtime/services/socket-room-manager.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { UserRole } from '../../generated/prisma/client';
 
 describe('Incident 1 & 3: Notification Role Isolation and Invariants', () => {
@@ -53,6 +54,14 @@ describe('Incident 1 & 3: Notification Role Isolation and Invariants', () => {
         SocketRoomManagerService,
         { provide: PrismaService, useValue: prisma },
         { provide: FirebaseAdminService, useValue: firebaseAdmin },
+        {
+          provide: RedisService,
+          useValue: {
+            isReady: jest.fn().mockReturnValue(false),
+            get: jest.fn().mockResolvedValue(null),
+            set: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 

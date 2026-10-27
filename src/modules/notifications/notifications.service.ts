@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FirebaseAdminService } from '../../infrastructure/firebase/firebase-admin.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { Expo, ExpoPushMessage } from 'expo-server-sdk';
 import { RegisterDeviceDto } from './dto/register-device.dto';
 import { DeactivateDeviceDto } from './dto/deactivate-device.dto';
@@ -14,6 +15,7 @@ export class NotificationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly firebaseAdmin: FirebaseAdminService,
+    @Optional() private readonly redisService?: RedisService,
   ) {
     this.expo = new Expo({ accessToken: process.env['EXPO_ACCESS_TOKEN'] });
   }
@@ -305,6 +307,23 @@ export class NotificationsService {
    */
   async sendBookingRequest(technicianUserId: string, payload: any) {
     try {
+      // Deduplicate push notification dispatch: prevent duplicate FCM messages within 30s window
+      const dedupIdentifier =
+        payload?.dispatchId ||
+        payload?.bookingItemId ||
+        payload?.bookingId ||
+        payload?.bookingNumber;
+      if (dedupIdentifier && this.redisService?.isReady()) {
+        const dedupKey = `fcm:dedup:request:${technicianUserId}:${dedupIdentifier}`;
+        const isNew = await this.redisService.setNx(dedupKey, '1', 30);
+        if (!isNew) {
+          this.logger.log(
+            `[NotificationsService] Duplicate booking request FCM push suppressed for technician ${technicianUserId} (target=${dedupIdentifier})`,
+          );
+          return;
+        }
+      }
+
       const tokens = await this.prisma.devicePushToken.findMany({
         where: {
           userId: technicianUserId,
@@ -440,6 +459,20 @@ export class NotificationsService {
     targetAppType: 'CUSTOMER' | 'TECHNICIAN' = 'CUSTOMER',
   ) {
     try {
+      const dedupIdentifier = payload?.bookingId
+        ? `${payload.bookingId}:${payload?.status || payload?.type || title}`
+        : null;
+      if (dedupIdentifier && this.redisService?.isReady()) {
+        const dedupKey = `fcm:dedup:update:${targetUserId}:${dedupIdentifier}`;
+        const isNew = await this.redisService.setNx(dedupKey, '1', 15);
+        if (!isNew) {
+          this.logger.log(
+            `[NotificationsService] Duplicate booking update FCM push suppressed for user ${targetUserId} (target=${dedupIdentifier})`,
+          );
+          return;
+        }
+      }
+
       const tokens = await this.prisma.devicePushToken.findMany({
         where: {
           userId: targetUserId,
@@ -529,6 +562,18 @@ export class NotificationsService {
     channelId = 'd2c_service_jobs',
   ): Promise<void> {
     try {
+      const dedupIdentifier = payload?.jobId || payload?.id;
+      if (dedupIdentifier && this.redisService?.isReady()) {
+        const dedupKey = `fcm:dedup:d2c:${technicianUserId}:${dedupIdentifier}:${title}`;
+        const isNew = await this.redisService.setNx(dedupKey, '1', 30);
+        if (!isNew) {
+          this.logger.log(
+            `[NotificationsService] Duplicate D2C FCM push suppressed for technician ${technicianUserId} (job=${dedupIdentifier})`,
+          );
+          return;
+        }
+      }
+
       // Strictly isolate: dispatch D2C notifications ONLY to D2C application push tokens.
       // Under no circumstances send to regular TECHNICIAN or CUSTOMER dashboard device tokens,
       // even if the user has registered with the exact same phone number across both applications.

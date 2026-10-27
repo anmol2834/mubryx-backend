@@ -163,6 +163,16 @@ export class TechniciansService {
   }
 
   async getProfile(userId: string) {
+    const cacheKey = `technician:profile:${userId}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis fallback
+    }
+
     let profile: any = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       include: {
@@ -214,21 +224,24 @@ export class TechniciansService {
       }
     }
 
-    // Use optimized aggregate queries rather than in-memory calculation
+    // Use optimized aggregate queries with Redis cache
     const performance = await this.getPerformance(userId);
 
-    // Fetch Wallet
-    let wallet = await this.prisma.technicianWallet.findUnique({
-      where: { technicianId: profile.id },
-    });
-
+    // Reuse pre-fetched wallet from profile relation; only query or create if absent
+    let wallet = profile.wallet;
     if (!wallet) {
-      wallet = await this.prisma.technicianWallet.create({
-        data: {
-          technicianId: profile.id,
-          availableBalance: 0.0,
-        },
+      wallet = await this.prisma.technicianWallet.findUnique({
+        where: { technicianId: profile.id },
       });
+
+      if (!wallet) {
+        wallet = await this.prisma.technicianWallet.create({
+          data: {
+            technicianId: profile.id,
+            availableBalance: 0.0,
+          },
+        });
+      }
     }
 
     // Fetch Active Jobs and determine highest priority
@@ -290,7 +303,7 @@ export class TechniciansService {
       where: { recipientId: userId, isRead: false },
     });
 
-    return {
+    const result = {
       ...profile,
       profilePhoto: signedProfilePhoto,
       phone: profile.user?.phone,
@@ -310,6 +323,14 @@ export class TechniciansService {
       wallet,
       unreadNotifications,
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 20);
+    } catch {
+      // Non-critical
+    }
+
+    return result;
   }
 
   async getP0Dashboard(userId: string) {
@@ -428,6 +449,16 @@ export class TechniciansService {
   }
 
   async getPerformance(userId: string) {
+    const cacheKey = `technician:performance:${userId}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis fallback
+    }
+
     // Resolve technician profile ID from userId (JWT subject)
     let profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
@@ -599,7 +630,7 @@ export class TechniciansService {
     const averageRating = profile.totalRatings > 0 ? (profile.rating ?? 0) : 0;
     const ratingCount = profile.totalRatings ?? 0;
 
-    return {
+    const result = {
       jobsCompleted,
       thisMonthJobs,
       todayEarnings,
@@ -616,6 +647,14 @@ export class TechniciansService {
         periodEnd: now.toISOString(),
       },
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 45);
+    } catch {
+      // Non-critical
+    }
+
+    return result;
   }
 
   async updateBasicInfo(userId: string, dto: UpdateBasicInfoDto) {
@@ -892,10 +931,12 @@ export class TechniciansService {
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
-    return this.prisma.technicianProfile.update({
+    const updated = await this.prisma.technicianProfile.update({
       where: { userId },
       data: { isOnline },
     });
+    this.redis.del(`technician:profile:${userId}`).catch(() => {});
+    return updated;
   }
 
   async updateLocation(
@@ -905,6 +946,20 @@ export class TechniciansService {
     city?: string,
     state?: string,
   ) {
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
+    ) {
+      throw new BadRequestException('Invalid geographic coordinates supplied');
+    }
+
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       select: { id: true },
@@ -937,6 +992,8 @@ export class TechniciansService {
       cursor?: string;
       sort?: string;
       category?: string;
+      latitude?: number;
+      longitude?: number;
     },
   ) {
     const startTime = Date.now();
@@ -953,6 +1010,34 @@ export class TechniciansService {
       },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    // If live GPS coordinates are provided in query, update profile only if moved significantly (> ~10 meters)
+    if (
+      typeof options?.latitude === 'number' &&
+      typeof options?.longitude === 'number' &&
+      Number.isFinite(options.latitude) &&
+      Number.isFinite(options.longitude) &&
+      options.latitude >= -90 &&
+      options.latitude <= 90 &&
+      options.longitude >= -180 &&
+      options.longitude <= 180 &&
+      !(options.latitude === 0 && options.longitude === 0)
+    ) {
+      const latDiff = Math.abs((profile.latitude || 0) - options.latitude);
+      const lngDiff = Math.abs((profile.longitude || 0) - options.longitude);
+      if (latDiff > 0.0001 || lngDiff > 0.0001) {
+        await this.prisma.technicianProfile.update({
+          where: { id: profile.id },
+          data: {
+            latitude: options.latitude,
+            longitude: options.longitude,
+            lastLocationUpdatedAt: new Date(),
+          },
+        }).catch(() => {});
+      }
+      profile.latitude = options.latitude;
+      profile.longitude = options.longitude;
+    }
 
     // Strict Offline Guard: Do not serve nearby leads to offline technicians
     if (!profile.isOnline) {
@@ -978,6 +1063,22 @@ export class TechniciansService {
       ? Math.round(profile.longitude * 100) / 100
       : 0;
 
+    const techSkills = profile.skills || [];
+    const skillCategoryIds = techSkills.map((s: any) => s.id);
+
+    // Discover eligible open leads matching skills & location (<=25km) asynchronously in background (throttled to once per 15s)
+    if (profile.latitude && profile.longitude) {
+      const lockKey = `lead_discovery:lock:${profile.id}`;
+      this.redis.get(lockKey).then((hasLock) => {
+        if (!hasLock) {
+          this.redis.set(lockKey, '1', 15).catch(() => {});
+          this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
+            (err) => this.logger.warn(`Lead discovery non-critical error: ${err.message}`),
+          );
+        }
+      }).catch(() => {});
+    }
+
     const cacheKey = `nearby:${profile.id}:${roundedLat}:${roundedLng}:${sort}:${category || 'all'}:${limit}:${cursor || '0'}`;
 
     try {
@@ -989,22 +1090,20 @@ export class TechniciansService {
       // Ignore Redis read errors
     }
 
-    const techSkills = profile.skills || [];
-    const skillCategoryIds = techSkills.map((s: any) => s.id);
 
-    // Discover eligible open leads matching skills & location (city & <=30km) before query
-    if (profile.latitude && profile.longitude) {
-      await this.runBackgroundLeadDiscovery(profile, skillCategoryIds).catch(
-        (err) => this.logger.warn(`Lead discovery non-critical error: ${err.message}`),
-      );
-    }
-
+    const now = new Date();
     const whereCondition: any = {
       technicianId: profile.id,
-      status: 'OFFERED',
+      status: { in: ['OFFERED', 'VIEWED', 'REJECTED'] },
+      expiresAt: { gt: now },
       booking: {
         status: {
           in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'],
+        },
+      },
+      bookingItem: {
+        status: {
+          in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'],
         },
       },
     };
@@ -1198,31 +1297,36 @@ export class TechniciansService {
     skillCategoryIds: string[],
   ) {
     try {
-      const cityFilter = profile.currentCity
-        ? {
-            OR: [
-              {
-                snapshotCity: {
-                  contains: profile.currentCity.trim(),
-                  mode: 'insensitive' as const,
-                },
-              },
-              {
-                snapshotCity: {
-                  equals: profile.currentCity.trim(),
-                  mode: 'insensitive' as const,
-                },
-              },
-            ],
-          }
-        : {};
+      if (
+        typeof profile.latitude !== 'number' ||
+        typeof profile.longitude !== 'number' ||
+        !Number.isFinite(profile.latitude) ||
+        !Number.isFinite(profile.longitude) ||
+        (profile.latitude === 0 && profile.longitude === 0)
+      ) {
+        return;
+      }
+
+      const RADIUS_KM = 25.0; // Strictly 25.0 km radius
+      const lat0 = profile.latitude;
+      const lng0 = profile.longitude;
+      const deltaLat = RADIUS_KM / 110.574;
+      const radLat = (lat0 * Math.PI) / 180;
+      const cosLat = Math.cos(radLat);
+      const safeCos = Math.abs(cosLat) > 0.01 ? Math.abs(cosLat) : 1;
+      const deltaLng = RADIUS_KM / (111.32 * safeCos);
 
       const openBookings = await this.prisma.booking.findMany({
         where: {
           status: 'TECHNICIAN_SEARCHING',
-          serviceLatitude: { not: null },
-          serviceLongitude: { not: null },
-          ...cityFilter,
+          serviceLatitude: {
+            gte: lat0 - deltaLat,
+            lte: lat0 + deltaLat,
+          },
+          serviceLongitude: {
+            gte: lng0 - deltaLng,
+            lte: lng0 + deltaLng,
+          },
           ...(skillCategoryIds.length > 0
             ? {
                 items: {
@@ -1240,20 +1344,10 @@ export class TechniciansService {
         },
       });
 
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const expiresAt = new Date(Date.now() + 900 * 1000); // 15 minutes offer window
 
       for (const booking of openBookings) {
-        // Strict Tier 1: City Boundary Check
-        if (profile.currentCity) {
-          if (
-            !booking.snapshotCity ||
-            !isCityMatch(profile.currentCity, booking.snapshotCity)
-          ) {
-            continue;
-          }
-        }
-
-        // Strict Tier 2: Proximity Check (<= 30km)
+        // Exact Geodesic Radius Check (Haversine <= 25.0 km)
         const distance = calculateHaversineDistanceKm(
           booking.serviceLatitude,
           booking.serviceLongitude,
@@ -1261,9 +1355,10 @@ export class TechniciansService {
           profile.longitude,
         );
 
-        if (distance > 30) {
+        if (distance > RADIUS_KM || !Number.isFinite(distance)) {
           continue;
         }
+
         const matchingItems = booking.items.filter((item) => {
           const isUnassigned =
             item.status === 'PENDING_MATCHING' ||
@@ -1285,9 +1380,9 @@ export class TechniciansService {
             },
             update: {
               status: 'OFFERED',
+              expiresAt,
               distanceKm: Number(distance.toFixed(1)),
               bookingId: booking.id,
-              expiresAt,
             },
             create: {
               bookingId: booking.id,
@@ -1306,6 +1401,7 @@ export class TechniciansService {
       );
     }
   }
+
 
   async getNotifications(userId: string, scope?: string) {
     // 1. Proactively auto-clean stale incoming booking notifications

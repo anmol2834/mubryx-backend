@@ -70,10 +70,11 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const msgText = encodeURIComponent(finalMsg);
 
     const cleanDigits = phone.replace(/\D/g, '').slice(-10);
-    const targetMobile = `91${cleanDigits}`;
+    // Indian telecom operators expect 10-digit mobile or accept both EntityID/PEID and TemplateID/DLT_TE_ID
+    const targetMobile = cleanDigits;
     // SMSType=1 is Transactional / OTP route (SMSType=2 is promotional and gets scrubbed/blocked)
     const smsType = this.config.get<string>('SHREESMS_TYPE') || '1';
-    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=${smsType}&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}`;
+    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=${smsType}&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}&PEID=${this.entityId}&DLT_TE_ID=${templateId}`;
 
     this.logger.log(
       `Dispatching ShreeSMS API request for phone +${targetMobile} (TemplateID: ${templateId})...`,

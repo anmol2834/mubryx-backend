@@ -96,129 +96,170 @@ export class AssignmentService {
       );
     }
 
+    if (dispatch.expiresAt && dispatch.expiresAt < new Date()) {
+      throw new ConflictException('This offer has expired');
+    }
+
     const bookingItemId = dispatch.bookingItemId;
     const bookingId = dispatch.bookingId;
 
     // Atomic transaction for assigning the specific item
-    const { updatedBooking, bookingItem } = await this.prisma.$transaction(
-      async (tx) => {
-        // 1. Lock the booking item and verify availability
-        const item = await tx.bookingItem.findUnique({
-          where: { id: bookingItemId },
-          include: { booking: true },
-        });
+    let updatedBooking: any;
+    let bookingItem: any;
+    try {
+      const result = await this.prisma.$transaction(
+        async (tx) => {
+          // 1. Lock the booking item and verify availability
+          const item = await tx.bookingItem.findUnique({
+            where: { id: bookingItemId },
+            include: { booking: true },
+          });
 
-        if (
-          !item ||
-          (item.status !== 'TECHNICIAN_SEARCHING' &&
-            item.status !== 'PENDING_MATCHING')
-        ) {
-          throw new ConflictException(
-            'This service item is no longer available',
+          if (
+            !item ||
+            (item.status !== 'TECHNICIAN_SEARCHING' &&
+              item.status !== 'PENDING_MATCHING')
+          ) {
+            throw new ConflictException(
+              'This service item is no longer available',
+            );
+          }
+
+          // Validate eligibility (20% of item line total)
+          const eligibilityAmount = item.lineTotal * 0.2;
+          await this.walletService.validateEligibility(
+            technician.id,
+            eligibilityAmount,
+            tx,
           );
-        }
 
-        // Validate eligibility (20% of item line total)
-        const eligibilityAmount = item.lineTotal * 0.2;
-        await this.walletService.validateEligibility(
-          technician.id,
-          eligibilityAmount,
-          tx,
-        );
+          // 2. Atomically claim the dispatch offer — only one technician can transition
+          //    the dispatch from OFFERED → ACCEPTED. If count = 0, another technician won.
+          const dispatchClaimed = await tx.bookingDispatch.updateMany({
+            where: { id: dispatch.id, status: 'OFFERED' },
+            data: { status: 'ACCEPTED', respondedAt: new Date() },
+          });
 
-        // 2. Atomically claim the dispatch offer — only one technician can transition
-        //    the dispatch from OFFERED → ACCEPTED. If count = 0, another technician won.
-        const dispatchClaimed = await tx.bookingDispatch.updateMany({
-          where: { id: dispatch.id, status: 'OFFERED' },
-          data: { status: 'ACCEPTED', respondedAt: new Date() },
-        });
+          if (!dispatchClaimed || dispatchClaimed.count === 0) {
+            throw new ConflictException(
+              'This offer has already been accepted or has expired',
+            );
+          }
 
-        if (!dispatchClaimed || dispatchClaimed.count === 0) {
-          throw new ConflictException(
-            'This offer has already been accepted or has expired',
-          );
-        }
-
-        // 3. Update booking item status and assigned technician
-        const updatedCount = await tx.bookingItem.updateMany({
-          where: { id: bookingItemId, status: item.status },
-          data: {
-            status: 'TECHNICIAN_ASSIGNED',
-            technicianId: technician.id,
-            assignedAt: new Date(),
-            acceptedAt: new Date(),
-          },
-        });
-
-        if (!updatedCount || updatedCount.count === 0) {
-          throw new ConflictException(
-            'Service item was accepted by another technician',
-          );
-        }
-
-        // 4. Mark all other dispatches for this booking item as SUPERSEDED
-        await tx.bookingDispatch.updateMany({
-          where: {
-            bookingItemId,
-            id: { not: dispatch.id },
-            status: 'OFFERED',
-          },
-          data: {
-            status: 'SUPERSEDED',
-          },
-        });
-
-        // 5. Evaluate overall booking status across all items
-        const allItems = await tx.bookingItem.findMany({
-          where: { bookingId },
-        });
-
-        const unassignedRemaining = allItems.some(
-          (i) =>
-            i.id !== bookingItemId &&
-            (i.status === 'PENDING_MATCHING' ||
-              i.status === 'TECHNICIAN_SEARCHING'),
-        );
-
-        const newBookingStatus = unassignedRemaining
-          ? 'PARTIALLY_ASSIGNED'
-          : 'TECHNICIAN_ASSIGNED';
-
-        await tx.booking.update({
-          where: { id: bookingId },
-          data: {
-            status: newBookingStatus,
-            technicianId: technician.id,
-            assignedAt: new Date(),
-            acceptedAt: new Date(),
-          },
-        });
-
-        // 6. Record in status history
-        await tx.bookingStatusHistory.create({
-          data: {
-            bookingId,
-            fromStatus: item.booking.status,
-            toStatus: newBookingStatus,
-            changedBy: userId,
-            changedByType: 'TECHNICIAN',
-            reason: `Technician accepted service: ${item.serviceTitleSnapshot}`,
-            metadata: {
-              bookingItemId,
-              serviceTitle: item.serviceTitleSnapshot,
-              overallStatus: newBookingStatus,
+          // 3. Update booking item status and assigned technician
+          const updatedCount = await tx.bookingItem.updateMany({
+            where: { id: bookingItemId, status: item.status },
+            data: {
+              status: 'TECHNICIAN_ASSIGNED',
+              technicianId: technician.id,
+              assignedAt: new Date(),
+              acceptedAt: new Date(),
             },
-          },
-        });
+          });
 
-        const updated = await tx.booking.findUnique({
-          where: { id: bookingId },
-          include: { items: true },
-        });
+          if (!updatedCount || updatedCount.count === 0) {
+            throw new ConflictException(
+              'Service item was accepted by another technician',
+            );
+          }
 
-        return { updatedBooking: updated, bookingItem: item };
-      },
-    );
+          // 4. Mark all other dispatches for this booking item as SUPERSEDED
+          await tx.bookingDispatch.updateMany({
+            where: {
+              bookingItemId,
+              id: { not: dispatch.id },
+              status: { in: ['OFFERED', 'VIEWED', 'REJECTED'] },
+            },
+            data: {
+              status: 'SUPERSEDED',
+            },
+          });
+
+          // 5. Evaluate overall booking status across all items
+          const allItems = await tx.bookingItem.findMany({
+            where: { bookingId },
+          });
+
+          const unassignedRemaining = allItems.some(
+            (i) =>
+              i.id !== bookingItemId &&
+              (i.status === 'PENDING_MATCHING' ||
+                i.status === 'TECHNICIAN_SEARCHING'),
+          );
+
+          const newBookingStatus = unassignedRemaining
+            ? 'PARTIALLY_ASSIGNED'
+            : 'TECHNICIAN_ASSIGNED';
+
+          const bookingUpdate = await tx.booking.updateMany({
+            where: {
+              id: bookingId,
+              status: {
+                in: [
+                  'PENDING_MATCHING',
+                  'TECHNICIAN_SEARCHING',
+                  'PARTIALLY_ASSIGNED',
+                ],
+              },
+            },
+            data: {
+              status: newBookingStatus,
+              technicianId: technician.id,
+              assignedAt: new Date(),
+              acceptedAt: new Date(),
+            },
+          });
+
+          if (!bookingUpdate || bookingUpdate.count === 0) {
+            throw new ConflictException(
+              'Booking is no longer available for assignment or was cancelled.',
+            );
+          }
+
+          // 6. Record in status history
+          await tx.bookingStatusHistory.create({
+            data: {
+              bookingId,
+              fromStatus: item.booking.status,
+              toStatus: newBookingStatus,
+              changedBy: userId,
+              changedByType: 'TECHNICIAN',
+              reason: `Technician accepted service: ${item.serviceTitleSnapshot}`,
+              metadata: {
+                bookingItemId,
+                serviceTitle: item.serviceTitleSnapshot,
+                overallStatus: newBookingStatus,
+              },
+            },
+          });
+
+          const updated = await tx.booking.findUnique({
+            where: { id: bookingId },
+            include: { items: true },
+          });
+
+          return { updatedBooking: updated, bookingItem: item };
+        },
+      );
+      updatedBooking = result.updatedBooking;
+      bookingItem = result.bookingItem;
+    } catch (err: any) {
+      if (err instanceof ConflictException) throw err;
+      if (
+        err?.code === 'P2034' ||
+        err?.code === 'P2028' ||
+        err?.code === 'P2002' ||
+        err?.message?.includes('deadlock') ||
+        err?.message?.includes('could not serialize') ||
+        err?.message?.includes('concurrent update') ||
+        err?.message?.includes('write conflict')
+      ) {
+        throw new ConflictException(
+          'This service item was accepted by another technician or is no longer available.',
+        );
+      }
+      throw err;
+    }
 
     this.logger.log(
       `[AssignmentService] BookingItem ${bookingItemId} on booking ${bookingId} successfully assigned to ${technician.id}`,
@@ -233,33 +274,45 @@ export class AssignmentService {
         });
 
         for (const d of allItemDispatches) {
-          if (d.technician?.user?.id) {
+          if (d.technician?.user?.id && d.status !== 'ACCEPTED') {
+            const removalPayload = {
+              bookingId,
+              bookingItemId,
+              reason: 'ASSIGNED_TO_OTHER',
+            };
+
             this.realtimeService.emitToTechnician(
               d.technician.user.id,
               'booking:no-longer-available',
-              {
-                bookingId,
-                bookingItemId,
-                reason:
-                  d.status === 'ACCEPTED'
-                    ? 'ACCEPTED_BY_YOU'
-                    : 'ASSIGNED_TO_OTHER',
-              },
+              removalPayload,
+            );
+            this.realtimeService.emitToTechnician(
+              d.technician.id,
+              'booking:no-longer-available',
+              removalPayload,
+            );
+            this.realtimeService.emitToTechnician(
+              d.technician.user.id,
+              'booking:removed',
+              removalPayload,
+            );
+            this.realtimeService.emitToTechnician(
+              d.technician.id,
+              'booking:removed',
+              removalPayload,
             );
 
-            if (d.status !== 'ACCEPTED') {
-              this.notificationsService.sendBookingUpdate(
-                d.technician.user.id,
-                'Service Assigned',
-                `Service "${bookingItem.serviceTitleSnapshot}" has been assigned to another technician.`,
-                {
-                  type: 'booking:no-longer-available',
-                  bookingId,
-                  bookingItemId,
-                },
-                'TECHNICIAN',
-              );
-            }
+            this.notificationsService.sendBookingUpdate(
+              d.technician.user.id,
+              'Service Assigned',
+              `Service "${bookingItem.serviceTitleSnapshot}" has been assigned to another technician.`,
+              {
+                type: 'booking:no-longer-available',
+                bookingId,
+                bookingItemId,
+              },
+              'TECHNICIAN',
+            );
           }
         }
 
@@ -279,6 +332,12 @@ export class AssignmentService {
             await this.prisma.notification
               .delete({ where: { id: n.id } })
               .catch(() => null);
+
+            this.realtimeService.emitToTechnician(
+              n.recipientId,
+              'notification:removed',
+              { notificationId: n.id, bookingId, bookingItemId },
+            );
           }
         }
       } catch (asyncErr) {

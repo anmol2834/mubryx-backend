@@ -306,7 +306,10 @@ export class TechniciansController {
       cursor: query.cursor,
       sort: query.sort,
       category: query.category,
+      latitude: query.latitude,
+      longitude: query.longitude,
     });
+
   }
 
   @ApiBearerAuth()

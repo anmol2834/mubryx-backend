@@ -71,6 +71,16 @@ export class ReviewsService {
       );
     }
 
+    if (
+      !['SERVICE_STARTED', 'SERVICE_COMPLETED', 'COMPLETED'].includes(
+        booking.status,
+      )
+    ) {
+      throw new ConflictException(
+        `Cannot submit a review for a booking in status: ${booking.status}. Service must be started or completed.`,
+      );
+    }
+
     // Validation: Minimum text length rule
     const trimmedComment = dto.comment ? dto.comment.trim() : '';
     const isSuggestionUsed = Boolean(
@@ -250,34 +260,19 @@ export class ReviewsService {
     );
 
     if (customerId) {
-      this.realtimeService.emitToCustomer(
-        customerId,
-        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
-        realTimePayload,
-      );
-      this.realtimeService.emitToUser(
-        customerId,
-        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
-        realTimePayload,
-      );
       this.redis.del(`booking:customer:${customerId}:all`).catch(() => {});
       this.redis.del(`booking:customer:${customerId}:upcoming`).catch(() => {});
       this.redis.del(`booking:customer:${customerId}:completed`).catch(() => {});
     }
 
-    if (technicianId) {
-      this.realtimeService.emitToTechnician(
-        technicianId,
+    const techUserId =
+      booking.technician?.user?.id || (booking.technician as any)?.userId;
+    if (techUserId) {
+      this.realtimeService.emitToUser(
+        techUserId,
         REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
         realTimePayload,
       );
-      if (booking.technician?.user?.id || (booking.technician as any)?.userId) {
-        this.realtimeService.emitToUser(
-          booking.technician.user?.id || (booking.technician as any)?.userId,
-          REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
-          realTimePayload,
-        );
-      }
     }
 
     // Clean up review requested cache key and technician job detail cache

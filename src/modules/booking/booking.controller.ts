@@ -5,6 +5,7 @@ import {
   Body,
   Param,
   Query,
+  Res,
   UseGuards,
   HttpCode,
   HttpStatus,
@@ -16,6 +17,7 @@ import { CreateBookingDto } from './dto/create-booking.dto';
 import { CancelBookingDto } from './dto/cancel-booking.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Public } from '../../common/decorators/public.decorator';
 
 function getCustomerId(user: any): string {
   const id = user?.userId || user?.sub || user?.id;
@@ -86,6 +88,23 @@ export class BookingController {
   async getBookingById(@CurrentUser() user: any, @Param('id') id: string) {
     const customerId = getCustomerId(user);
     return this.bookingService.getBookingById(customerId, id);
+  }
+
+  /**
+   * GET /bookings/:id/invoice
+   * Public invoice stream and download endpoint.
+   * Directly delivers the legal tax PDF to any browser or device.
+   */
+  @Public()
+  @Get(':id/invoice')
+  async downloadInvoice(@Param('id') id: string, @Res() res: any) {
+    return this.bookingService.streamInvoice(id, res);
+  }
+
+  @Public()
+  @Get(':id/invoice/download')
+  async downloadInvoiceAlias(@Param('id') id: string, @Res() res: any) {
+    return this.bookingService.streamInvoice(id, res);
   }
 
   /**

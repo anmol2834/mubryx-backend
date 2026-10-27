@@ -4,13 +4,17 @@ import {
   AuthenticatedUser,
 } from '../interfaces/realtime.interface';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../infrastructure/redis/redis.service';
 import { UserRole } from '../../generated/prisma/client';
 
 @Injectable()
 export class SocketRoomManagerService {
   private readonly logger = new Logger(SocketRoomManagerService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redisService: RedisService,
+  ) {}
 
   // ─── Room Naming Conventions ────────────────────────────────────────────────
 
@@ -80,12 +84,27 @@ export class SocketRoomManagerService {
       roomsToJoin.push(this.getRoleRoom(UserRole.TECHNICIAN));
       roomsToJoin.push(this.getTechnicianRoom(user.userId));
       try {
-        const profile = await this.prisma.technicianProfile.findUnique({
-          where: { userId: user.userId },
-          select: { id: true },
-        });
-        if (profile?.id) {
-          roomsToJoin.push(this.getTechnicianRoom(profile.id));
+        let profileId: string | null = null;
+        const techCacheKey = `auth:socket:tech_profile:${user.userId}`;
+        if (this.redisService?.isReady()) {
+          profileId = await this.redisService.get(techCacheKey);
+        }
+
+        if (!profileId) {
+          const profile = await this.prisma.technicianProfile.findUnique({
+            where: { userId: user.userId },
+            select: { id: true },
+          });
+          if (profile?.id) {
+            profileId = profile.id;
+            if (this.redisService?.isReady()) {
+              await this.redisService.set(techCacheKey, profileId, 120);
+            }
+          }
+        }
+
+        if (profileId) {
+          roomsToJoin.push(this.getTechnicianRoom(profileId));
         }
       } catch (err) {
         this.logger.warn(
@@ -98,12 +117,27 @@ export class SocketRoomManagerService {
     if (isExplicitD2c || (!isExplicitCustomer && !isExplicitTechnician && userRoles.includes(UserRole.D2C_TECHNICIAN))) {
       roomsToJoin.push(`d2c:user:${user.userId}`);
       try {
-        const d2cProfile = await this.prisma.d2cTechnicianProfile.findUnique({
-          where: { userId: user.userId },
-          select: { id: true },
-        });
-        if (d2cProfile?.id) {
-          roomsToJoin.push(`d2c:technician:${d2cProfile.id}`);
+        let d2cProfileId: string | null = null;
+        const d2cCacheKey = `auth:socket:d2c_profile:${user.userId}`;
+        if (this.redisService?.isReady()) {
+          d2cProfileId = await this.redisService.get(d2cCacheKey);
+        }
+
+        if (!d2cProfileId) {
+          const d2cProfile = await this.prisma.d2cTechnicianProfile.findUnique({
+            where: { userId: user.userId },
+            select: { id: true },
+          });
+          if (d2cProfile?.id) {
+            d2cProfileId = d2cProfile.id;
+            if (this.redisService?.isReady()) {
+              await this.redisService.set(d2cCacheKey, d2cProfileId, 120);
+            }
+          }
+        }
+
+        if (d2cProfileId) {
+          roomsToJoin.push(`d2c:technician:${d2cProfileId}`);
         }
       } catch (err) {
         this.logger.warn(

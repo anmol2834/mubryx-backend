@@ -111,6 +111,11 @@ export class TechnicianBookingService {
       );
       return {
         ...booking,
+        otp: null, // Strictly hidden from technicians
+        happyCode:
+          booking.status === 'SERVICE_COMPLETED' || booking.status === 'COMPLETED'
+            ? booking.happyCode
+            : null,
         distanceKm,
       };
     });
@@ -194,12 +199,12 @@ export class TechnicianBookingService {
       .catch(() => null);
     const hasReviewed = Boolean(booking.review);
     const canSeeHappyCode =
-      hasReviewed ||
       booking.status === 'SERVICE_COMPLETED' ||
       booking.status === 'COMPLETED';
 
     const enrichedBooking = {
       ...booking,
+      otp: null, // Strictly hidden from technicians; customer must verbally provide it
       happyCode: canSeeHappyCode ? booking.happyCode : null,
       reviewRequested: Boolean(isReviewReq === 'true'),
       isReviewSubmitted: hasReviewed,
@@ -304,12 +309,46 @@ export class TechnicianBookingService {
       throw new ForbiddenException('You do not have access to this booking');
     }
 
-    // Idempotency: if already in the target status, just return the booking
+    // Terminal state protection: cannot transition already completed or cancelled bookings
+    if (
+      booking.status === 'SERVICE_COMPLETED' ||
+      booking.status === 'COMPLETED' ||
+      booking.status === 'CANCELLED'
+    ) {
+      throw new ConflictException(
+        `Cannot transition booking in terminal status: ${booking.status}`,
+      );
+    }
+
+    // Idempotency: if already in the target status (for in-flight transitions), just return the booking
     if (booking.status === nextStatus) {
       return booking;
     }
 
+    const VALID_TECHNICIAN_TRANSITIONS: Record<string, string[]> = {
+      TECHNICIAN_ASSIGNED: ['TECHNICIAN_ON_THE_WAY', 'CANCELLED'],
+      TECHNICIAN_ACCEPTED: ['TECHNICIAN_ON_THE_WAY', 'CANCELLED'],
+      TECHNICIAN_ON_THE_WAY: ['TECHNICIAN_ARRIVED', 'CANCELLED'],
+      TECHNICIAN_ARRIVED: ['SERVICE_STARTED', 'CANCELLED'],
+      SERVICE_STARTED: ['SERVICE_COMPLETED', 'COMPLETED'],
+      SERVICE_COMPLETED: [],
+      COMPLETED: [],
+      CANCELLED: [],
+    };
+
+    const allowedNext = VALID_TECHNICIAN_TRANSITIONS[booking.status];
+    if (!allowedNext || !allowedNext.includes(nextStatus)) {
+      throw new ConflictException(
+        `Invalid status transition from ${booking.status} to ${nextStatus}. Operations must follow the authorized lifecycle sequence.`,
+      );
+    }
+
     if (nextStatus === 'SERVICE_STARTED') {
+      if (booking.status !== 'TECHNICIAN_ARRIVED') {
+        throw new ConflictException(
+          'Technician must mark arrival before starting service',
+        );
+      }
       if (!otp) {
         throw new BadRequestException('OTP is required to start service');
       }
@@ -322,6 +361,21 @@ export class TechnicianBookingService {
     }
 
     if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
+      if (booking.status !== 'SERVICE_STARTED') {
+        throw new ConflictException(
+          'Service must be started before it can be completed',
+        );
+      }
+      const hasReview =
+        Boolean((booking as any).review) ||
+        Boolean(
+          await this.prisma.review.findUnique({ where: { bookingId } }),
+        );
+      if (!hasReview) {
+        throw new BadRequestException(
+          'Customer has not submitted a review yet. The Happy Code will be generated after customer submits their review.',
+        );
+      }
       if (!booking.happyCode) {
         throw new BadRequestException(
           'Customer has not submitted a review yet. The Happy Code will be generated after customer submits their review.',
@@ -339,87 +393,111 @@ export class TechnicianBookingService {
       }
     }
 
-    const updatedBooking = await this.prisma.$transaction(async (tx) => {
-      const updatedCount = await tx.booking.updateMany({
-        where: { id: bookingId, status: booking.status },
-        data: {
-          status: nextStatus,
-          ...(nextStatus === 'SERVICE_STARTED'
-            ? { startedAt: new Date() }
-            : {}),
-          ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED'
-            ? { completedAt: new Date() }
-            : {}),
-        },
-      });
-
-      if (!updatedCount || updatedCount.count === 0) {
-        const checkBooking = await tx.booking.findUnique({
-          where: { id: bookingId },
+    const updatedBooking = await this.prisma.$transaction(
+      async (tx) => {
+        const updatedCount = await tx.booking.updateMany({
+          where: { id: bookingId, status: booking.status },
+          data: {
+            status: nextStatus,
+            ...(nextStatus === 'SERVICE_STARTED'
+              ? { startedAt: new Date() }
+              : {}),
+            ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED'
+              ? { completedAt: new Date() }
+              : {}),
+          },
         });
-        if (checkBooking && checkBooking.status === nextStatus) {
-          return checkBooking;
+
+        if (!updatedCount || updatedCount.count === 0) {
+          const checkBooking = await tx.booking.findUnique({
+            where: { id: bookingId },
+          });
+          if (checkBooking && checkBooking.status === nextStatus) {
+            return checkBooking;
+          }
+          throw new ConflictException(
+            'Booking status was already changed by another request',
+          );
         }
-        throw new ConflictException(
-          'Booking status was already changed by another request',
-        );
-      }
 
-      const b = await tx.booking.findUnique({ where: { id: bookingId } });
-      if (!b) throw new ConflictException('Booking not found after update');
+        // Synchronize booking items assigned to this technician
+        if (tx.bookingItem) {
+          await tx.bookingItem.updateMany({
+            where: { bookingId, technicianId: technician.id },
+            data: {
+              status: nextStatus as any,
+              ...(nextStatus === 'SERVICE_STARTED' ? { startedAt: new Date() } : {}),
+              ...(nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED'
+                ? { completedAt: new Date() }
+                : {}),
+            },
+          });
+        }
 
-      // Handle Financial Settlement Atomically
-      if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
-        // We must fetch spare parts for accurate calculation.
-        const fullBooking = await tx.booking.findUnique({
-          where: { id: bookingId },
-          include: { spareParts: true },
+        const b = await tx.booking.findUnique({ where: { id: bookingId } });
+        if (!b) throw new ConflictException('Booking not found after update');
+
+        // Handle Financial Settlement Atomically
+        if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
+          // We must fetch spare parts for accurate calculation.
+          const fullBooking = await tx.booking.findUnique({
+            where: { id: bookingId },
+            include: { spareParts: true },
+          });
+
+          const sparePartsTotal =
+            fullBooking?.spareParts.reduce(
+              (sum, part) => sum + part.unitPrice * part.quantity,
+              0,
+            ) || 0;
+          const commissionableAmount = b.subtotal + sparePartsTotal;
+
+          const companyCommission =
+            Math.round(commissionableAmount * 0.2 * 100) / 100;
+          const technicianEarnings =
+            Math.round((commissionableAmount - companyCommission) * 100) / 100;
+
+          // Add technician earnings directly to available balance
+          await this.walletService.addEarning(
+            technician.id,
+            technicianEarnings,
+            bookingId,
+            tx,
+          );
+
+          // Save GST (tax) and company commission to the Admin Wallet separately
+          await this.walletService.addAdminSettlement(
+            companyCommission,
+            b.tax,
+            bookingId,
+            tx,
+          );
+        }
+
+        await tx.bookingStatusHistory.create({
+          data: {
+            bookingId,
+            fromStatus: booking.status,
+            toStatus: nextStatus,
+            changedBy: userId,
+            changedByType: 'TECHNICIAN',
+            reason: `Technician updated status to ${nextStatus}`,
+          },
         });
 
-        const sparePartsTotal =
-          fullBooking?.spareParts.reduce(
-            (sum, part) => sum + part.unitPrice * part.quantity,
-            0,
-          ) || 0;
-        const commissionableAmount = b.subtotal + sparePartsTotal;
-
-        const companyCommission =
-          Math.round(commissionableAmount * 0.2 * 100) / 100;
-        const technicianEarnings =
-          Math.round((commissionableAmount - companyCommission) * 100) / 100;
-
-        // Add technician earnings directly to available balance
-        await this.walletService.addEarning(
-          technician.id,
-          technicianEarnings,
-          bookingId,
-          tx,
-        );
-
-        // Save GST (tax) and company commission to the Admin Wallet separately
-        await this.walletService.addAdminSettlement(
-          companyCommission,
-          b.tax,
-          bookingId,
-          tx,
-        );
-      }
-
-      await tx.bookingStatusHistory.create({
-        data: {
-          bookingId,
-          fromStatus: booking.status,
-          toStatus: nextStatus,
-          changedBy: userId,
-          changedByType: 'TECHNICIAN',
-          reason: `Technician updated status to ${nextStatus}`,
-        },
-      });
-
-      return b;
-    });
+        return b;
+      },
+      { maxWait: 10000, timeout: 30000 },
+    );
 
     this.redis.del(`booking:tech-detail:${bookingId}`).catch(() => {});
+    this.redis.del(`technician:profile:${userId}`).catch(() => {});
+    this.redis.del(`technician:performance:${userId}`).catch(() => {});
+    if (booking.customerId) {
+      this.redis.del(`booking:customer:${booking.customerId}:all`).catch(() => {});
+      this.redis.del(`booking:customer:${booking.customerId}:upcoming`).catch(() => {});
+      this.redis.del(`booking:customer:${booking.customerId}:completed`).catch(() => {});
+    }
 
     // Auto-generate legal PDF invoice asynchronously via BullMQ on service completion
     if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
@@ -445,21 +523,50 @@ export class TechnicianBookingService {
     }
 
     let signedInvoiceUrl = (updatedBooking as any)?.invoiceUrl || null;
+    const isInvoiceEligible = [
+      'SERVICE_COMPLETED',
+      'PAYMENT_PENDING',
+      'COMPLETED',
+    ].includes(nextStatus);
+
     if (signedInvoiceUrl) {
-      try {
-        signedInvoiceUrl = await this.storageProvider.getSignedUrl(
-          signedInvoiceUrl,
-          604800,
-        );
-      } catch {
-        // keep original
+      if (
+        signedInvoiceUrl.includes('/public/uploads/') ||
+        signedInvoiceUrl.startsWith('/public/')
+      ) {
+        signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+      } else if (!signedInvoiceUrl.startsWith('http')) {
+        try {
+          signedInvoiceUrl = await this.storageProvider.getSignedUrl(
+            signedInvoiceUrl,
+            604800,
+          );
+        } catch {
+          signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+        }
       }
+    } else if (isInvoiceEligible) {
+      signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
     }
 
     const canExposeHappyCode =
-      Boolean((booking as any).review) ||
       nextStatus === 'SERVICE_COMPLETED' ||
       nextStatus === 'COMPLETED';
+
+    const isServiceFinished = [
+      'SERVICE_COMPLETED',
+      'PAYMENT_PENDING',
+      'COMPLETED',
+      'CANCELLED',
+      'FAILED',
+    ].includes(nextStatus);
+
+    const techBroadcastPhone = isServiceFinished
+      ? null
+      : (technician as any).contact ||
+        technician.user?.phone ||
+        (technician as any).phone ||
+        null;
 
     const eventPayload = {
       bookingId,
@@ -468,7 +575,7 @@ export class TechnicianBookingService {
       technicianId: technician.id,
       status: nextStatus,
       previousStatus: booking.status,
-      otp: updatedBooking.otp ?? booking.otp ?? null,
+      otp: null, // Strictly redact OTP from status update broadcasts
       happyCode: canExposeHappyCode
         ? (updatedBooking.happyCode ?? booking.happyCode ?? null)
         : null,
@@ -480,11 +587,7 @@ export class TechnicianBookingService {
         name: techName,
         photo: signedPhoto,
         profilePhoto: signedPhoto,
-        phone:
-          (technician as any).contact ||
-          technician.user?.phone ||
-          (technician as any).phone ||
-          null,
+        phone: techBroadcastPhone,
         rating: technician.rating ? String(technician.rating) : '4.9',
         completedJobs: technician.totalRatings || 42,
         distance: '2.5 km',
@@ -493,11 +596,7 @@ export class TechnicianBookingService {
       technician: {
         id: technician.id,
         fullName: techName,
-        phone:
-          (technician as any).contact ||
-          technician.user?.phone ||
-          (technician as any).phone ||
-          null,
+        phone: techBroadcastPhone,
         profilePhoto: signedPhoto,
       },
       updatedAt: new Date().toISOString(),
@@ -677,7 +776,7 @@ export class TechnicianBookingService {
       customerId: booking.customerId,
       technicianId: technician.id,
       status: booking.status,
-      otp: booking.otp ?? null,
+      otp: null, // Strictly redact OTP from review request broadcasts
       happyCode: null, // Happy Code is strictly revealed only after customer submits review
       reviewRequested: true,
       serviceTitle: booking.items[0]?.serviceTitleSnapshot || 'Service',
@@ -756,14 +855,14 @@ export class TechnicianBookingService {
       );
     }
 
-    if (booking.happyCode) {
-      return { happyCode: booking.happyCode }; // Return existing if already generated
-    }
-
     if (!booking.review) {
       throw new BadRequestException(
         'Customer has not submitted a review yet. Happy Code is generated automatically once customer submits a review.',
       );
+    }
+
+    if (booking.happyCode) {
+      return { happyCode: booking.happyCode }; // Return existing if already generated
     }
 
     const happyCode = crypto.randomInt(1000, 10000).toString();

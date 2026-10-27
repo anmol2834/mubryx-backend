@@ -157,6 +157,12 @@ export class WasabiStorageProvider implements StorageProvider {
 
   async getSignedUrl(key: string, expiresInSeconds = 3600): Promise<string> {
     if (!key) return key;
+
+    // Local mirror storage paths should never be presigned against Wasabi
+    if (key.startsWith('/public/') || key.startsWith('public/')) {
+      return key.startsWith('/') ? key : `/${key}`;
+    }
+
     if (key.startsWith('http://') || key.startsWith('https://')) {
       if (!key.includes(this.bucket)) {
         return key;

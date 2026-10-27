@@ -1,4 +1,4 @@
-﻿import {
+import {
   ExceptionFilter,
   Catch,
   ArgumentsHost,
@@ -172,6 +172,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           status: HttpStatus.CONFLICT,
           errorCode: 'DUPLICATE_ENTRY',
           message: 'A record with the given data already exists.',
+        };
+      case 'P2034': // Transaction write conflict or deadlock
+      case 'P2028': // Transaction API error / rollback due to concurrent race
+        return {
+          status: HttpStatus.CONFLICT,
+          errorCode: 'TRANSACTION_CONFLICT',
+          message: 'This operation could not be completed due to a concurrent conflict. Please retry.',
         };
       case 'P2025': // Record not found
         return {

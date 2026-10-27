@@ -39,10 +39,11 @@ export class D2cOnboardingService {
   ) {}
 
   /**
-   * Get D2C technician profile & onboarding progress.
+   * Helper: Ensure D2C technician profile exists for authenticated user.
+   * Auto-provisions DRAFT profile if missing to prevent spurious 401 logouts.
    */
-  async getProfile(userId: string) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
+  private async ensureProfile(userId: string) {
+    let profile = await this.prisma.d2cTechnicianProfile.findUnique({
       where: { userId },
       include: {
         user: {
@@ -57,10 +58,52 @@ export class D2cOnboardingService {
     });
 
     if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, phone: true, name: true, role: true },
+      });
+
+      if (!user) {
+        throw new UnauthorizedException('User account no longer exists. Please log in again.');
+      }
+
+      profile = await this.prisma.d2cTechnicianProfile.create({
+        data: {
+          userId,
+          fullName: user.name || null,
+          onboardingStatus: D2cOnboardingStatus.DRAFT,
+          operatingCity: D2cCity.AHMEDABAD,
+          servicePincode: '380001',
+          selectedSkills: [],
+          experienceYears: '0-1 Years',
+          hasOwnVehicle: false,
+          hasOwnToolkit: false,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              phone: true,
+              name: true,
+              role: true,
+            },
+          },
+        },
+      });
+
+      this.logger.log(
+        `[ensureProfile] Auto-provisioned DRAFT D2C profile for user ${userId} (${user.phone})`,
+      );
     }
 
     return profile;
+  }
+
+  /**
+   * Get D2C technician profile & onboarding progress.
+   */
+  async getProfile(userId: string) {
+    return this.ensureProfile(userId);
   }
 
   /**
@@ -68,13 +111,7 @@ export class D2cOnboardingService {
    * Strictly enforces operating cities: Ahmedabad, Gandhinagar, Mumbai, Chennai.
    */
   async updatePersonalInfo(userId: string, dto: D2cUpdatePersonalInfoDto) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
-    }
+    const profile = await this.ensureProfile(userId);
 
     let resolvedCity: D2cCity | undefined;
     if (dto.city) {
@@ -127,13 +164,7 @@ export class D2cOnboardingService {
    * Update service skills and field gear logistics.
    */
   async updateSkills(userId: string, dto: D2cUpdateSkillsDto) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
-    }
+    const profile = await this.ensureProfile(userId);
 
     const skills = dto.selectedSkills || dto.skills;
     if (skills && !Array.isArray(skills)) {
@@ -174,13 +205,7 @@ export class D2cOnboardingService {
     documentType: string,
     fileData: { buffer: Buffer; filename: string; mimetype: string },
   ) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
-    }
+    const profile = await this.ensureProfile(userId);
 
     const upperDocType = documentType?.toUpperCase();
     if (
@@ -247,13 +272,7 @@ export class D2cOnboardingService {
    * Submit complete onboarding application for Operations review.
    */
   async submitApplication(userId: string) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
-    }
+    const profile = await this.ensureProfile(userId);
 
     if (!profile.fullName || profile.fullName.trim().length < 3) {
       throw new BadRequestException('Full legal name is mandatory (minimum 3 characters).');
@@ -308,13 +327,7 @@ export class D2cOnboardingService {
    * Toggle Online / Offline technician duty state.
    */
   async updateDutyStatus(userId: string, isOnline: boolean) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
-    }
+    const profile = await this.ensureProfile(userId);
 
     const updated = await this.prisma.d2cTechnicianProfile.update({
       where: { id: profile.id },
@@ -342,13 +355,7 @@ export class D2cOnboardingService {
    * Update current GPS location (latitude & longitude) on app entry or post-job completion.
    */
   async updateLocation(userId: string, latitude: number, longitude: number) {
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found. Please log in again.');
-    }
+    const profile = await this.ensureProfile(userId);
 
     const updated = await this.prisma.d2cTechnicianProfile.update({
       where: { id: profile.id },

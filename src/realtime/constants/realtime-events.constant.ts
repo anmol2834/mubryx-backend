@@ -27,6 +27,7 @@ export const REALTIME_EVENTS = {
     REVIEW_SUBMITTED: 'booking:review_submitted',
     HAPPY_CODE_GENERATED: 'booking:happy_code_generated',
     INVOICE_READY: 'booking:invoice_ready',
+    REMOVED: 'booking:removed',
   },
 
   // Technician presence & location tracking
@@ -43,6 +44,7 @@ export const REALTIME_EVENTS = {
   NOTIFICATION: {
     CREATED: 'notification:created',
     READ: 'notification:read',
+    REMOVED: 'notification:removed',
   },
 
   // System alert events

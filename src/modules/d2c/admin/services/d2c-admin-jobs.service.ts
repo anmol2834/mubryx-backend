@@ -34,6 +34,8 @@ import {
   D2cCreateOemJobDto,
   D2cMarkCodeReceivedDto,
   D2cReassignJobDto,
+  D2cUnassignJobDto,
+  D2cDeleteJobDto,
   D2cRejectRequestDto,
   D2cRevokeCancellationDto,
   D2cUpdateJobDetailsDto,
@@ -143,22 +145,54 @@ export class D2cAdminJobsService {
   }
 
   /**
-   * Helper: Generate unique, human-readable ticket number.
+   * Helper: Generate unique, collision-proof, human-readable ticket number.
+   * Queries existing ticket numbers to find the highest sequence and ensures uniqueness.
    * e.g. MBX-LG-2026-00101
    */
   private async generateTicketNumber(brandName: string): Promise<string> {
     const brandClean =
       brandName.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'OEM';
     const year = new Date().getFullYear();
+    const prefix = `MBX-${brandClean}-${year}-`;
 
-    const count = await this.prisma.d2cOemJob.count({
+    // Find the latest ticket number with this prefix
+    const latestJob = await this.prisma.d2cOemJob.findFirst({
       where: {
-        brandName: { equals: brandName, mode: 'insensitive' },
+        jobTicketNumber: { startsWith: prefix },
       },
+      orderBy: {
+        jobTicketNumber: 'desc',
+      },
+      select: { jobTicketNumber: true },
     });
 
-    const sequence = String(count + 1).padStart(5, '0');
-    return `MBX-${brandClean}-${year}-${sequence}`;
+    let nextSeq = 1;
+    if (latestJob?.jobTicketNumber) {
+      const parts = latestJob.jobTicketNumber.split('-');
+      const lastSeqStr = parts[parts.length - 1];
+      const parsed = parseInt(lastSeqStr, 10);
+      if (!isNaN(parsed) && parsed >= 1) {
+        nextSeq = parsed + 1;
+      }
+    }
+
+    // Guard against any collision with while loop check
+    let candidate = `${prefix}${String(nextSeq).padStart(5, '0')}`;
+    let collision = await this.prisma.d2cOemJob.findUnique({
+      where: { jobTicketNumber: candidate },
+      select: { id: true },
+    });
+
+    while (collision) {
+      nextSeq += 1;
+      candidate = `${prefix}${String(nextSeq).padStart(5, '0')}`;
+      collision = await this.prisma.d2cOemJob.findUnique({
+        where: { jobTicketNumber: candidate },
+        select: { id: true },
+      });
+    }
+
+    return candidate;
   }
 
   /**
@@ -379,10 +413,27 @@ export class D2cAdminJobsService {
     } catch (err: any) {
       // Catch DB unique constraint violation (P2002) for race conditions
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const target = (err.meta?.target as any) || [];
+        const targetStr = Array.isArray(target) ? target.join(', ') : String(target);
+        if (targetStr.includes('canonicalInquiryCode') || targetStr.includes('inquiryCode')) {
+          throw new ConflictException({
+            statusCode: 409,
+            error: 'Conflict',
+            message: 'This inquiry code is already registered.',
+          });
+        }
+        if (targetStr.includes('jobTicketNumber')) {
+          this.logger.warn(`P2002 on jobTicketNumber: ${targetStr}. Re-trying ticket generation may be required.`);
+          throw new ConflictException({
+            statusCode: 409,
+            error: 'Conflict',
+            message: 'Job ticket number collision detected. Please submit again.',
+          });
+        }
         throw new ConflictException({
           statusCode: 409,
           error: 'Conflict',
-          message: 'This inquiry code is already registered.',
+          message: `Unique constraint violated (${targetStr}).`,
         });
       }
       throw err;
@@ -1023,6 +1074,179 @@ export class D2cAdminJobsService {
   /**
    * 8. Update High-Priority status with real-time push.
    */
+  
+  /**
+   * Unassign technician from an assigned job atomically.
+   * Revokes the job from the current technician, terminates active assignment, sets status to PENDING_ASSIGNMENT,
+   * writes audit log, and dispatches realtime notification to the technician's app.
+   */
+  async unassignJob(jobId: string, dto?: D2cUnassignJobDto, adminId?: string) {
+    const job = await this.prisma.d2cOemJob.findUnique({
+      where: { id: jobId },
+      include: { assignedTechnician: { include: { user: true } } },
+    });
+
+    if (!job) {
+      throw new NotFoundException(`OEM Service Job "${jobId}" not found.`);
+    }
+
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException(`Cannot unassign job in terminal status "${job.status}".`);
+    }
+
+    if (!job.assignedTechnicianId) {
+      throw new BadRequestException('This job is not currently assigned to any technician.');
+    }
+
+    const oldTechnicianId = job.assignedTechnicianId;
+    const oldTechnicianUserId = job.assignedTechnician?.userId;
+    const oldTechnicianName = job.assignedTechnician?.fullName || 'Technician';
+    const reasonText = dto?.unassignReason?.trim() || 'Unassigned by Operations Admin';
+
+    const updatedJob = await this.prisma.$transaction(
+      async (tx) => {
+        // 1. Terminate all active assignments for this job
+        await tx.d2cJobAssignment.updateMany({
+          where: { jobId, status: D2cAssignmentStatus.ACTIVE },
+          data: {
+            status: D2cAssignmentStatus.ENDED,
+            endedAt: new Date(),
+            endedBy: adminId || 'ADMIN',
+            endedReason: reasonText,
+          },
+        });
+
+        // 2. Clear assigned technician and reset status to PENDING_ASSIGNMENT
+        const j = await tx.d2cOemJob.update({
+          where: { id: jobId },
+          data: {
+            assignedTechnicianId: null,
+            status: D2cJobStatus.PENDING_ASSIGNMENT,
+            assignedAt: null,
+            acknowledgedAt: null,
+            startedAt: null,
+            version: { increment: 1 },
+          },
+          include: {
+            assignedTechnician: true,
+          },
+        });
+
+        // 3. Write immutable audit log
+        await tx.d2cJobAuditLog.create({
+          data: {
+            jobId,
+            inquiryCodeSnapshot: job.inquiryCode || job.jobTicketNumber,
+            actorId: adminId || 'ADMIN',
+            actorRole: 'ADMIN',
+            action: 'UNASSIGNED',
+            reason: reasonText,
+            source: 'ADMIN_WEB',
+            beforeState: {
+              previousTechnicianId: oldTechnicianId,
+              previousTechnicianName: oldTechnicianName,
+              status: job.status,
+            },
+            afterState: {
+              assignedTechnicianId: null,
+              status: D2cJobStatus.PENDING_ASSIGNMENT,
+              unassignReason: reasonText,
+            },
+          },
+        });
+
+        return j;
+      },
+      { timeout: 30000, maxWait: 15000 },
+    );
+
+    this.logger.log(
+      `Job ${job.jobTicketNumber} unassigned from ${oldTechnicianId} by Admin ${adminId || 'ADMIN'}`,
+    );
+
+    // 4. Isolated notification to unassigned technician (Push + DB + Socket)
+    if (oldTechnicianId || oldTechnicianUserId) {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: oldTechnicianId,
+        userId: oldTechnicianUserId,
+        type: 'D2C_JOB_UNASSIGNED',
+        title: 'Job Unassigned by Admin',
+        message: `Ticket #${job.jobTicketNumber} was unassigned from your schedule by Admin.${dto?.unassignReason ? ` Reason: ${dto.unassignReason}` : ''}`,
+        metadata: {
+          jobId: job.id,
+          jobTicketNumber: job.jobTicketNumber,
+          reason: reasonText,
+        },
+        socketEvent: 'd2c:job:revoked',
+      });
+    }
+
+    await this.invalidateD2cCache();
+
+    return {
+      success: true,
+      message: `Job ${job.jobTicketNumber} successfully unassigned from ${oldTechnicianName}.`,
+      data: updatedJob,
+    };
+  }
+
+  /**
+   * Delete D2C OEM Job completely with cascade cleanup and technician notification if assigned.
+   */
+  async deleteJob(jobId: string, reason?: string, adminId?: string) {
+    const job = await this.prisma.d2cOemJob.findUnique({
+      where: { id: jobId },
+      include: { assignedTechnician: { include: { user: true } } },
+    });
+
+    if (!job) {
+      throw new NotFoundException(`OEM Service Job "${jobId}" not found.`);
+    }
+
+    const assignedTechId = job.assignedTechnicianId;
+    const assignedTechUserId = job.assignedTechnician?.userId;
+    const reasonText = reason?.trim() || 'Deleted by Operations Admin';
+
+    // 1. If assigned, notify technician before deletion
+    if (assignedTechId || assignedTechUserId) {
+      await this.dispatchIsolatedTechnicianNotification({
+        technicianId: assignedTechId,
+        userId: assignedTechUserId,
+        type: 'D2C_JOB_DELETED',
+        title: 'Job Removed by Admin',
+        message: `Ticket #${job.jobTicketNumber} has been removed from operations. Reason: ${reasonText}`,
+        metadata: {
+          jobId: job.id,
+          jobTicketNumber: job.jobTicketNumber,
+          reason: reasonText,
+        },
+        socketEvent: 'd2c:job:revoked',
+      });
+    }
+
+    // 2. Cascade delete all related records and the job
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.d2cJobEvidence.deleteMany({ where: { jobId } });
+        await tx.d2cJobDocument.deleteMany({ where: { jobId } });
+        await tx.d2cJobAssignment.deleteMany({ where: { jobId } });
+        await tx.d2cApprovalRequest.deleteMany({ where: { jobId } });
+        await tx.d2cJobAuditLog.deleteMany({ where: { jobId } });
+        await tx.d2cOemJob.delete({ where: { id: jobId } });
+      },
+      { timeout: 30000, maxWait: 15000 },
+    );
+
+    this.logger.log(`Job ${job.jobTicketNumber} (${jobId}) deleted by Admin ${adminId || 'ADMIN'}`);
+
+    await this.invalidateD2cCache();
+
+    return {
+      success: true,
+      message: `Job ${job.jobTicketNumber} has been permanently deleted.`,
+    };
+  }
+
   async updatePriority(jobId: string, dto: D2cUpdatePriorityDto, adminId?: string) {
     const job = await this.prisma.d2cOemJob.findUnique({
       where: { id: jobId },

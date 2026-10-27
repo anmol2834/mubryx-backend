@@ -95,11 +95,30 @@ export class D2cJobsService {
         if (cached) return JSON.parse(cached);
       } catch {}
     }
-    const profile = await this.prisma.d2cTechnicianProfile.findUnique({
+    let profile = await this.prisma.d2cTechnicianProfile.findUnique({
       where: { userId },
     });
     if (!profile) {
-      throw new UnauthorizedException('D2C Technician profile not found for user. Please log in again.');
+      const user = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        throw new UnauthorizedException('User account no longer exists. Please log in again.');
+      }
+      profile = await this.prisma.d2cTechnicianProfile.create({
+        data: {
+          userId,
+          fullName: user.name || null,
+          onboardingStatus: 'DRAFT',
+          operatingCity: 'AHMEDABAD',
+          servicePincode: '380001',
+          selectedSkills: [],
+          experienceYears: '0-1 Years',
+          hasOwnVehicle: false,
+          hasOwnToolkit: false,
+        },
+      });
+      this.logger.log(
+        `[getTechnicianProfile] Auto-provisioned DRAFT D2C profile for user ${userId} (${user.phone})`,
+      );
     }
     if (this.redis) {
       try {
@@ -307,6 +326,7 @@ export class D2cJobsService {
 
     // 2. Build target query where condition based on segmented tab
     const where: Prisma.D2cOemJobWhereInput = { ...baseWhere };
+    const andConditions: Prisma.D2cOemJobWhereInput[] = [];
 
     if (tabKey === 'today') {
       where.status = { not: D2cJobStatus.COMPLETED };
@@ -363,14 +383,20 @@ export class D2cJobsService {
 
     if (query.search && query.search.trim()) {
       const q = query.search.trim();
-      where.OR = [
-        { customerName: { contains: q, mode: 'insensitive' } },
-        { jobTicketNumber: { contains: q, mode: 'insensitive' } },
-        { inquiryCode: { contains: q, mode: 'insensitive' } },
-        { serviceAddress: { contains: q, mode: 'insensitive' } },
-        { customerPhone: { contains: q } },
-        { applianceCategory: { contains: q, mode: 'insensitive' } },
-      ];
+      andConditions.push({
+        OR: [
+          { customerName: { contains: q, mode: 'insensitive' } },
+          { jobTicketNumber: { contains: q, mode: 'insensitive' } },
+          { inquiryCode: { contains: q, mode: 'insensitive' } },
+          { serviceAddress: { contains: q, mode: 'insensitive' } },
+          { customerPhone: { contains: q } },
+          { applianceCategory: { contains: q, mode: 'insensitive' } },
+        ],
+      });
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     // 3. Lean batch pagination query (Notice: Omit heavy evidences join for fast sub-50ms execution!)

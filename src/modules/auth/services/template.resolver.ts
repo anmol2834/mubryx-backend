@@ -20,16 +20,12 @@ export class TemplateResolver {
 
     let templateName = this.configService.get<string>(envKey);
 
-    if (!templateName && actor.toUpperCase() === 'ADMIN') {
-      templateName =
-        this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN') ||
-        'Customer Login';
+    if (!templateName && actor.toUpperCase() === 'ADMIN' && purpose.toUpperCase() === 'LOGIN') {
+      templateName = this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN');
     }
 
     if (!templateName) {
-      templateName =
-        this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN') ||
-        'Customer Login';
+      throw new Error(`2Factor template for ${actor} ${purpose} is not configured.`);
     }
 
     return templateName;

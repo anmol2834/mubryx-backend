@@ -107,7 +107,7 @@ async function bootstrap() {
 
   await app.register(fastifyMultipart as any, {
     limits: {
-      fileSize: 10 * 1024 * 1024, // 10MB limit
+      fileSize: 25 * 1024 * 1024, // 25MB limit for high-res camera captures & PDF bills
     },
   });
 

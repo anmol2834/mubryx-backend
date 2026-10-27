@@ -530,3 +530,16 @@ export class D2cAuditLogsQueryDto {
   limit?: number = 30;
 }
 
+export class D2cUnassignJobDto {
+  @ApiPropertyOptional({ description: 'Optional operational reason for unassigning technician' })
+  @IsOptional()
+  @IsString()
+  unassignReason?: string;
+}
+
+export class D2cDeleteJobDto {
+  @ApiPropertyOptional({ description: 'Optional reason for deleting job' })
+  @IsOptional()
+  @IsString()
+  reason?: string;
+}

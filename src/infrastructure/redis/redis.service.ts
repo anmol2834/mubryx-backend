@@ -119,6 +119,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async setNx(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    if (!this.isReady()) return true;
+    try {
+      const res = await this.client.set(key, value, 'EX', ttlSeconds, 'NX');
+      return res === 'OK';
+    } catch {
+      return true;
+    }
+  }
+
   async del(...keys: string[]): Promise<void> {
     try {
       if (keys.length > 0) await this.client.del(...keys);

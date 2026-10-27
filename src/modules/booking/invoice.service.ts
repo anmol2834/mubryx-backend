@@ -99,13 +99,17 @@ export class InvoiceService {
         `Invoice already exists for booking ${bookingId}: ${booking.invoiceNumber}`,
       );
       let signedUrl = booking.invoiceUrl;
-      try {
-        signedUrl = await this.storageProvider.getSignedUrl(
-          booking.invoiceUrl,
-          604800,
-        );
-      } catch {
-        // Fallback
+      if (signedUrl.includes('/public/uploads/') || signedUrl.startsWith('/public/')) {
+        signedUrl = `/api/v1/bookings/${booking.id}/invoice`;
+      } else {
+        try {
+          signedUrl = await this.storageProvider.getSignedUrl(
+            booking.invoiceUrl,
+            604800,
+          );
+        } catch {
+          signedUrl = `/api/v1/bookings/${booking.id}/invoice`;
+        }
       }
       return {
         invoiceNumber: booking.invoiceNumber,
@@ -174,14 +178,16 @@ export class InvoiceService {
       },
     });
 
-    let signedInvoiceUrl = publicUrl;
-    try {
-      signedInvoiceUrl = await this.storageProvider.getSignedUrl(
-        objectKey,
-        604800,
-      );
-    } catch {
-      // Fallback
+    let signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+    if (publicUrl && !publicUrl.includes('/public/uploads/') && publicUrl.startsWith('http')) {
+      try {
+        signedInvoiceUrl = await this.storageProvider.getSignedUrl(
+          objectKey,
+          604800,
+        );
+      } catch {
+        signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+      }
     }
 
     this.logger.log(
