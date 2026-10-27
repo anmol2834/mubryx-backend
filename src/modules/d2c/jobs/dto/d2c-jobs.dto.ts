@@ -17,7 +17,7 @@ export class D2cRescheduleJobDto {
     description: 'Proposed new appointment date',
   })
   @IsNotEmpty({ message: 'New date is required' })
-  @IsDateString()
+  @IsString({ message: 'New date must be a valid date string' })
   newDate!: string;
 
   @ApiProperty({ example: '02:00 PM - 05:00 PM' })
@@ -34,11 +34,6 @@ export class D2cRescheduleJobDto {
   @IsOptional()
   @IsString()
   remarks?: string;
-
-  @ApiPropertyOptional({ example: 'https://storage.mubryx.com/proof.jpg' })
-  @IsOptional()
-  @IsString()
-  proofUrl?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -135,10 +130,10 @@ export class D2cSubmitRequestDto {
   @IsString()
   requestType!: 'NEXT_DAY_APPOINTMENT' | 'CANCELLATION_REQUEST' | 'REASSIGN_REQUEST' | 'OTHER';
 
-  @ApiProperty({ example: 'Customer requested service appointment tomorrow morning' })
-  @IsNotEmpty({ message: 'Technician remark is required' })
+  @ApiPropertyOptional({ example: 'Customer requested service appointment tomorrow morning' })
+  @IsOptional()
   @IsString()
-  technicianRemark!: string;
+  technicianRemark?: string;
 
   @ApiPropertyOptional({ example: 'Customer unavailable today due to emergency' })
   @IsOptional()
@@ -147,7 +142,7 @@ export class D2cSubmitRequestDto {
 
   @ApiPropertyOptional({ example: '2026-10-14T10:00:00.000Z' })
   @IsOptional()
-  @IsDateString()
+  @IsString()
   proposedDate?: string;
 
   @ApiPropertyOptional({ example: '10:00 AM - 01:00 PM' })

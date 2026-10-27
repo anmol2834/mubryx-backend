@@ -212,10 +212,10 @@ export class D2cApproveRequestDto {
 }
 
 export class D2cRejectRequestDto {
-  @ApiProperty({ example: 'Same-day completion SLA is mandatory for this OEM ticket' })
-  @IsNotEmpty({ message: 'Rejection reason is mandatory' })
+  @ApiPropertyOptional({ example: 'Same-day completion SLA is mandatory for this OEM ticket' })
+  @IsOptional()
   @IsString()
-  reviewReason!: string;
+  reviewReason?: string;
 }
 
 export class D2cMarkCodeReceivedDto {

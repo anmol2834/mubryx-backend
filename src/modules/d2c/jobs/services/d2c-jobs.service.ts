@@ -794,12 +794,15 @@ export class D2cJobsService {
       ? `${job.adminRemarks} | ${remarkEntry}`
       : remarkEntry;
 
+    const parsedDate = new Date(dto.newDate);
+    const appointmentDateObj = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+
     const result = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.d2cOemJob.update({
         where: { id: jobId },
         data: {
           status: D2cJobStatus.RESCHEDULED,
-          appointmentDate: new Date(dto.newDate),
+          appointmentDate: appointmentDateObj,
           timeSlot: dto.newTimeSlot,
           adminRemarks: updatedRemarks,
         },
@@ -813,12 +816,10 @@ export class D2cJobsService {
           requestType: D2cApprovalRequestType.NEXT_DAY_APPOINTMENT,
           technicianRemark: dto.remarks?.trim() || dto.reason,
           reason: dto.reason,
-          proposedDate: new Date(dto.newDate),
+          proposedDate: appointmentDateObj,
           proposedTimeSlot: dto.newTimeSlot,
           status: D2cApprovalStatus.PENDING_REVIEW,
-          attachments:
-            dto.attachments ||
-            (dto.proofUrl ? [{ url: dto.proofUrl, label: 'Call Proof Screenshot' }] : null),
+          attachments: dto.attachments || null,
         },
       });
 
@@ -967,9 +968,9 @@ export class D2cJobsService {
           jobId,
           technicianId: profile.id,
           requestType: resolvedType,
-          technicianRemark: dto.technicianRemark.trim(),
+          technicianRemark: dto.technicianRemark?.trim() || dto.reason?.trim() || 'No technician remarks provided',
           reason: dto.reason?.trim() || null,
-          proposedDate: dto.proposedDate ? new Date(dto.proposedDate) : null,
+          proposedDate: dto.proposedDate ? (!isNaN(new Date(dto.proposedDate).getTime()) ? new Date(dto.proposedDate) : null) : null,
           proposedTimeSlot: dto.proposedTimeSlot?.trim() || null,
           attachments: dto.attachments || null,
           status: D2cApprovalStatus.PENDING_REVIEW,

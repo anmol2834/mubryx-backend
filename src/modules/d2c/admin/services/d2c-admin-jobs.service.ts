@@ -1628,13 +1628,19 @@ export class D2cAdminJobsService {
       );
     }
 
+    const effectiveReason =
+      dto.reviewReason?.trim() ||
+      (request.requestType === D2cApprovalRequestType.REASSIGN_REQUEST
+        ? 'Transfer request declined by operations admin. Assigned back to technician.'
+        : 'Request declined by operations admin.');
+
     const result = await this.prisma.$transaction(async (tx) => {
       const updatedReq = await tx.d2cApprovalRequest.update({
         where: { id: requestId },
         data: {
           status: D2cApprovalStatus.REJECTED,
           reviewedByAdminId: adminId || 'ADMIN',
-          reviewReason: dto.reviewReason,
+          reviewReason: effectiveReason,
           reviewedAt: new Date(),
         },
       });
@@ -1655,10 +1661,49 @@ export class D2cAdminJobsService {
             data: {
               status: D2cJobStatus.ACKNOWLEDGED,
               adminRemarks: request.job.adminRemarks
-                ? `${request.job.adminRemarks} | Reschedule declined: ${dto.reviewReason}`
-                : `Reschedule declined: ${dto.reviewReason}`,
+                ? `${request.job.adminRemarks} | Reschedule declined: ${effectiveReason}`
+                : `Reschedule declined: ${effectiveReason}`,
             },
           });
+        }
+      } else if (request.requestType === D2cApprovalRequestType.REASSIGN_REQUEST) {
+        // Automatically reassign/ensure ticket is active for the requesting technician
+        const currentStatus = request.job.status;
+        const restoredStatus =
+          currentStatus === D2cJobStatus.PENDING_ASSIGNMENT || currentStatus === D2cJobStatus.APPROVAL_PENDING
+            ? D2cJobStatus.ASSIGNED
+            : currentStatus;
+
+        await tx.d2cOemJob.update({
+          where: { id: request.jobId },
+          data: {
+            assignedTechnicianId: request.technicianId,
+            status: restoredStatus,
+            adminRemarks: request.job.adminRemarks
+              ? `${request.job.adminRemarks} | Transfer declined: ${effectiveReason}`
+              : `Transfer declined: ${effectiveReason}`,
+          },
+        });
+
+        if (request.technicianId) {
+          const existingActive = await tx.d2cJobAssignment.findFirst({
+            where: {
+              jobId: request.jobId,
+              technicianId: request.technicianId,
+              status: D2cAssignmentStatus.ACTIVE,
+            },
+          });
+          if (!existingActive) {
+            await tx.d2cJobAssignment.create({
+              data: {
+                jobId: request.jobId,
+                technicianId: request.technicianId,
+                assignedBy: adminId || 'ADMIN',
+                reason: `Transfer declined by operations admin. Job retained by technician (${effectiveReason})`,
+                status: D2cAssignmentStatus.ACTIVE,
+              },
+            });
+          }
         }
       }
 
@@ -1669,10 +1714,10 @@ export class D2cAdminJobsService {
           actorId: adminId || 'ADMIN',
           actorRole: 'ADMIN',
           action: 'APPROVAL_REQUEST_REJECTED',
-          reason: dto.reviewReason,
+          reason: effectiveReason,
           source: 'ADMIN_WEB',
           beforeState: { requestId, status: request.status },
-          afterState: { requestId, status: D2cApprovalStatus.REJECTED, reviewReason: dto.reviewReason },
+          afterState: { requestId, status: D2cApprovalStatus.REJECTED, reviewReason: effectiveReason },
         },
       });
 
@@ -1680,19 +1725,39 @@ export class D2cAdminJobsService {
     }, { timeout: 30000, maxWait: 15000 });
 
     if (request.technicianId) {
+      const isTransfer = request.requestType === D2cApprovalRequestType.REASSIGN_REQUEST;
       await this.dispatchIsolatedTechnicianNotification({
         technicianId: request.technicianId,
         type: 'D2C_REQUEST_REJECTED',
-        title: 'Request Declined by Operations Desk',
-        message: `Your request for Ticket #${request.job?.jobTicketNumber || 'N/A'} was declined: ${dto.reviewReason}`,
+        title: isTransfer ? 'Transfer Request Declined' : 'Request Declined by Operations Desk',
+        message: isTransfer
+          ? `Your transfer request for Ticket #${request.job?.jobTicketNumber || 'N/A'} was declined: ${effectiveReason}. The job remains assigned to you.`
+          : `Your request for Ticket #${request.job?.jobTicketNumber || 'N/A'} was declined: ${effectiveReason}`,
         metadata: {
           jobId: request.jobId,
           jobTicketNumber: request.job?.jobTicketNumber,
           status: 'REJECTED',
-          reviewReason: dto.reviewReason,
+          reviewReason: effectiveReason,
         },
-        socketEvent: 'd2c:request:rejected',
+        socketEvent: isTransfer ? 'd2c:job:updated' : 'd2c:request:rejected',
       });
+
+      if (isTransfer) {
+        // Also emit second event so any listeners on d2c:request:rejected get it
+        await this.dispatchIsolatedTechnicianNotification({
+          technicianId: request.technicianId,
+          type: 'D2C_REQUEST_REJECTED',
+          title: 'Transfer Request Declined',
+          message: `Ticket #${request.job?.jobTicketNumber || 'N/A'} remains in your active queue.`,
+          metadata: {
+            jobId: request.jobId,
+            jobTicketNumber: request.job?.jobTicketNumber,
+            status: 'REJECTED',
+            reviewReason: effectiveReason,
+          },
+          socketEvent: 'd2c:request:rejected',
+        });
+      }
     }
 
     await this.invalidateD2cCache();
