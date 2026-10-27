@@ -560,6 +560,7 @@ export class NotificationsService {
     body: string,
     payload: Record<string, any> = {},
     channelId = 'd2c_service_jobs',
+    sound?: string,
   ): Promise<void> {
     try {
       const dedupIdentifier = payload?.jobId || payload?.id;
@@ -617,6 +618,10 @@ export class NotificationsService {
         }
       }
 
+      const isJobAssignment = payload?.type === 'D2C_JOB_ASSIGNED';
+      const effectiveChannel = channelId === 'd2c_service_jobs' && isJobAssignment ? 'new_job_assignments' : channelId;
+      const effectiveSound = sound || (isJobAssignment ? 'new_job_alert' : undefined);
+
       // 1. Native Android FCM Dispatch
       if (nativeFcmTokens.length > 0) {
         const result = await this.firebaseAdmin.sendToMultipleDevices(
@@ -625,13 +630,14 @@ export class NotificationsService {
             title,
             body,
             data: stringifiedData,
-            channelId,
+            channelId: effectiveChannel,
+            sound: effectiveSound,
             priority: 'high',
           },
         );
 
         this.logger.log(
-          `[NotificationsService] D2C FCM push to user ${technicianUserId}: ${result.successCount} succeeded, ${result.failureCount} failed`,
+          `[NotificationsService] D2C FCM push to user ${technicianUserId}: ${result.successCount} succeeded, ${result.failureCount} failed (channel=${effectiveChannel}, sound=${effectiveSound || 'default'})`,
         );
 
         if (result.invalidTokens && result.invalidTokens.length > 0) {
@@ -646,11 +652,11 @@ export class NotificationsService {
       if (expoTokens.length > 0) {
         const messages: ExpoPushMessage[] = expoTokens.map((to) => ({
           to,
-          sound: 'default',
+          sound: (effectiveSound || 'default') as any,
           title,
           body,
           data: stringifiedData,
-          channelId,
+          channelId: effectiveChannel,
           priority: 'high',
         }));
 

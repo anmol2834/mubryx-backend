@@ -3011,7 +3011,8 @@ export class D2cAdminJobsService {
               jobTicketNumber: job.jobTicketNumber,
               type: 'D2C_JOB_ASSIGNED',
             },
-            'd2c_service_jobs',
+            'new_job_assignments',
+            'new_job_alert',
           );
         }
       }

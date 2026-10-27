@@ -21,6 +21,7 @@ export interface FcmNotificationPayload {
   data?: Record<string, any>;
   channelId?: string;
   priority?: 'high' | 'normal';
+  sound?: string;
 }
 
 export interface FcmSendResult {
@@ -205,9 +206,9 @@ export class FirebaseAdminService implements OnModuleInit {
           priority: payload.priority === 'normal' ? 'normal' : 'high',
           notification: {
             channelId: payload.channelId || 'booking_requests',
-            sound: 'default',
+            sound: payload.sound || 'default',
             priority: payload.priority === 'normal' ? 'default' : 'max',
-            defaultSound: true,
+            defaultSound: !payload.sound || payload.sound === 'default',
             defaultVibrateTimings: true,
           },
         },
@@ -294,9 +295,9 @@ export class FirebaseAdminService implements OnModuleInit {
           priority: payload.priority === 'normal' ? 'normal' : 'high',
           notification: {
             channelId: payload.channelId || 'booking_requests',
-            sound: 'default',
+            sound: payload.sound || 'default',
             priority: payload.priority === 'normal' ? 'default' : 'max',
-            defaultSound: true,
+            defaultSound: !payload.sound || payload.sound === 'default',
             defaultVibrateTimings: true,
           },
         },
