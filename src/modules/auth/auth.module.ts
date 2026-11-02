@@ -12,6 +12,7 @@ import { DevelopmentOtpProvider } from './providers/development-otp.provider';
 import { TwoFactorOtpProvider } from './providers/twofactor-otp.provider';
 import { Msg91OtpProvider } from './providers/msg91-otp.provider';
 import { ShreeSmsOtpProvider } from './providers/shreesms-otp.provider';
+import { FailoverOtpProvider } from './providers/failover-otp.provider';
 import { JwtStrategy } from '../../common/strategies/jwt.strategy';
 import { ReviewAccountService } from './services/review-account.service';
 
@@ -38,18 +39,20 @@ import { ReviewAccountService } from './services/review-account.service';
     TwoFactorOtpProvider,
     Msg91OtpProvider,
     ShreeSmsOtpProvider,
+    FailoverOtpProvider,
     DevelopmentOtpProvider,
     {
       provide: OTP_PROVIDER,
       useFactory: (
         configService: ConfigService,
+        failoverOtpProvider: FailoverOtpProvider,
+        shreeSmsOtpProvider: ShreeSmsOtpProvider,
         twoFactorOtpProvider: TwoFactorOtpProvider,
         msg91OtpProvider: Msg91OtpProvider,
-        shreeSmsOtpProvider: ShreeSmsOtpProvider,
         developmentOtpProvider: DevelopmentOtpProvider,
       ) => {
-        const smsProvider = (configService.get<string>('SMS_PROVIDER') || 'shreesms').toLowerCase();
-        if (smsProvider === 'shreesms' || smsProvider === 'stpl' || smsProvider === 'smartping') {
+        const smsProvider = (configService.get<string>('SMS_PROVIDER') || 'failover').toLowerCase();
+        if (smsProvider === 'shreesms_strict') {
           return shreeSmsOtpProvider;
         } else if (smsProvider === 'twofactor' || smsProvider === '2factor') {
           return twoFactorOtpProvider;
@@ -58,13 +61,15 @@ import { ReviewAccountService } from './services/review-account.service';
         } else if (smsProvider === 'mock' || smsProvider === 'development') {
           return developmentOtpProvider;
         }
-        return shreeSmsOtpProvider;
+        // Default to Enterprise Failover (Primary: ShreeSMS DLT, Secondary: 2Factor Pure SMS)
+        return failoverOtpProvider;
       },
       inject: [
         ConfigService,
+        FailoverOtpProvider,
+        ShreeSmsOtpProvider,
         TwoFactorOtpProvider,
         Msg91OtpProvider,
-        ShreeSmsOtpProvider,
         DevelopmentOtpProvider,
       ],
     },
@@ -74,7 +79,7 @@ import { ReviewAccountService } from './services/review-account.service';
     OtpService,
     TokenService,
     ReviewAccountService,
-    JwtModule,
+    OTP_PROVIDER,
   ],
 })
 export class AuthModule {}

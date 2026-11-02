@@ -61,6 +61,8 @@ export const envValidationSchema = Joi.object({
       'smartping',
       '2factor',
       'twofactor',
+      'failover',
+      'enterprise',
     )
     .default('mock'),
   MSG91_AUTH_KEY: Joi.string().when('SMS_PROVIDER', {

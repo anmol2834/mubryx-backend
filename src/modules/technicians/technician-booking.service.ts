@@ -206,7 +206,7 @@ export class TechnicianBookingService {
       ...booking,
       otp: null, // Strictly hidden from technicians; customer must verbally provide it
       happyCode: canSeeHappyCode ? booking.happyCode : null,
-      reviewRequested: Boolean(isReviewReq === 'true'),
+      reviewRequested: Boolean(isReviewReq === 'true') && !hasReviewed,
       isReviewSubmitted: hasReviewed,
       items: enrichedItems,
       distanceKm,

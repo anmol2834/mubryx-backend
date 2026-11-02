@@ -1,3 +1,11 @@
+jest.mock('@nestjs/bullmq', () => ({
+  InjectQueue: () => () => {},
+  getQueueToken: () => 'invoice-queue',
+}));
+jest.mock('bullmq', () => ({
+  Queue: class {},
+}));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { TechnicianBookingService } from './technician-booking.service';
@@ -342,6 +350,19 @@ describe('Mubryx Enterprise Service Lifecycle & Security Gate Tests', () => {
           happyCode: res.happyCode,
           reviewRequested: false,
         }),
+      );
+
+      // Verify durable high-priority FCM push dispatched to technician
+      expect(notificationsService.sendBookingUpdate).toHaveBeenCalledWith(
+        mockTechnicianUserId,
+        expect.stringContaining('Review Received'),
+        expect.stringContaining('Happy Code'),
+        expect.objectContaining({
+          type: 'REVIEW_SUBMITTED',
+          bookingId: mockBookingId,
+          happyCodeReleased: 'true',
+        }),
+        'TECHNICIAN',
       );
     });
 

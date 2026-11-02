@@ -1,3 +1,46 @@
+import dns from 'dns';
+
+// Ensure resilient DNS resolution across all cellular/hotspot networks for cloud services (Neon DB, FCM, Wasabi)
+try {
+  const originalLookup = dns.lookup;
+  const resolver = new dns.promises.Resolver();
+  resolver.setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
+
+  dns.lookup = function (hostname: any, options: any, callback: any) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
+    if (
+      hostname &&
+      hostname !== 'localhost' &&
+      hostname !== '127.0.0.1' &&
+      !/^10\./.test(hostname) &&
+      !/^192\.168\./.test(hostname)
+    ) {
+      resolver
+        .resolve4(hostname)
+        .then((addresses) => {
+          if (addresses && addresses.length > 0) {
+            if (options && options.all) {
+              return callback(
+                null,
+                addresses.map((a) => ({ address: a, family: 4 })),
+              );
+            }
+            return callback(null, addresses[0], 4);
+          }
+          return originalLookup(hostname, options, callback);
+        })
+        .catch(() => originalLookup(hostname, options, callback));
+    } else {
+      originalLookup(hostname, options, callback);
+    }
+  } as any;
+} catch {
+  // Graceful fallback
+}
+
 import { NestFactory } from '@nestjs/core';
 import {
   FastifyAdapter,

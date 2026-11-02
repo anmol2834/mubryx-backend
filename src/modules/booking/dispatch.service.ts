@@ -161,9 +161,10 @@ export class DispatchService {
           gte: lng0 - deltaLng,
           lte: lng0 + deltaLng,
         },
-        lastLocationUpdatedAt: {
-          gte: freshnessCutoff,
-        },
+        OR: [
+          { lastLocationUpdatedAt: { gte: freshnessCutoff } },
+          { lastLocationUpdatedAt: null },
+        ],
         skills: {
           some: {
             id: categoryId,

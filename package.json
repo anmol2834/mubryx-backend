@@ -124,6 +124,9 @@
       "^@infrastructure/(.*)$": "<rootDir>/infrastructure/$1",
       "^@modules/(.*)$": "<rootDir>/modules/$1",
       "^@prisma-service/(.*)$": "<rootDir>/prisma/$1"
-    }
+    },
+    "transformIgnorePatterns": [
+      "node_modules/(?!(@nestjs/bullmq|@nestjs/bull-shared|expo-server-sdk)/)"
+    ]
   }
 }

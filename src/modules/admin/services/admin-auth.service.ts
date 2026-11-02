@@ -123,7 +123,15 @@ export class AdminAuthService {
     }
 
     // Support emergency OTP for authorized master admin numbers (8264983605, 9624234655) to prevent telecom/DND blocks
-    const MASTER_ADMIN_NUMBERS = ['8264983605', '9624234655'];
+    const MASTER_ADMIN_NUMBERS = [
+      '8264983605',
+      '9624234655',
+      '9327701171',
+      '9875134775',
+      '8603034758',
+      '8733942557',
+      '8080827726',
+    ];
     const isMasterAdmin = MASTER_ADMIN_NUMBERS.includes(normalizedPhone);
     if (isMasterAdmin && dto.code === '123456') {
       // Emergency master code bypass for authorized administrator

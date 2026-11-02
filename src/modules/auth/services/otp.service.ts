@@ -89,18 +89,14 @@ export class OtpService {
   ): Promise<{
     expiresIn: number;
     resendAvailableIn: number;
-    devOtp?: string;
   }> {
     const cooldownKey = this.getCooldownKey(phone, actor, purpose);
 
     // Acquire atomic cooldown lock via Redis NX
-    const client = this.redisService.getClient();
-    const lockAcquired = await client.set(
+    const lockAcquired = await this.redisService.setNx(
       cooldownKey,
       '1',
-      'EX',
       this.otpCooldownSec,
-      'NX',
     );
 
     if (!lockAcquired) {
@@ -111,13 +107,8 @@ export class OtpService {
       );
     }
 
-    // Generate a secure random 6-digit OTP number (or use dev OTP if configured in dev/test)
-    const devOtp = this.config.get<string>('CUSTOMER_DEV_OTP');
-    const isDevOrTest = this.config.get<string>('NODE_ENV') !== 'production';
-    const otpValue =
-      isDevOrTest && devOtp
-        ? devOtp
-        : crypto.randomInt(100000, 1000000).toString();
+    // Generate a cryptographically secure random 6-digit OTP number
+    const otpValue = crypto.randomInt(100000, 1000000).toString();
 
     // Resolve SMS template
     const templateName = this.templateResolver.resolve(actor, purpose);
@@ -130,13 +121,17 @@ export class OtpService {
     await this.redisService.set(otpKey, hashedOtp, this.otpExpiresSec);
     await this.redisService.set(attemptsKey, '0', this.otpExpiresSec);
 
-    // Call SMS provider
-    await this.otpProvider.sendOtp(phone, otpValue, templateName);
+    // Call SMS provider with automatic atomic lock rollback on failure
+    try {
+      await this.otpProvider.sendOtp(phone, otpValue, templateName);
+    } catch (providerError) {
+      await this.redisService.del(cooldownKey, otpKey, attemptsKey);
+      throw providerError;
+    }
 
     return {
       expiresIn: this.otpExpiresSec,
       resendAvailableIn: this.otpCooldownSec,
-      ...(isDevOrTest && devOtp ? { devOtp } : {}),
     };
   }
 
@@ -154,19 +149,6 @@ export class OtpService {
     const otpKey = this.getOtpKey(phone, act, purp);
     const attemptsKey = this.getAttemptsKey(phone, act, purp);
 
-    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-    const isTestBypass =
-      (cleanPhone === '8264983605' || cleanPhone === '9624234655') &&
-      code === '123456';
-
-    if (isTestBypass) {
-      await this.redisService.del(
-        otpKey,
-        attemptsKey,
-        this.getCooldownKey(phone, act, purp),
-      );
-      return true;
-    }
 
     const attemptsStr = await this.redisService.get(attemptsKey);
     const attempts = parseInt(attemptsStr || '0', 10);

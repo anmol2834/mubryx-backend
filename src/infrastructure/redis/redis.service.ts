@@ -42,7 +42,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         keepAlive: 10000,
         connectTimeout: 5000,
         commandTimeout: 3000,
-        enableOfflineQueue: false, // Fail fast on cache misses during disconnect rather than hanging HTTP requests
+        enableOfflineQueue: true, // Buffer commands during transient connection resets
         retryStrategy: (times) => Math.min(times * 100, 3000),
       });
     }

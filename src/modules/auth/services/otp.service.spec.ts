@@ -18,6 +18,7 @@ describe('OtpService', () => {
     redisService = {
       get: jest.fn(),
       set: jest.fn(),
+      setNx: jest.fn(),
       del: jest.fn(),
       ttl: jest.fn(),
       incr: jest.fn(),
@@ -43,7 +44,6 @@ describe('OtpService', () => {
         if (key === 'CUSTOMER_OTP_MAX_ATTEMPTS') return 3;
         if (key === 'CUSTOMER_OTP_EXPIRES_SECONDS') return 300;
         if (key === 'CUSTOMER_OTP_RESEND_COOLDOWN_SECONDS') return 30;
-        if (key === 'CUSTOMER_DEV_OTP') return '123456';
         return defaultValue;
       }),
     };
@@ -64,7 +64,7 @@ describe('OtpService', () => {
   describe('requestOtp', () => {
     it('should generate secure OTP, hash it, and prevent concurrent requests', async () => {
       // Mock lock acquisition success
-      redisService.getClient().set.mockResolvedValue('OK');
+      redisService.setNx.mockResolvedValue(true);
 
       const result = await service.requestOtp(
         '9999999999',
@@ -72,28 +72,20 @@ describe('OtpService', () => {
         'LOGIN',
       );
 
-      expect(result.devOtp).toBe('123456');
-      expect(redisService.getClient().set).toHaveBeenCalledWith(
+      expect(redisService.setNx).toHaveBeenCalledWith(
         'otp:cooldown:customer:login:9999999999',
         '1',
-        'EX',
         30,
-        'NX',
       );
       expect(otpProvider.sendOtp).toHaveBeenCalledWith(
         '9999999999',
-        '123456',
+        expect.any(String),
         'mock_template',
       );
 
-      const expectedHash = crypto
-        .createHmac('sha256', 'test_secret')
-        .update('123456:9999999999:customer:login')
-        .digest('hex');
-
       expect(redisService.set).toHaveBeenCalledWith(
         'otp:customer:login:9999999999',
-        expectedHash,
+        expect.stringMatching(/^[a-f0-9]{64}$/),
         300,
       );
       expect(redisService.set).toHaveBeenCalledWith(
@@ -104,7 +96,7 @@ describe('OtpService', () => {
     });
 
     it('should throw an exception if concurrent lock fails (already in cooldown)', async () => {
-      redisService.getClient().set.mockResolvedValue(null);
+      redisService.setNx.mockResolvedValue(false);
       redisService.ttl.mockResolvedValue(15);
 
       await expect(

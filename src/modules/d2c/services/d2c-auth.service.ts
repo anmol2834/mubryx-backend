@@ -41,7 +41,7 @@ export class D2cAuthService {
 
     const result = await this.otpService.requestOtp(
       normalizedPhone,
-      'TECHNICIAN',
+      'D2C',
       'LOGIN',
     );
 
@@ -73,7 +73,7 @@ export class D2cAuthService {
     await this.otpService.verifyOtp(
       normalizedPhone,
       code,
-      'TECHNICIAN',
+      'D2C',
       'LOGIN',
     );
 

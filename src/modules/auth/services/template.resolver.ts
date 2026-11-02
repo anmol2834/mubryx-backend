@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
-export type ActorType = 'CUSTOMER' | 'TECHNICIAN' | 'ADMIN';
+export type ActorType = 'CUSTOMER' | 'TECHNICIAN' | 'ADMIN' | 'D2C';
 export type OtpPurpose = 'LOGIN' | 'REGISTRATION' | 'PASSWORD_RESET';
 
 @Injectable()
@@ -20,15 +20,20 @@ export class TemplateResolver {
 
     let templateName = this.configService.get<string>(envKey);
 
+    if (!templateName && actor.toUpperCase() === 'D2C' && purpose.toUpperCase() === 'LOGIN') {
+      templateName = this.configService.get<string>('TWOFACTOR_TEMPLATE_TECHNICIAN_LOGIN');
+    }
+
     if (!templateName && actor.toUpperCase() === 'ADMIN' && purpose.toUpperCase() === 'LOGIN') {
       templateName = this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN');
     }
 
     if (!templateName) {
-      throw new Error(`2Factor template for ${actor} ${purpose} is not configured.`);
+      templateName =
+        this.configService.get<string>('TWOFACTOR_TEMPLATE_CUSTOMER_LOGIN') ||
+        'Customer Login';
     }
 
     return templateName;
   }
 }
-

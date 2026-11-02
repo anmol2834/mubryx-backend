@@ -1,6 +1,7 @@
 import {
   Injectable,
   Inject,
+  Optional,
   Logger,
   NotFoundException,
   ForbiddenException,
@@ -12,6 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
+import { NotificationsService } from '../notifications/notifications.service';
 import { CreateReviewDto } from './dto/create-review.dto';
 import {
   STORAGE_PROVIDER,
@@ -28,6 +30,7 @@ export class ReviewsService {
     private readonly realtimeService: RealtimeService,
     private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   /**
@@ -270,6 +273,37 @@ export class ReviewsService {
     if (techUserId) {
       this.realtimeService.emitToUser(
         techUserId,
+        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
+        realTimePayload,
+      );
+
+      // Enterprise Reliability: Send high-priority background FCM push notification to technician
+      if (this.notificationsService) {
+        this.notificationsService
+          .sendBookingUpdate(
+            techUserId,
+            '⭐️ Customer Review Received',
+            'Customer has submitted their review! Ask them for their 4-digit Happy Code to complete the booking.',
+            {
+              type: 'REVIEW_SUBMITTED',
+              bookingId,
+              happyCodeReleased: 'true',
+              channelId: 'booking_updates',
+              priority: 'high',
+            },
+            'TECHNICIAN',
+          )
+          .catch((err) => {
+            this.logger.warn(
+              `Failed to dispatch technician review submitted push notification: ${err?.message}`,
+            );
+          });
+      }
+    }
+
+    if (booking.technicianId) {
+      this.realtimeService.emitToTechnician(
+        booking.technicianId,
         REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
         realTimePayload,
       );
