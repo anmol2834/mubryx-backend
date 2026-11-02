@@ -13,41 +13,52 @@ export class FailoverOtpProvider implements OtpProvider {
   ) {}
 
   async sendOtp(phone: string, otp: string, template?: string): Promise<void> {
-    try {
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    this.logger.log(
+      `[Enterprise Dual-Dispatch] Broadcasting priority Text SMS OTP for +91${cleanPhone} simultaneously across ShreeSMS DLT & 2Factor SMS pipelines...`,
+    );
+
+    // Parallel Dual-Dispatch: Both ShreeSMS DLT and 2Factor pure SMS send the exact same 6-digit OTP
+    const [shreeResult, twoFactorResult] = await Promise.allSettled([
+      this.primaryProvider.sendOtp(phone, otp, template),
+      this.secondaryProvider.sendOtp(phone, otp, template),
+    ]);
+
+    const shreeSuccess = shreeResult.status === 'fulfilled';
+    const twoFactorSuccess = twoFactorResult.status === 'fulfilled';
+
+    if (shreeSuccess || twoFactorSuccess) {
       this.logger.log(
-        `[Enterprise OTP Dispatcher] Attempting Primary Gateway (ShreeSMS DLT) for phone ${phone}...`,
+        `[Enterprise Dual-Dispatch] Priority Text SMS delivered for +91${cleanPhone} [ShreeSMS DLT: ${shreeSuccess ? 'SUCCESS' : 'FAILED'}, 2Factor SMS: ${twoFactorSuccess ? 'SUCCESS' : 'FAILED'}]`,
       );
-      await this.primaryProvider.sendOtp(phone, otp, template);
-      this.logger.log(
-        `[Enterprise OTP Dispatcher] Primary Gateway (ShreeSMS) succeeded for phone ${phone}`,
-      );
-      return;
-    } catch (primaryError) {
-      const primaryMsg =
-        primaryError instanceof Error ? primaryError.message : String(primaryError);
-
-      this.logger.warn(
-        `[Enterprise OTP Dispatcher] Primary Gateway (ShreeSMS) failed for phone ${phone}: "${primaryMsg}". Executing automatic failover to Secondary Gateway (2Factor Pure SMS)...`,
-      );
-
-      try {
-        await this.secondaryProvider.sendOtp(phone, otp, template);
-        this.logger.log(
-          `[Enterprise OTP Dispatcher] Failover Gateway (2Factor Pure SMS) successfully delivered OTP for phone ${phone}`,
+      if (!shreeSuccess) {
+        this.logger.warn(
+          `[Enterprise Dual-Dispatch] ShreeSMS reported: ${(shreeResult as PromiseRejectedResult).reason?.message}`,
         );
-        return;
-      } catch (secondaryError) {
-        const secondaryMsg =
-          secondaryError instanceof Error
-            ? secondaryError.message
-            : String(secondaryError);
-
-        this.logger.error(
-          `[Enterprise OTP Dispatcher] CRITICAL: Both Primary (ShreeSMS) and Failover (2Factor) gateways failed for phone ${phone}. Last error: "${secondaryMsg}"`,
-        );
-        throw secondaryError;
       }
+      if (!twoFactorSuccess) {
+        this.logger.warn(
+          `[Enterprise Dual-Dispatch] 2Factor reported: ${(twoFactorResult as PromiseRejectedResult).reason?.message}`,
+        );
+      }
+      return;
     }
+
+    // Both failed
+    const shreeErr =
+      (shreeResult as PromiseRejectedResult).reason?.message ||
+      'ShreeSMS dispatch error';
+    const twoFactorErr =
+      (twoFactorResult as PromiseRejectedResult).reason?.message ||
+      '2Factor dispatch error';
+
+    this.logger.error(
+      `[Enterprise Dual-Dispatch] CRITICAL: Both priority Text SMS gateways failed for +91${cleanPhone}. ShreeSMS: "${shreeErr}", 2Factor: "${twoFactorErr}"`,
+    );
+
+    throw (
+      (twoFactorResult as PromiseRejectedResult).reason ||
+      (shreeResult as PromiseRejectedResult).reason
+    );
   }
 }
-
