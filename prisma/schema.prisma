@@ -1478,7 +1478,7 @@ model AccountDeletionRequest {
   id              String                @id @default(cuid())
   requestId       String                @unique // Formatted reference ID: MDB-XXXXXXXX
   accountType     AccountDeletionType
-  phoneNumber     String                // Normalized 10-digit Indian phone number
+  phoneNumber     String // Normalized 10-digit Indian phone number
   userId          String?
   reason          String
   status          DeletionRequestStatus @default(PENDING)
@@ -1494,7 +1494,7 @@ model AccountDeletionRequest {
   userAgent       String?
   metadata        Json?
 
-  user            User?                 @relation("UserDeletionRequests", fields: [userId], references: [id], onDelete: SetNull)
+  user User? @relation("UserDeletionRequests", fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([phoneNumber])
   @@index([accountType])
@@ -1587,40 +1587,40 @@ enum D2cEvidenceType {
 // ─── D2C Technician Profile (Isolated from Marketplace) ─────────────────────
 
 model D2cTechnicianProfile {
-  id                String              @id @default(cuid())
-  userId            String              @unique
-  user              User                @relation("UserToD2cProfile", fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation("UserToD2cProfile", fields: [userId], references: [id], onDelete: Cascade)
 
-  fullName          String?
-  alternatePhone    String?
-  operatingCity     D2cCity             @default(AHMEDABAD)
-  localityArea      String?
-  servicePincode    String              @default("380001")
-  experienceYears   String?             @default("3-5 Years")
-  selectedSkills    String[]            // e.g. ["Air Conditioner", "Refrigerator"]
-  hasOwnVehicle     Boolean             @default(true)
-  hasOwnToolkit     Boolean             @default(true)
+  fullName        String?
+  alternatePhone  String?
+  operatingCity   D2cCity  @default(AHMEDABAD)
+  localityArea    String?
+  servicePincode  String   @default("380001")
+  experienceYears String?  @default("3-5 Years")
+  selectedSkills  String[] // e.g. ["Air Conditioner", "Refrigerator"]
+  hasOwnVehicle   Boolean  @default(true)
+  hasOwnToolkit   Boolean  @default(true)
 
   onboardingStatus  D2cOnboardingStatus @default(DRAFT)
   profilePhotoUrl   String?
   aadhaarPhotoUrl   String?
   drivingLicenseUrl String?
 
-  isOnline          Boolean             @default(false)
-  currentLatitude   Float?
-  currentLongitude  Float?
-  lastActiveAt      DateTime?
+  isOnline         Boolean   @default(false)
+  currentLatitude  Float?
+  currentLongitude Float?
+  lastActiveAt     DateTime?
 
   submittedAt       DateTime?
   approvedAt        DateTime?
   approvedByAdminId String?
 
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  assignedJobs      D2cOemJob[]
-  jobAssignments    D2cJobAssignment[]
-  approvalRequests  D2cApprovalRequest[]
+  assignedJobs     D2cOemJob[]
+  jobAssignments   D2cJobAssignment[]
+  approvalRequests D2cApprovalRequest[]
 
   @@index([operatingCity])
   @@index([onboardingStatus])
@@ -1631,78 +1631,78 @@ model D2cTechnicianProfile {
 // ─── D2C OEM Multi-Brand Service Job ────────────────────────────────────────
 
 model D2cOemJob {
-  id                    String                @id @default(cuid())
-  jobTicketNumber       String                @unique // e.g. "MBX-LG-2026-00101"
-  inquiryCode           String?               // Original CRM inquiry code entered by admin
-  canonicalInquiryCode  String?               @unique // Canonical normalized uppercase inquiry code
-  brandName             String                // "LG", "SAMSUNG", "VOLTAS", "DAIKIN", etc.
-  customerName          String
-  customerPhone         String
-  alternatePhone        String?
-  serviceAddress        String
-  city                  D2cCity               @default(AHMEDABAD)
-  pinCode               String?
+  id                   String  @id @default(cuid())
+  jobTicketNumber      String  @unique // e.g. "MBX-LG-2026-00101"
+  inquiryCode          String? // Original CRM inquiry code entered by admin
+  canonicalInquiryCode String? @unique // Canonical normalized uppercase inquiry code
+  brandName            String // "LG", "SAMSUNG", "VOLTAS", "DAIKIN", etc.
+  customerName         String
+  customerPhone        String
+  alternatePhone       String?
+  serviceAddress       String
+  city                 D2cCity @default(AHMEDABAD)
+  pinCode              String?
 
-  applianceCategory     String                // "Air Conditioner", "Refrigerator", etc.
-  modelNumber           String?
-  serialNumber          String?
-  warrantyType          String?               @default("IN_WARRANTY") // "IN_WARRANTY", "OUT_OF_WARRANTY"
-  reportedFault         String?
-  appointmentDate       DateTime
-  timeSlot              String                // "10:00 AM - 01:00 PM"
-  adminRemarks          String?
-  initialRemark         String?
+  applianceCategory String // "Air Conditioner", "Refrigerator", etc.
+  modelNumber       String?
+  serialNumber      String?
+  warrantyType      String?  @default("IN_WARRANTY") // "IN_WARRANTY", "OUT_OF_WARRANTY"
+  reportedFault     String?
+  appointmentDate   DateTime
+  timeSlot          String // "10:00 AM - 01:00 PM"
+  adminRemarks      String?
+  initialRemark     String?
 
-  status                D2cJobStatus          @default(PENDING_ASSIGNMENT)
-  assignedTechnicianId  String?
-  assignedTechnician    D2cTechnicianProfile? @relation(fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
-  assignedAt            DateTime?
-  acknowledgedAt        DateTime?
-  startedAt             DateTime?
-  completedAt           DateTime?
-  cancelledAt           DateTime?
-  cancellationReason    String?
+  status               D2cJobStatus          @default(PENDING_ASSIGNMENT)
+  assignedTechnicianId String?
+  assignedTechnician   D2cTechnicianProfile? @relation(fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
+  assignedAt           DateTime?
+  acknowledgedAt       DateTime?
+  startedAt            DateTime?
+  completedAt          DateTime?
+  cancelledAt          DateTime?
+  cancellationReason   String?
 
   // High Priority Management
-  isHighPriority        Boolean               @default(false)
-  priorityReason        String?
-  priorityChangedAt     DateTime?
-  priorityChangedBy     String?
+  isHighPriority    Boolean   @default(false)
+  priorityReason    String?
+  priorityChangedAt DateTime?
+  priorityChangedBy String?
 
   // Cancellation Lifecycle Tracking
-  cancellationStatus          D2cCancellationStatus @default(NONE)
-  cancellationRequestedAt     DateTime?
-  cancellationApprovedAt      DateTime?
-  cancellationApprovedBy      String?
-  cancellationCustomerCode    String?
-  cancellationCodeReceivedAt  DateTime?
-  crmCancellationConfirmedAt  DateTime?
-  crmCancellationConfirmedBy  String?
+  cancellationStatus         D2cCancellationStatus @default(NONE)
+  cancellationRequestedAt    DateTime?
+  cancellationApprovedAt     DateTime?
+  cancellationApprovedBy     String?
+  cancellationCustomerCode   String?
+  cancellationCodeReceivedAt DateTime?
+  crmCancellationConfirmedAt DateTime?
+  crmCancellationConfirmedBy String?
   crmCancellationRemark      String?
 
   // Completion & Field Verification
-  completionOutcome     String?               // "Repaired & Verified", "Part Requisitioned", etc.
+  completionOutcome     String? // "Repaired & Verified", "Part Requisitioned", etc.
   completionRemark      String?
   verifiedModel         String?
   verifiedSerial        String?
   customerFeedbackScore Int?
 
   // Manual Brand CRM Reconciliation
-  crmSyncStatus         D2cCrmSyncStatus      @default(PENDING_SYNC)
-  crmSyncedAt           DateTime?
-  crmSyncedByAdminId    String?
-  crmSyncNotes          String?               // Notes from Mubryx operator on OEM portal entry
+  crmSyncStatus      D2cCrmSyncStatus @default(PENDING_SYNC)
+  crmSyncedAt        DateTime?
+  crmSyncedByAdminId String?
+  crmSyncNotes       String? // Notes from Mubryx operator on OEM portal entry
 
-  version               Int                   @default(1)
+  version Int @default(1)
 
-  createdAt             DateTime              @default(now())
-  updatedAt             DateTime              @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  evidences             D2cJobEvidence[]
-  assignments           D2cJobAssignment[]
-  approvalRequests      D2cApprovalRequest[]
-  documents             D2cJobDocument[]
-  auditLogs             D2cJobAuditLog[]
+  evidences        D2cJobEvidence[]
+  assignments      D2cJobAssignment[]
+  approvalRequests D2cApprovalRequest[]
+  documents        D2cJobDocument[]
+  auditLogs        D2cJobAuditLog[]
 
   @@index([brandName])
   @@index([city])
@@ -1738,15 +1738,15 @@ model D2cJobEvidence {
 // ─── D2C Job Assignment History ─────────────────────────────────────────────
 
 model D2cJobAssignment {
-  id           String              @id @default(cuid())
+  id           String               @id @default(cuid())
   jobId        String
-  job          D2cOemJob           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  job          D2cOemJob            @relation(fields: [jobId], references: [id], onDelete: Cascade)
   technicianId String
   technician   D2cTechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  assignedBy   String              // Admin ID
-  reason       String?             // e.g. "Initial Assignment", "Reassigned: technician unavailable"
-  status       D2cAssignmentStatus @default(ACTIVE)
-  assignedAt   DateTime            @default(now())
+  assignedBy   String // Admin ID
+  reason       String? // e.g. "Initial Assignment", "Reassigned: technician unavailable"
+  status       D2cAssignmentStatus  @default(ACTIVE)
+  assignedAt   DateTime             @default(now())
   endedAt      DateTime?
   endedBy      String?
   endedReason  String?
@@ -1760,23 +1760,23 @@ model D2cJobAssignment {
 // ─── D2C Technician Approval Request ────────────────────────────────────────
 
 model D2cApprovalRequest {
-  id                 String                 @id @default(cuid())
-  jobId              String
-  job                D2cOemJob              @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  technicianId       String
-  technician         D2cTechnicianProfile   @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  requestType        D2cApprovalRequestType
-  technicianRemark   String
-  reason             String?
-  proposedDate       DateTime?
-  proposedTimeSlot   String?
-  attachments        Json?
-  status             D2cApprovalStatus      @default(PENDING_REVIEW)
-  reviewedByAdminId  String?
-  reviewReason       String?
-  submittedAt        DateTime               @default(now())
-  reviewedAt         DateTime?
-  version            Int                    @default(1)
+  id                String                 @id @default(cuid())
+  jobId             String
+  job               D2cOemJob              @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  technicianId      String
+  technician        D2cTechnicianProfile   @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  requestType       D2cApprovalRequestType
+  technicianRemark  String
+  reason            String?
+  proposedDate      DateTime?
+  proposedTimeSlot  String?
+  attachments       Json?
+  status            D2cApprovalStatus      @default(PENDING_REVIEW)
+  reviewedByAdminId String?
+  reviewReason      String?
+  submittedAt       DateTime               @default(now())
+  reviewedAt        DateTime?
+  version           Int                    @default(1)
 
   @@index([jobId])
   @@index([technicianId])
@@ -1791,8 +1791,8 @@ model D2cJobDocument {
   id               String    @id @default(cuid())
   jobId            String
   job              D2cOemJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  documentType     String    // "BILL", "MODEL_PROOF", "HAPPY_CODE", "JOB_SHEET", "OTHER"
-  documentName     String    // "Bill", "Model", "HappyCode"
+  documentType     String // "BILL", "MODEL_PROOF", "HAPPY_CODE", "JOB_SHEET", "OTHER"
+  documentName     String // "Bill", "Model", "HappyCode"
   fileUrl          String
   objectKey        String?
   originalFilename String
@@ -1815,8 +1815,8 @@ model D2cJobAuditLog {
   job                 D2cOemJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
   inquiryCodeSnapshot String
   actorId             String
-  actorRole           String    // "ADMIN", "SUPER_ADMIN", "D2C_TECHNICIAN", "SYSTEM"
-  action              String    // "JOB_REGISTERED", "ASSIGNED", "REASSIGNED", "PRIORITY_CHANGED", etc.
+  actorRole           String // "ADMIN", "SUPER_ADMIN", "D2C_TECHNICIAN", "SYSTEM"
+  action              String // "JOB_REGISTERED", "ASSIGNED", "REASSIGNED", "PRIORITY_CHANGED", etc.
   entityType          String    @default("D2cOemJob")
   reason              String?
   beforeState         Json?
@@ -1832,3 +1832,65 @@ model D2cJobAuditLog {
   @@map("d2c_job_audit_logs")
 }
 
+// --- Enterprise OTP Delivery & Tracking ------------------------------------
+
+enum OtpDeliveryStatus {
+  PENDING
+  SUBMITTED
+  ACCEPTED
+  DELIVERED
+  FAILED
+  REJECTED
+  UNKNOWN
+  EXPIRED
+}
+
+enum OtpChallengeStatus {
+  PENDING
+  VERIFIED
+  EXPIRED
+  FAILED
+}
+
+model OtpChallenge {
+  id          String             @id @default(cuid())
+  phone       String             @db.VarChar(15)
+  actor       String             @default("CUSTOMER") @db.VarChar(20)
+  purpose     String             @default("LOGIN") @db.VarChar(20)
+  hashedOtp   String             @db.VarChar(128)
+  status      OtpChallengeStatus @default(PENDING)
+  attempts    Int                @default(0)
+  maxAttempts Int                @default(5)
+  expiresAt   DateTime
+  verifiedAt  DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  dispatches OtpDispatch[]
+
+  @@index([phone, actor, purpose])
+  @@index([expiresAt])
+  @@map("otp_challenges")
+}
+
+model OtpDispatch {
+  id              String            @id @default(cuid())
+  challengeId     String
+  challenge       OtpChallenge      @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+  provider        String            @db.VarChar(30)
+  providerRef     String?           @db.VarChar(100)
+  dispatchStatus  String            @default("PENDING") @db.VarChar(20)
+  deliveryStatus  OtpDeliveryStatus @default(PENDING)
+  attemptCount    Int               @default(1)
+  errorCode       String?           @db.VarChar(50)
+  errorMessage    String?           @db.Text
+  responsePayload String?           @db.Text
+  lastCallbackAt  DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([challengeId])
+  @@index([providerRef])
+  @@index([provider, deliveryStatus])
+  @@map("otp_dispatches")
+}

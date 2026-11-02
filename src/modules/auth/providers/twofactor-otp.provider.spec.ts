@@ -43,10 +43,8 @@ describe('TwoFactorOtpProvider', () => {
         .fn()
         .mockResolvedValue({ Status: 'Success', Details: 'session-uuid' }),
     });
-
-    await expect(
-      provider.sendOtp('9999999999', '123456', 'template1'),
-    ).resolves.toBeUndefined();
+    const res = await provider.sendOtp('9999999999', '123456', 'template1');
+    expect(res).toMatchObject({ provider: 'TWOFACTOR', providerRef: 'session-uuid', status: 'ACCEPTED' });
     expect(fetchMock).toHaveBeenCalledWith(
       'https://2factor.in/API/V1/test-api-key/SMS/9999999999/123456/template1',
       expect.objectContaining({ method: 'GET' }),

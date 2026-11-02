@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OtpProvider } from './otp.provider.interface';
+import { OtpProvider, OtpDispatchResult } from './otp.provider.interface';
 import {
   SmsConfigurationError,
   SmsProviderError,
@@ -34,7 +34,7 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     }
   }
 
-  async sendOtp(phone: string, otp: string, template?: string): Promise<void> {
+  async sendOtp(phone: string, otp: string, template?: string): Promise<OtpDispatchResult> {
     if (!this.apiKey) {
       throw new SmsConfigurationError(
         'SMS Provider configuration error: ShreeSMS API Key missing',
@@ -74,7 +74,7 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const targetMobile =
       cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
     const smsType = this.config.get<string>('SHREESMS_TYPE') || '1';
-    
+
     // Pass both EntityID/TemplateID and PEID/DLT_TE_ID for universal TRAI DLT compliance across all telecom circles
     const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=${smsType}&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}&PEID=${this.entityId}&DLT_TE_ID=${templateId}`;
 
@@ -85,7 +85,7 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     let response: Response;
     try {
       const controller = new AbortController();
-      // Primary provider timeout set to 6 seconds to trigger fast failover if gateway is sluggish
+      // Bounded timeout set to 6 seconds
       const timeout = setTimeout(() => controller.abort(), 6000);
       try {
         response = await fetch(url, {
@@ -108,19 +108,30 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     }
 
     const responseText = await response.text();
+    const cleanText = responseText.trim().replace(/<br\s*\/?>/gi, '');
+    const parts = cleanText.split('|');
+    const isOk = parts[0]?.toLowerCase() === 'ok';
+    const messageId = isOk && parts.length >= 3 ? parts[2]?.trim() : undefined;
 
-    // ShreeSMS returns 'ok|<phone>|<messageId><br />' on successful delivery acceptance
+    // ShreeSMS returns 'ok|<phone>|<messageId><br />' on successful gateway acceptance
     if (
       !response.ok ||
-      !responseText.toLowerCase().startsWith('ok') ||
-      responseText.toLowerCase().includes('error')
+      !isOk ||
+      cleanText.toLowerCase().includes('error')
     ) {
       this.logger.error(`ShreeSMS Error Response: ${responseText}`);
-      throw new SmsProviderError(`Provider rejected request: ${responseText}`);
+      throw new SmsProviderError(`ShreeSMS rejected request: ${cleanText}`);
     }
 
     this.logger.log(
-      `Successfully sent OTP via ShreeSMS for phone: ${phone} (Response: ${responseText.trim()})`,
+      `Successfully queued OTP via ShreeSMS for phone: ${phone} (MsgID: ${messageId || 'N/A'}, Response: ${cleanText})`,
     );
+
+    return {
+      provider: 'SHREESMS',
+      providerRef: messageId,
+      status: 'ACCEPTED',
+      rawResponse: cleanText,
+    };
   }
 }

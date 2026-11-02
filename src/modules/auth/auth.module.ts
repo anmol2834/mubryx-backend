@@ -3,8 +3,10 @@ import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
 import { AuthController } from './auth.controller';
+import { DlrController } from './controllers/dlr.controller';
 import { AuthService } from './auth.service';
 import { OtpService } from './services/otp.service';
+import { OtpTrackingService } from './services/otp-tracking.service';
 import { TokenService } from './services/token.service';
 import { TemplateResolver } from './services/template.resolver';
 import { OTP_PROVIDER } from './providers/otp.provider.interface';
@@ -28,10 +30,11 @@ import { ReviewAccountService } from './services/review-account.service';
       }),
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, DlrController],
   providers: [
     AuthService,
     OtpService,
+    OtpTrackingService,
     TokenService,
     TemplateResolver,
     ReviewAccountService,
@@ -61,7 +64,7 @@ import { ReviewAccountService } from './services/review-account.service';
         } else if (smsProvider === 'mock' || smsProvider === 'development') {
           return developmentOtpProvider;
         }
-        // Default to Enterprise Failover (Primary: ShreeSMS DLT, Secondary: 2Factor Pure SMS)
+        // Default to Enterprise Dual-Dispatch (Priority Parallel Text SMS across ShreeSMS DLT & 2Factor SMS)
         return failoverOtpProvider;
       },
       inject: [
@@ -77,6 +80,7 @@ import { ReviewAccountService } from './services/review-account.service';
   exports: [
     AuthService,
     OtpService,
+    OtpTrackingService,
     TokenService,
     ReviewAccountService,
     OTP_PROVIDER,

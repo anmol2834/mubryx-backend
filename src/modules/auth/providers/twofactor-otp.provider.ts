@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OtpProvider } from './otp.provider.interface';
+import { OtpProvider, OtpDispatchResult } from './otp.provider.interface';
 import {
   SmsConfigurationError,
   SmsProviderError,
@@ -24,7 +24,7 @@ export class TwoFactorOtpProvider implements OtpProvider {
     }
   }
 
-  async sendOtp(phone: string, otp: string, template?: string): Promise<void> {
+  async sendOtp(phone: string, otp: string, template?: string): Promise<OtpDispatchResult> {
     if (!this.apiKey) {
       this.logger.error('Cannot send OTP. TWOFACTOR_API_KEY is missing.');
       throw new SmsConfigurationError(
@@ -37,28 +37,6 @@ export class TwoFactorOtpProvider implements OtpProvider {
       throw new SmsConfigurationError(
         'SMS Provider configuration error: Template missing',
       );
-    }
-
-    let msgText = '';
-    if (template === 'Customer Login') {
-      msgText = `Dear Customer, ${otp} is your Mubryx Login verification code. Do not share OTP with anyone for account safety. Team Mubryx.`;
-    } else if (template === 'Engineer Login') {
-      msgText = `Dear Engineer, ${otp} is your Mubryx Account Login OTP. Team Mubryx.`;
-    } else {
-      // Fallback
-      msgText = `Dear Customer, ${otp} is your Mubryx Login verification code. Do not share OTP with anyone for account safety. Team Mubryx.`;
-    }
-
-    // TwoFactor endpoint for sending Transactional SMS
-    const encodedMsg = encodeURIComponent(msgText);
-
-    // Read PEID and CTID from environment if they are configured
-    const peid = this.config.get<string>('TWOFACTOR_PEID') || '';
-    let ctid = '';
-    if (template === 'Customer Login') {
-      ctid = this.config.get<string>('TWOFACTOR_CTID_CUSTOMER') || '';
-    } else if (template === 'Engineer Login') {
-      ctid = this.config.get<string>('TWOFACTOR_CTID_ENGINEER') || '';
     }
 
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
@@ -86,9 +64,8 @@ export class TwoFactorOtpProvider implements OtpProvider {
     let response: Response;
 
     try {
-      // Create a timeout controller to explicitly handle timeouts
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000); // 10s timeout
+      const timeout = setTimeout(() => controller.abort(), 6000); // Bounded 6s timeout
 
       try {
         response = await fetch(url, {
@@ -162,6 +139,12 @@ export class TwoFactorOtpProvider implements OtpProvider {
       this.logger.log(
         `Successfully sent OTP via 2Factor for template: ${template}. Session ID: ${data.Details}`,
       );
+      return {
+        provider: 'TWOFACTOR',
+        providerRef: data.Details,
+        status: 'ACCEPTED',
+        rawResponse: JSON.stringify(data),
+      };
     } else {
       this.logger.warn(
         `2Factor API returned unknown success structure: ${JSON.stringify(data)}`,
