@@ -604,7 +604,10 @@ export class D2cAdminJobsService {
    * 4. Update Job Details (Customer info, address, remarks) with audit trail.
    */
   async updateJob(id: string, dto: D2cUpdateJobDetailsDto, adminId?: string) {
-    const existing = await this.prisma.d2cOemJob.findUnique({ where: { id } });
+    const existing = await this.prisma.d2cOemJob.findUnique({
+      where: { id },
+      include: { assignedTechnician: true },
+    });
     if (!existing) {
       throw new NotFoundException(`OEM Service Job "${id}" not found.`);
     }
@@ -659,6 +662,26 @@ export class D2cAdminJobsService {
     }, { timeout: 30000, maxWait: 15000 });
 
     await this.invalidateD2cCache();
+
+    // Realtime broadcast to assigned technician and operations desk
+    if (existing.assignedTechnicianId) {
+      this.realtimeService.emitToD2cTechnician(
+        existing.assignedTechnicianId,
+        'd2c:job:updated',
+        {
+          jobId: id,
+          jobTicketNumber: updated.jobTicketNumber,
+          customerName: updated.customerName,
+          customerPhone: updated.customerPhone,
+          serviceAddress: updated.serviceAddress,
+          city: updated.city,
+          applianceCategory: updated.applianceCategory,
+          modelNumber: updated.modelNumber,
+        },
+        existing.assignedTechnician?.userId,
+      );
+    }
+    this.realtimeService.emitToD2cAdmins('d2c:job:updated', { jobId: id, updated });
 
     return {
       success: true,
@@ -1285,31 +1308,37 @@ export class D2cAdminJobsService {
       return j;
     }, { timeout: 30000, maxWait: 15000 });
 
-    // Realtime push to assigned technician
+    // Realtime push to assigned technician and admin operations desk
     if (job.assignedTechnicianId) {
+      const priorityPayload = {
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        isHighPriority: dto.isHighPriority,
+        reason: dto.reason,
+      };
       try {
-        (this.realtimeService as any).emitToRoom?.(
-          `d2c:technician:${job.assignedTechnicianId}`,
+        this.realtimeService.emitToD2cTechnician(
+          job.assignedTechnicianId,
           'd2c:job:priority_changed',
-          {
-            jobId: job.id,
-            isHighPriority: dto.isHighPriority,
-            reason: dto.reason,
-          },
+          priorityPayload,
+          job.assignedTechnician?.userId,
         );
-        (this.realtimeService as any).emitToRoom?.(
-          `d2c:technician:${job.assignedTechnicianId}`,
+        this.realtimeService.emitToD2cTechnician(
+          job.assignedTechnicianId,
           'd2c:job:updated',
-          {
-            jobId: job.id,
-            isHighPriority: dto.isHighPriority,
-            reason: dto.reason,
-          },
+          priorityPayload,
+          job.assignedTechnician?.userId,
         );
       } catch (e) {
         this.logger.warn('Priority realtime push failed:', e);
       }
     }
+    this.realtimeService.emitToD2cAdmins('d2c:job:priority_changed', {
+      jobId: job.id,
+      jobTicketNumber: job.jobTicketNumber,
+      isHighPriority: dto.isHighPriority,
+      reason: dto.reason,
+    });
 
     await this.invalidateD2cCache();
 
@@ -2872,6 +2901,8 @@ export class D2cAdminJobsService {
       }
 
       const socketPayload = {
+        jobId: params.metadata?.jobId || null,
+        jobTicketNumber: params.metadata?.jobTicketNumber || null,
         type: params.type,
         title: params.title,
         message: params.message,
@@ -2880,18 +2911,21 @@ export class D2cAdminJobsService {
       };
 
       // 1. Isolated Realtime Socket Broadcast (Dedicated D2C rooms only)
+      // Uses emitToRooms with combined array so Socket.IO natively deduplicates connected clients
+      const targetRooms: string[] = [];
       if (targetTechnicianId) {
-        (this.realtimeService as any).emitToRoom?.(
-          `d2c:technician:${targetTechnicianId}`,
+        targetRooms.push(`d2c:technician:${targetTechnicianId}`);
+      }
+      if (targetUserId) {
+        targetRooms.push(`d2c:user:${targetUserId}`);
+      }
+      if (targetRooms.length > 0) {
+        this.realtimeService.emitToRooms(
+          targetRooms,
           params.socketEvent || 'd2c:notification',
           socketPayload,
         );
       }
-      (this.realtimeService as any).emitToRoom?.(
-        `d2c:user:${targetUserId}`,
-        params.socketEvent || 'd2c:notification',
-        socketPayload,
-      );
 
       // 2. Persist in database strictly isolated to target technician's user account
       await this.prisma.notification.create({
@@ -2961,21 +2995,13 @@ export class D2cAdminJobsService {
         isHighPriority: job.isHighPriority,
       };
 
-      const d2cTechRoom = `d2c:technician:${technicianId}`;
-      (this.realtimeService as any).emitToRoom?.(
-        d2cTechRoom,
-        'd2c:job:assigned',
-        payload,
-      );
+      const targetRooms = [`d2c:technician:${technicianId}`];
+      if (targetUserId) {
+        targetRooms.push(`d2c:user:${targetUserId}`);
+      }
+      this.realtimeService.emitToRooms(targetRooms, 'd2c:job:assigned', payload);
 
       if (targetUserId) {
-        const d2cUserRoom = `d2c:user:${targetUserId}`;
-        (this.realtimeService as any).emitToRoom?.(
-          d2cUserRoom,
-          'd2c:job:assigned',
-          payload,
-        );
-
         // Authoritatively persist D2C job notification in DB
         await this.prisma.notification.create({
           data: {

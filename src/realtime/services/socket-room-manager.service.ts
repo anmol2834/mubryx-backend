@@ -146,10 +146,11 @@ export class SocketRoomManagerService {
       }
     }
 
-    // 3. Admin socket scoping
+    // 4. Admin socket scoping
     if (!isExplicitCustomer && !isExplicitTechnician && (userRoles.includes(UserRole.ADMIN) || userRoles.includes(UserRole.SUPER_ADMIN))) {
       roomsToJoin.push(this.getAdminRoom(user.userId));
       roomsToJoin.push(this.getRoleRoom(UserRole.ADMIN));
+      roomsToJoin.push('d2c:admin');
     }
 
     await socket.join(roomsToJoin);

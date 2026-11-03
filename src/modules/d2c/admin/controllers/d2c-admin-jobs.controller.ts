@@ -19,6 +19,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { createReadStream, existsSync, statSync } from 'fs';
+import { join } from 'path';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../../common/guards/roles.guard';
 import { Roles } from '../../../../common/decorators/roles.decorator';
@@ -322,9 +324,41 @@ export class D2cAdminJobsController {
     const adminId = getAdminId(user);
     const meta = await this.adminJobsService.getDocumentDownloadMeta(id, adminId);
 
-    // Set authoritative Content-Disposition and redirect / stream
+    // Set authoritative Content-Disposition and expose headers for browser fetch()
     reply.header('Content-Disposition', `attachment; filename="${meta.filename}"`);
     reply.header('Content-Type', meta.mimeType || 'application/octet-stream');
+    reply.header('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length');
+    reply.header('Access-Control-Allow-Origin', '*');
+
+    // If local relative upload path
+    if (!meta.fileUrl.startsWith('http://') && !meta.fileUrl.startsWith('https://')) {
+      const marker = '/public/uploads/';
+      const idx = meta.fileUrl.indexOf(marker);
+      const subPath = idx !== -1 ? meta.fileUrl.substring(idx + marker.length) : meta.fileUrl;
+      const cleanSub = subPath.replace(/\.\./g, '');
+      const fullDiskPath = join(process.cwd(), 'public', 'uploads', cleanSub);
+
+      if (existsSync(fullDiskPath)) {
+        const stat = statSync(fullDiskPath);
+        reply.header('Content-Length', stat.size);
+        return reply.send(createReadStream(fullDiskPath));
+      }
+
+      // If missing on local disk, pull from live production mirror
+      try {
+        const remoteUrl = `https://api.mubryx.com/public/uploads/${cleanSub}`;
+        const remoteRes = await fetch(remoteUrl);
+        if (remoteRes.ok) {
+          const buffer = Buffer.from(await remoteRes.arrayBuffer());
+          reply.header('Content-Length', buffer.length);
+          return reply.send(buffer);
+        }
+      } catch {
+        // Fallback to redirect
+      }
+
+      return reply.redirect(meta.fileUrl);
+    }
 
     if (meta.fileUrl.startsWith('http://') || meta.fileUrl.startsWith('https://')) {
       // Stream remote S3/Wasabi file to preserve Content-Disposition header
@@ -334,7 +368,9 @@ export class D2cAdminJobsController {
           return reply.status(fetchRes.status).send('Failed to fetch document from storage.');
         }
         const buffer = await fetchRes.arrayBuffer();
-        return reply.send(Buffer.from(buffer));
+        const buf = Buffer.from(buffer);
+        reply.header('Content-Length', buf.length);
+        return reply.send(buf);
       } catch {
         return reply.redirect(meta.fileUrl);
       }

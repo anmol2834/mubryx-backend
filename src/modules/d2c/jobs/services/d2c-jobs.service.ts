@@ -31,6 +31,7 @@ import {
   D2cSubmitRequestDto,
   D2cUpdateModelNumberDto,
 } from '../dto/d2c-jobs.dto';
+import { RealtimeService } from '../../../../realtime/services/realtime.service';
 
 // Avatar color palette for technician card avatars
 const AVATAR_PALETTES = [
@@ -68,6 +69,7 @@ export class D2cJobsService {
     @Inject(STORAGE_PROVIDER)
     private readonly storageProvider: StorageProvider,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly realtimeService?: RealtimeService,
   ) {}
 
   /**
@@ -131,7 +133,7 @@ export class D2cJobsService {
   /**
    * Helper: Format D2cOemJob entity into rich TechnicianJob for mobile UI.
    */
-  private formatJobForMobile(job: any) {
+  private formatJobForMobile(job: any, currentTechnicianId?: string) {
     const rawEvidences = job.evidences || [];
     // Strict deduplication: keep only the latest evidence for each category type
     const seenTypes = new Set<string>();
@@ -231,6 +233,8 @@ export class D2cJobsService {
       transferStatus: isTransferring ? 'PENDING_APPROVAL' : 'NONE',
       transferReason: transferReason || null,
       pendingApprovalType: pendingApproval?.requestType || null,
+      isAssignedToMe: currentTechnicianId ? job.assignedTechnicianId === currentTechnicianId : true,
+      isRelieved: currentTechnicianId ? job.assignedTechnicianId !== currentTechnicianId : false,
       assignedAt: job.assignedAt ? job.assignedAt.toISOString() : null,
       acknowledgedAt: job.acknowledgedAt ? job.acknowledgedAt.toISOString() : null,
       startedAt: job.startedAt ? job.startedAt.toISOString() : null,
@@ -501,14 +505,21 @@ export class D2cJobsService {
     }
 
     if (job.assignedTechnicianId !== profile.id) {
-      throw new ForbiddenException(
-        'This ticket is no longer assigned to your queue (reassigned to another technician).',
-      );
+      // Authoritatively verify if technician was previously assigned to this job
+      const pastAssignment = await this.prisma.d2cJobAssignment.findFirst({
+        where: { jobId, technicianId: profile.id },
+      });
+
+      if (!pastAssignment) {
+        throw new ForbiddenException(
+          'This ticket is not assigned to your queue.',
+        );
+      }
     }
 
     return {
       success: true,
-      data: this.formatJobForMobile(job),
+      data: this.formatJobForMobile(job, profile.id),
     };
   }
 
@@ -586,6 +597,31 @@ export class D2cJobsService {
 
     this.logger.log(`Job ${job.jobTicketNumber} acknowledged by technician ${profile.id}`);
     await this.invalidateD2cCache();
+
+    // Broadcast live acknowledgment to Operations Admin Console
+    try {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:acknowledged', {
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        inquiryCode: job.inquiryCode,
+        technicianId: profile.id,
+        technicianName: profile.fullName,
+        status: D2cJobStatus.ACKNOWLEDGED,
+        acknowledgedAt: updated.acknowledgedAt,
+      });
+      this.realtimeService?.emitToD2cTechnician(
+        profile.id,
+        'd2c:job:updated',
+        {
+          jobId: job.id,
+          status: D2cJobStatus.ACKNOWLEDGED,
+          acknowledgedAt: updated.acknowledgedAt,
+        },
+        profile.userId,
+      );
+    } catch (e: any) {
+      this.logger.warn(`Failed to emit job acknowledgment socket event: ${e?.message}`);
+    }
     return {
       success: true,
       message: 'Job ticket acknowledged successfully.',
@@ -621,6 +657,31 @@ export class D2cJobsService {
 
     this.logger.log(`Job ${job.jobTicketNumber} started by technician ${profile.id}`);
     await this.invalidateD2cCache();
+
+    // Broadcast live technician arrival & job start to Operations Admin Console
+    try {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:started', {
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        inquiryCode: job.inquiryCode,
+        technicianId: profile.id,
+        technicianName: profile.fullName,
+        status: D2cJobStatus.IN_PROGRESS,
+        startedAt: updated.startedAt,
+      });
+      this.realtimeService?.emitToD2cTechnician(
+        profile.id,
+        'd2c:job:updated',
+        {
+          jobId: job.id,
+          status: D2cJobStatus.IN_PROGRESS,
+          startedAt: updated.startedAt,
+        },
+        profile.userId,
+      );
+    } catch (e: any) {
+      this.logger.warn(`Failed to emit job start socket event: ${e?.message}`);
+    }
     return {
       success: true,
       message: 'Service marked in-progress.',
@@ -708,6 +769,20 @@ export class D2cJobsService {
     );
 
     await this.invalidateD2cCache();
+
+    // Broadcast evidence upload event to Admin Console
+    try {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:evidence_uploaded', {
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        technicianId: profile.id,
+        evidenceId: evidence.id,
+        evidenceType: upperType,
+        fileUrl: uploadedUrl,
+      });
+    } catch (e: any) {
+      this.logger.warn(`Failed to emit evidence upload socket event: ${e?.message}`);
+    }
 
     return {
       success: true,
@@ -829,7 +904,11 @@ export class D2cJobsService {
           proposedDate: appointmentDateObj,
           proposedTimeSlot: dto.newTimeSlot,
           status: D2cApprovalStatus.PENDING_REVIEW,
-          attachments: dto.attachments || null,
+          attachments: {
+            ...(dto.attachments && typeof dto.attachments === 'object' ? (dto.attachments as any) : {}),
+            originalAppointmentDate: job.appointmentDate ? job.appointmentDate.toISOString() : null,
+            originalTimeSlot: job.timeSlot,
+          },
         },
       });
 
@@ -858,6 +937,33 @@ export class D2cJobsService {
     await this.invalidateD2cCache();
 
     this.logger.log(`Job ${job.jobTicketNumber} rescheduled to ${dto.newDate} (${dto.newTimeSlot})`);
+
+    // Broadcast reschedule request to Operations Admin Console
+    try {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:rescheduled', {
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        inquiryCode: job.inquiryCode,
+        technicianId: profile.id,
+        technicianName: profile.fullName,
+        proposedDate: dto.newDate,
+        proposedTimeSlot: dto.newTimeSlot,
+        reason: dto.reason,
+      });
+      this.realtimeService?.emitToD2cTechnician(
+        profile.id,
+        'd2c:job:updated',
+        {
+          jobId: job.id,
+          status: D2cJobStatus.RESCHEDULED,
+          appointmentDate: appointmentDateObj,
+          timeSlot: dto.newTimeSlot,
+        },
+        profile.userId,
+      );
+    } catch (e: any) {
+      this.logger.warn(`Failed to emit reschedule socket event: ${e?.message}`);
+    }
     return {
       success: true,
       message: 'Job appointment rescheduled successfully.',
@@ -903,6 +1009,33 @@ export class D2cJobsService {
     );
 
     await this.invalidateD2cCache();
+
+    // Broadcast job completion to Operations Admin Console
+    try {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:completed', {
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        inquiryCode: job.inquiryCode,
+        technicianId: profile.id,
+        technicianName: profile.fullName,
+        status: D2cJobStatus.COMPLETED,
+        completedAt: updated.completedAt,
+        completionOutcome: updated.completionOutcome,
+        crmSyncStatus: updated.crmSyncStatus,
+      });
+      this.realtimeService?.emitToD2cTechnician(
+        profile.id,
+        'd2c:job:updated',
+        {
+          jobId: job.id,
+          status: D2cJobStatus.COMPLETED,
+          completedAt: updated.completedAt,
+        },
+        profile.userId,
+      );
+    } catch (e: any) {
+      this.logger.warn(`Failed to emit job completion socket event: ${e?.message}`);
+    }
 
     return {
       success: true,
@@ -1021,6 +1154,22 @@ export class D2cJobsService {
     this.logger.log(`Technician ${profile.id} submitted ${resolvedType} for job ${job.jobTicketNumber}`);
 
     await this.invalidateD2cCache();
+
+    // Broadcast approval request submission to Operations Admin Console
+    try {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:request_submitted', {
+        requestId: req.id,
+        jobId: job.id,
+        jobTicketNumber: job.jobTicketNumber,
+        inquiryCode: job.inquiryCode,
+        technicianId: profile.id,
+        technicianName: profile.fullName,
+        requestType: resolvedType,
+        reason: dto.reason || dto.technicianRemark,
+      });
+    } catch (e: any) {
+      this.logger.warn(`Failed to emit request submission socket event: ${e?.message}`);
+    }
 
     return {
       success: true,

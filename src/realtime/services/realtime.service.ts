@@ -203,9 +203,39 @@ export class RealtimeService {
     }
   }
 
+  // ─── D2C Domain Emission Helpers ──────────────────────────────────────────
+
+  /**
+   * Emits an event specifically to a D2C technician's isolated rooms (technician ID and user ID).
+   */
+  emitToD2cTechnician<T = any>(
+    technicianId: string,
+    event: string,
+    data: T,
+    userId?: string,
+  ): void {
+    const rooms = [`d2c:technician:${technicianId}`];
+    if (userId) {
+      rooms.push(`d2c:user:${userId}`);
+    }
+    this.emitToRooms(rooms, event, data);
+  }
+
+  /**
+   * Emits an event to all operations staff in the D2C admin channel.
+   */
+  emitToD2cAdmins<T = any>(event: string, data: T): void {
+    const rooms = [
+      'd2c:admin',
+      this.roomManager.getRoleRoom(UserRole.ADMIN),
+      this.roomManager.getRoleRoom(UserRole.SUPER_ADMIN),
+    ];
+    this.emitToRooms(rooms, event, data);
+  }
+
   // ─── Internal Transport Execution ──────────────────────────────────────────
 
-  private emitToRooms(
+  public emitToRooms(
     rooms: string | string[],
     event: string,
     data: any,
@@ -231,7 +261,7 @@ export class RealtimeService {
     }
   }
 
-  private emitToRoom(room: string, event: string, data: any): void {
+  public emitToRoom(room: string, event: string, data: any): void {
     this.emitToRooms(room, event, data);
   }
 }

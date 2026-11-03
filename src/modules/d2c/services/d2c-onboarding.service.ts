@@ -329,6 +329,12 @@ export class D2cOnboardingService {
   async updateDutyStatus(userId: string, isOnline: boolean) {
     const profile = await this.ensureProfile(userId);
 
+    if (isOnline && profile.onboardingStatus !== D2cOnboardingStatus.APPROVED) {
+      throw new BadRequestException(
+        `Cannot go online. Technician onboarding status is "${profile.onboardingStatus}". Operational review and approval required.`,
+      );
+    }
+
     const updated = await this.prisma.d2cTechnicianProfile.update({
       where: { id: profile.id },
       data: {
