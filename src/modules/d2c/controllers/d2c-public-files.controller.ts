@@ -132,7 +132,44 @@ export class D2cPublicFilesController {
     const customerClean = (target.job?.customerName || 'Customer')
       .replace(/[^a-zA-Z0-9]/g, '_')
       .replace(/_+/g, '_');
-    const docType = isDoc ? (target.documentName || 'DOCUMENT') : target.type;
+
+    // Standardized business document naming (<Customer>_<DocType>.<ext>)
+    const rawDocType = isDoc ? (target.documentName || 'DOCUMENT') : target.type;
+    const upper = (rawDocType || '').toUpperCase();
+    let friendlyDocName = 'document';
+    if (
+      upper === 'JOB_SHEET_DOCUMENT' ||
+      upper.includes('BILL') ||
+      upper.includes('INVOICE') ||
+      upper.includes('SHEET')
+    ) {
+      friendlyDocName = 'bill';
+    } else if (
+      upper === 'NAMEPLATE_SCAN' ||
+      upper.includes('MODEL') ||
+      upper.includes('PLATE') ||
+      upper.includes('BARCODE')
+    ) {
+      friendlyDocName = 'model';
+    } else if (
+      upper === 'PRE_INSPECTION_PHOTO' ||
+      upper.includes('HAPPY') ||
+      upper.includes('CODE') ||
+      upper.includes('INSPECTION') ||
+      upper.includes('PRE')
+    ) {
+      friendlyDocName = 'happycode';
+    } else if (
+      upper === 'POST_REPAIR_PHOTO' ||
+      upper.includes('DEMO') ||
+      upper.includes('WORKING') ||
+      upper.includes('REPAIR') ||
+      upper.includes('POST')
+    ) {
+      friendlyDocName = 'demo';
+    } else {
+      friendlyDocName = rawDocType.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    }
 
     // Try resolving on local mirror first
     let filePath = join(process.cwd(), 'public', 'uploads', target.objectKey || '');
@@ -160,14 +197,14 @@ export class D2cPublicFilesController {
       );
     }
 
-    // If still missing locally, try fetching from peer production host
+    // If still missing locally, try fetching from peer production host (only in dev/local environment)
     if (!existsSync(filePath) && target.objectKey) {
       await this.tryFetchFromRemoteMirror(target.objectKey, filePath);
     }
 
     if (existsSync(filePath)) {
       const ext = extname(filePath).toLowerCase() || (target.mimeType?.includes('pdf') ? '.pdf' : '.jpg');
-      const standardFilename = `${customerClean}_${docType}${ext}`;
+      const standardFilename = `${customerClean}_${friendlyDocName}${ext}`;
       const stat = statSync(filePath);
 
       res.raw.writeHead(200, {
@@ -185,11 +222,11 @@ export class D2cPublicFilesController {
     // If file is stored on remote HTTP S3/Wasabi and accessible
     if (target.fileUrl && target.fileUrl.startsWith('http')) {
       try {
-        const remoteRes = await fetch(target.fileUrl);
+        const remoteRes = await fetch(target.fileUrl, { signal: AbortSignal.timeout(5000) });
         if (remoteRes.ok) {
           const buffer = Buffer.from(await remoteRes.arrayBuffer());
           const ext = target.mimeType?.includes('pdf') ? '.pdf' : '.jpg';
-          const standardFilename = `${customerClean}_${docType}${ext}`;
+          const standardFilename = `${customerClean}_${friendlyDocName}${ext}`;
 
           res.raw.writeHead(200, {
             'Content-Type': target.mimeType || 'application/octet-stream',
@@ -208,14 +245,22 @@ export class D2cPublicFilesController {
       return res.redirect(target.fileUrl);
     }
 
-    throw new NotFoundException('Document file content is currently unavailable.');
+    throw new NotFoundException(`Document file content for "${customerClean}_${friendlyDocName}" is currently unavailable.`);
   }
 
   private async tryFetchFromRemoteMirror(subPath: string, localDestination: string): Promise<boolean> {
+    // CRITICAL: Prevent infinite self-referencing HTTP deadlock on production server!
+    const isSelfProduction =
+      process.env.NODE_ENV === 'production' ||
+      existsSync('/home/ubuntu/mubryx/Mubryx-Server');
+    if (isSelfProduction) {
+      return false;
+    }
+
     try {
       const cleanSub = subPath.startsWith('/') ? subPath.substring(1) : subPath;
       const remoteUrl = `${this.liveProductionBase}/public/uploads/${cleanSub}`;
-      const resp = await fetch(remoteUrl);
+      const resp = await fetch(remoteUrl, { signal: AbortSignal.timeout(3000) });
       if (resp.ok) {
         const buffer = Buffer.from(await resp.arrayBuffer());
         mkdirSync(dirname(localDestination), { recursive: true });
@@ -223,7 +268,7 @@ export class D2cPublicFilesController {
         return true;
       }
     } catch {
-      // Remote mirror attempt failed
+      // Remote mirror attempt failed gracefully
     }
     return false;
   }
