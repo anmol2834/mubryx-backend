@@ -178,6 +178,12 @@ export class D2cJobsService {
     );
     const isTransferring = pendingApproval?.requestType === D2cApprovalRequestType.REASSIGN_REQUEST;
     const transferReason = isTransferring ? (pendingApproval.reason || pendingApproval.technicianRemark) : null;
+    const isRescheduling = pendingApproval?.requestType === D2cApprovalRequestType.NEXT_DAY_APPOINTMENT;
+    const rescheduleReason = isRescheduling ? (pendingApproval.reason || pendingApproval.technicianRemark) : null;
+    const proposedAppointmentDate = isRescheduling && pendingApproval?.proposedDate
+      ? (pendingApproval.proposedDate instanceof Date ? pendingApproval.proposedDate.toISOString() : new Date(pendingApproval.proposedDate).toISOString())
+      : null;
+    const proposedTimeSlot = isRescheduling ? (pendingApproval?.proposedTimeSlot || null) : null;
 
     return {
       id: job.id,
@@ -233,6 +239,11 @@ export class D2cJobsService {
       isTransferring: Boolean(isTransferring),
       transferStatus: isTransferring ? 'PENDING_APPROVAL' : 'NONE',
       transferReason: transferReason || null,
+      isRescheduling: Boolean(isRescheduling),
+      rescheduleStatus: isRescheduling ? 'PENDING_APPROVAL' : 'NONE',
+      rescheduleReason: rescheduleReason || null,
+      proposedAppointmentDate,
+      proposedTimeSlot,
       pendingApprovalType: pendingApproval?.requestType || null,
       isAssignedToMe: currentTechnicianId ? job.assignedTechnicianId === currentTechnicianId : true,
       isRelieved: currentTechnicianId ? job.assignedTechnicianId !== currentTechnicianId : false,
@@ -426,6 +437,8 @@ export class D2cJobsService {
               status: true,
               reason: true,
               technicianRemark: true,
+              proposedDate: true,
+              proposedTimeSlot: true,
             },
           },
         },
@@ -909,28 +922,22 @@ export class D2cJobsService {
       throw new BadRequestException('Cannot reschedule a completed or cancelled service ticket.');
     }
 
-    const remarkEntry = `Rescheduled by Technician (${dto.reason}${
-      dto.remarks ? `: ${dto.remarks}` : ''
-    })`;
-    const updatedRemarks = job.adminRemarks
-      ? `${job.adminRemarks} | ${remarkEntry}`
-      : remarkEntry;
+    const existingPending = await this.prisma.d2cApprovalRequest.findFirst({
+      where: {
+        jobId,
+        requestType: D2cApprovalRequestType.NEXT_DAY_APPOINTMENT,
+        status: D2cApprovalStatus.PENDING_REVIEW,
+      },
+    });
+    if (existingPending) {
+      throw new BadRequestException('A reschedule request is already awaiting admin review for this ticket.');
+    }
 
     const parsedDate = new Date(dto.newDate);
     const appointmentDateObj = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
     const result = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.d2cOemJob.update({
-        where: { id: jobId },
-        data: {
-          status: D2cJobStatus.RESCHEDULED,
-          appointmentDate: appointmentDateObj,
-          timeSlot: dto.newTimeSlot,
-          adminRemarks: updatedRemarks,
-        },
-        include: { evidences: true },
-      });
-
+      // Enterprise Governance: Technician creates approval request without modifying actual job schedule
       const req = await tx.d2cApprovalRequest.create({
         data: {
           jobId,
@@ -945,6 +952,7 @@ export class D2cJobsService {
             ...(dto.attachments && typeof dto.attachments === 'object' ? (dto.attachments as any) : {}),
             originalAppointmentDate: job.appointmentDate ? job.appointmentDate.toISOString() : null,
             originalTimeSlot: job.timeSlot,
+            originalStatus: job.status,
           },
         },
       });
@@ -956,33 +964,50 @@ export class D2cJobsService {
           actorId: profile.id,
           actorRole: 'D2C_TECHNICIAN',
           action: 'RESCHEDULE_REQUESTED',
-          reason: `Technician requested reschedule to ${dto.newDate}: ${dto.reason}`,
+          reason: `Technician submitted reschedule request to ${dto.newDate} (${dto.newTimeSlot}): ${dto.reason}`,
           source: 'TECHNICIAN_APP',
+          beforeState: {
+            appointmentDate: job.appointmentDate,
+            timeSlot: job.timeSlot,
+            status: job.status,
+          },
           afterState: {
             requestId: req.id,
-            newDate: dto.newDate,
-            newTimeSlot: dto.newTimeSlot,
+            proposedDate: appointmentDateObj,
+            proposedTimeSlot: dto.newTimeSlot,
             reason: dto.reason,
             remarks: dto.remarks,
+            status: 'PENDING_REVIEW',
           },
         },
       });
 
-      return updated;
+      return tx.d2cOemJob.findUnique({
+        where: { id: jobId },
+        include: {
+          evidences: true,
+          approvalRequests: {
+            where: { status: D2cApprovalStatus.PENDING_REVIEW },
+            orderBy: { submittedAt: 'desc' },
+          },
+        },
+      });
     });
 
     await this.invalidateD2cCache();
 
-    this.logger.log(`Job ${job.jobTicketNumber} rescheduled to ${dto.newDate} (${dto.newTimeSlot})`);
+    this.logger.log(`Job ${job.jobTicketNumber} reschedule requested for ${dto.newDate} (${dto.newTimeSlot})`);
 
     // Broadcast reschedule request to Operations Admin Console
     try {
-      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:rescheduled', {
+      this.realtimeService?.emitToD2cAdmins('d2c:admin:job:request_submitted', {
+        requestId: result?.approvalRequests?.[0]?.id,
         jobId: job.id,
         jobTicketNumber: job.jobTicketNumber,
         inquiryCode: job.inquiryCode,
         technicianId: profile.id,
         technicianName: profile.fullName,
+        requestType: D2cApprovalRequestType.NEXT_DAY_APPOINTMENT,
         proposedDate: dto.newDate,
         proposedTimeSlot: dto.newTimeSlot,
         reason: dto.reason,
@@ -992,9 +1017,12 @@ export class D2cJobsService {
         'd2c:job:updated',
         {
           jobId: job.id,
-          status: D2cJobStatus.RESCHEDULED,
-          appointmentDate: appointmentDateObj,
-          timeSlot: dto.newTimeSlot,
+          status: job.status,
+          isRescheduling: true,
+          rescheduleStatus: 'PENDING_APPROVAL',
+          rescheduleReason: dto.reason,
+          proposedAppointmentDate: appointmentDateObj.toISOString(),
+          proposedTimeSlot: dto.newTimeSlot,
         },
         profile.userId,
       );
@@ -1003,8 +1031,8 @@ export class D2cJobsService {
     }
     return {
       success: true,
-      message: 'Job appointment rescheduled successfully.',
-      data: this.formatJobForMobile(result),
+      message: 'Reschedule request submitted successfully. Awaiting approval from Operations Desk.',
+      data: this.formatJobForMobile(result, profile.id),
     };
   }
 

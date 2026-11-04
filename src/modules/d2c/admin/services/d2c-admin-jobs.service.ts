@@ -1692,18 +1692,30 @@ export class D2cAdminJobsService {
           },
         });
       } else if (request.requestType === D2cApprovalRequestType.NEXT_DAY_APPOINTMENT) {
-        // If job was marked RESCHEDULED pending review, restore status so it remains workable
+        // If reschedule was declined, ensure original appointmentDate and timeSlot are restored
+        const atts = request.attachments && typeof request.attachments === 'object' ? (request.attachments as any) : {};
+        const restoreData: any = {
+          adminRemarks: request.job.adminRemarks
+            ? `${request.job.adminRemarks} | Reschedule declined: ${effectiveReason}`
+            : `Reschedule declined: ${effectiveReason}`,
+        };
         if (request.job.status === D2cJobStatus.RESCHEDULED) {
-          await tx.d2cOemJob.update({
-            where: { id: request.jobId },
-            data: {
-              status: D2cJobStatus.ACKNOWLEDGED,
-              adminRemarks: request.job.adminRemarks
-                ? `${request.job.adminRemarks} | Reschedule declined: ${effectiveReason}`
-                : `Reschedule declined: ${effectiveReason}`,
-            },
-          });
+          restoreData.status = atts.originalStatus || D2cJobStatus.ACKNOWLEDGED;
         }
+        if (atts.originalAppointmentDate) {
+          const origDate = new Date(atts.originalAppointmentDate);
+          if (!isNaN(origDate.getTime())) {
+            restoreData.appointmentDate = origDate;
+          }
+        }
+        if (atts.originalTimeSlot) {
+          restoreData.timeSlot = atts.originalTimeSlot;
+        }
+
+        await tx.d2cOemJob.update({
+          where: { id: request.jobId },
+          data: restoreData,
+        });
       } else if (request.requestType === D2cApprovalRequestType.REASSIGN_REQUEST) {
         // Automatically reassign/ensure ticket is active for the requesting technician
         const currentStatus = request.job.status;
