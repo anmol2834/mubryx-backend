@@ -81,6 +81,7 @@ export class D2cJobsService {
       await this.redis.del('d2c:admin:metrics');
       await this.redis.delByPattern('d2c:admin:batch*');
       await this.redis.delByPattern('d2c:tech:jobs:*');
+      await this.redis.delByPattern('d2c:tech:job:*');
       await this.redis.delByPattern('d2c:tech:profile:*');
     } catch (e: any) {
       this.logger.debug(`Cache invalidation notice: ${e?.message}`);
@@ -487,6 +488,16 @@ export class D2cJobsService {
   async getJobById(userId: string, jobId: string) {
     const profile = await this.getTechnicianProfile(userId);
 
+    const cacheKey = `d2c:tech:job:${profile.id}:${jobId}`;
+    if (this.redis) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch {}
+    }
+
     const job = await this.prisma.d2cOemJob.findUnique({
       where: { id: jobId },
       include: {
@@ -517,10 +528,18 @@ export class D2cJobsService {
       }
     }
 
-    return {
+    const payload = {
       success: true,
       data: this.formatJobForMobile(job, profile.id),
     };
+
+    if (this.redis) {
+      try {
+        await this.redis.set(cacheKey, JSON.stringify(payload), 15);
+      } catch {}
+    }
+
+    return payload;
   }
 
   /**
@@ -585,6 +604,9 @@ export class D2cJobsService {
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
     }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot acknowledge a completed or cancelled service ticket.');
+    }
 
     const updated = await this.prisma.d2cOemJob.update({
       where: { id: jobId },
@@ -643,6 +665,9 @@ export class D2cJobsService {
     if (!job) throw new NotFoundException(`Job "${jobId}" not found.`);
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
+    }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot start a completed or cancelled service ticket.');
     }
 
     const updated = await this.prisma.d2cOemJob.update({
@@ -707,6 +732,9 @@ export class D2cJobsService {
     if (!job) throw new NotFoundException(`Job "${jobId}" not found.`);
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
+    }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot upload evidence to a completed or cancelled service ticket.');
     }
 
     const upperType = rawType?.trim().toUpperCase() as D2cEvidenceType;
@@ -813,6 +841,9 @@ export class D2cJobsService {
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
     }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot clear evidence from a completed or cancelled service ticket.');
+    }
 
     const result = await this.prisma.d2cJobEvidence.deleteMany({
       where: { jobId: job.id },
@@ -842,6 +873,9 @@ export class D2cJobsService {
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
     }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot delete evidence from a completed or cancelled service ticket.');
+    }
 
     await this.prisma.d2cJobEvidence.deleteMany({
       where: { id: evidenceId, jobId: job.id },
@@ -870,6 +904,9 @@ export class D2cJobsService {
     if (!job) throw new NotFoundException(`Job "${jobId}" not found.`);
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
+    }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot reschedule a completed or cancelled service ticket.');
     }
 
     const remarkEntry = `Rescheduled by Technician (${dto.reason}${
@@ -987,6 +1024,12 @@ export class D2cJobsService {
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
     }
+    if (job.status === D2cJobStatus.COMPLETED) {
+      throw new BadRequestException('This service ticket is already completed.');
+    }
+    if (job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot complete a cancelled service ticket.');
+    }
 
     const updated = await this.prisma.d2cOemJob.update({
       where: { id: jobId },
@@ -1063,6 +1106,9 @@ export class D2cJobsService {
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not assigned to this job.');
     }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException('Cannot update model number on a completed or cancelled service ticket.');
+    }
 
     const updated = await this.prisma.d2cOemJob.update({
       where: { id: jobId },
@@ -1095,6 +1141,11 @@ export class D2cJobsService {
     if (!job) throw new NotFoundException(`Job "${jobId}" not found.`);
     if (job.assignedTechnicianId !== profile.id) {
       throw new ForbiddenException('You are not currently assigned to this job ticket.');
+    }
+    if (job.status === D2cJobStatus.COMPLETED || job.status === D2cJobStatus.CANCELLED) {
+      throw new BadRequestException(
+        'Operational requests (cancellation/transfer) cannot be submitted for a closed or completed service ticket.',
+      );
     }
 
     const typeMapping: Record<string, D2cApprovalRequestType> = {
