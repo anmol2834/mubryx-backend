@@ -1,0 +1,211 @@
+[
+  {
+    "id": "API-SYS-01",
+    "name": "System Health Check",
+    "method": "GET",
+    "endpoint": "/health",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 54,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-SYS-02",
+    "name": "Non-existent Route (404 check)",
+    "method": "GET",
+    "endpoint": "/non-existent-probe",
+    "expectedStatus": 404,
+    "actualStatus": 404,
+    "latencyMs": 6,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-AUTH-01",
+    "name": "Access Protected Route without Token",
+    "method": "GET",
+    "endpoint": "/d2c/onboarding/profile",
+    "expectedStatus": 401,
+    "actualStatus": 401,
+    "latencyMs": 6,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-AUTH-02",
+    "name": "Access Protected Route with Expired Token",
+    "method": "GET",
+    "endpoint": "/d2c/onboarding/profile",
+    "expectedStatus": 401,
+    "actualStatus": 401,
+    "latencyMs": 5,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-AUTH-03",
+    "name": "Access Protected Route with Malformed Token",
+    "method": "GET",
+    "endpoint": "/d2c/onboarding/profile",
+    "expectedStatus": 401,
+    "actualStatus": 401,
+    "latencyMs": 2,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-AUTH-04",
+    "name": "Technician Accessing Admin Endpoint (RBAC Forbidden)",
+    "method": "GET",
+    "endpoint": "/d2c/admin/jobs/workspace-batch",
+    "expectedStatus": 403,
+    "actualStatus": 403,
+    "latencyMs": 107,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-AUTH-05",
+    "name": "Admin Accessing Admin Workspace Batch (Authorized)",
+    "method": "GET",
+    "endpoint": "/d2c/admin/jobs/workspace-batch",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 544,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-TECH-01",
+    "name": "Fetch Technician Own Profile",
+    "method": "GET",
+    "endpoint": "/d2c/onboarding/profile",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 311,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-TECH-02",
+    "name": "Fetch Technician Jobs (Tab: TODAY)",
+    "method": "GET",
+    "endpoint": "/d2c/jobs?tab=today",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 528,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-TECH-03",
+    "name": "Fetch Technician Jobs (Tab: PENDING)",
+    "method": "GET",
+    "endpoint": "/d2c/jobs?tab=pending",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 387,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-TECH-04",
+    "name": "Fetch Technician Jobs (Tab: COMPLETED)",
+    "method": "GET",
+    "endpoint": "/d2c/jobs?tab=completed",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 388,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-TECH-05",
+    "name": "Fetch Technician Notifications",
+    "method": "GET",
+    "endpoint": "/d2c/jobs/notifications",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 281,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-ADM-01",
+    "name": "Query Admin Jobs List",
+    "method": "GET",
+    "endpoint": "/d2c/admin/jobs",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 402,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-ADM-02",
+    "name": "Query Admin Completed Jobs List",
+    "method": "GET",
+    "endpoint": "/d2c/admin/completed-jobs",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 302,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-ADM-03",
+    "name": "Query Admin Audit Trail",
+    "method": "GET",
+    "endpoint": "/d2c/admin/audit-logs",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 274,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-ADM-04",
+    "name": "Admin Create OEM Job - Validation Rejection",
+    "method": "POST",
+    "endpoint": "/d2c/admin/jobs",
+    "expectedStatus": 400,
+    "actualStatus": 400,
+    "latencyMs": 111,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-FILE-01",
+    "name": "Serve Existing Public Upload File",
+    "method": "GET",
+    "endpoint": "/public/uploads/d2c/jobs/cmw0jl3mk000ka4idorn757q6/evidence/NAMEPLATE_SCAN_1793701565078.jpeg",
+    "expectedStatus": 200,
+    "actualStatus": 200,
+    "latencyMs": 26,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-FILE-02",
+    "name": "Serve Missing Upload File (404 validation)",
+    "method": "GET",
+    "endpoint": "/public/uploads/d2c/jobs/non-existent-file.jpg",
+    "expectedStatus": 404,
+    "actualStatus": 404,
+    "latencyMs": 2,
+    "passed": true,
+    "details": "PASS"
+  },
+  {
+    "id": "API-FILE-03",
+    "name": "Path Traversal Protection (../../etc/passwd check)",
+    "method": "GET",
+    "endpoint": "/public/uploads/../../package.json",
+    "expectedStatus": 404,
+    "actualStatus": 404,
+    "latencyMs": 2,
+    "passed": true,
+    "details": "PASS"
+  }
+]
