@@ -20,7 +20,7 @@ logs/
 npm-debug.log*
 
 # Coverage
-coverage/
+/coverage/
 
 # IDE
 .vscode/
