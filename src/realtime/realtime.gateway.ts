@@ -23,14 +23,28 @@ import { REALTIME_EVENTS } from './constants/realtime-events.constant';
 import { UserRole } from '../generated/prisma/client';
 
 @WebSocketGateway({
+  // Auth is token-based (handshake auth), never cookie-based, so reflecting
+  // the caller's origin is safe and lets the admin web console connect from
+  // any deployed origin.
   cors: {
-    origin: (process.env.CORS_ORIGIN || '*').split(','),
+    origin: true,
     credentials: true,
   },
   transports: ['websocket', 'polling'],
   allowUpgrades: true,
-  pingTimeout: 30000,
-  pingInterval: 25000,
+  // Heartbeat every 20s keeps mobile NAT / Nginx idle timers alive and detects
+  // a dead peer within ~40s on both sides.
+  pingInterval: 20000,
+  pingTimeout: 20000,
+  connectTimeout: 20000,
+  maxHttpBufferSize: 1e6,
+  // Short network drops (tunnels, Wi-Fi<->4G, app switch) resume the SAME
+  // session: rooms are restored and every packet missed during the gap is
+  // replayed automatically. Auth middleware still runs on every resume.
+  connectionStateRecovery: {
+    maxDisconnectionDuration: 2 * 60 * 1000,
+    skipMiddlewares: false,
+  },
 })
 export class RealtimeGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
@@ -76,33 +90,39 @@ export class RealtimeGateway
       return;
     }
 
+    const recovered = Boolean((client as any).recovered);
     try {
-      // Auto-join default user and role rooms
+      // Auto-join default user/role rooms (idempotent; also restored on recovery).
       await this.roomManager.joinDefaultRooms(client);
-
-      const transport = (client as any).conn?.transport?.name || 'unknown';
-
-      // Send connection acknowledgement payload
-      const ack = RealtimeEventDto.create('system:connected', {
-        socketId: client.id,
-        userId: user.userId,
-        role: user.role,
-        transport,
-        serverTime: new Date().toISOString(),
-      });
-
-      client.emit('system:connected', ack);
-
-      this.logger.log(
-        `[RealtimeGateway] Client connected: socketId=${client.id} userId=${user.userId} role=${user.role} transport=${transport}`,
-      );
     } catch (err: any) {
+      // Never kick the client for a room-setup hiccup (e.g. DB cold start):
+      // a kicked socket.io client does NOT auto-reconnect. Keep the user room
+      // and let `client:sync` re-run the room setup.
       this.logger.error(
-        `Error during client connection setup for socket ${client.id}`,
+        `Room setup failed for socket ${client.id}; keeping connection and user room`,
         err?.stack,
       );
-      client.disconnect(true);
+      try {
+        await client.join(this.roomManager.getUserRoom(user.userId));
+      } catch {
+        // ignore
+      }
     }
+
+    const transport = (client as any).conn?.transport?.name || 'unknown';
+    const ack = RealtimeEventDto.create('system:connected', {
+      socketId: client.id,
+      userId: user.userId,
+      role: user.role,
+      transport,
+      recovered,
+      serverTime: new Date().toISOString(),
+    });
+    client.emit('system:connected', ack);
+
+    this.logger.log(
+      `[RealtimeGateway] Client connected: socketId=${client.id} userId=${user.userId} role=${user.role} transport=${transport} recovered=${recovered}`,
+    );
   }
 
   /**
@@ -175,7 +195,8 @@ export class RealtimeGateway
   ) {
     const user = client.data.user;
 
-    if (!user || user.role !== UserRole.TECHNICIAN) {
+    const userRoles = user?.roles?.length ? user.roles : user ? [user.role] : [];
+    if (!user || !userRoles.includes(UserRole.TECHNICIAN)) {
       return {
         success: false,
         error: 'Forbidden: Only technicians can transmit location updates',
@@ -190,7 +211,17 @@ export class RealtimeGateway
       return { success: false, error: 'Invalid location payload format' };
     }
 
-    const isAuthorized = await this.roomManager.canAccessBooking(
+    if (
+      !Number.isFinite(data.latitude) ||
+      !Number.isFinite(data.longitude) ||
+      Math.abs(data.latitude) > 90 ||
+      Math.abs(data.longitude) > 180
+    ) {
+      return { success: false, error: 'Invalid location payload format' };
+    }
+
+    // Only the technician assigned to this booking, while the job is active.
+    const isAuthorized = await this.roomManager.canPublishLocation(
       user,
       data.bookingId,
     );
@@ -227,17 +258,45 @@ export class RealtimeGateway
    * Real-time client synchronization after reconnect or foreground resume.
    */
   @SubscribeMessage('client:sync')
-  handleClientSync(
+  async handleClientSync(
     @ConnectedSocket() client: AuthenticatedSocket,
-    @MessageBody() _data?: { lastSyncedAt?: string },
+    @MessageBody() data?: { lastSyncedAt?: string; bookingIds?: string[] },
   ) {
     const user = client.data?.user;
+    if (!user) {
+      return { success: false, error: 'Unauthenticated' };
+    }
+
+    // Self-heal room membership on every sync (cheap, idempotent).
+    try {
+      await this.roomManager.joinDefaultRooms(client);
+    } catch (err: any) {
+      this.logger.warn(`client:sync room refresh failed for ${client.id}: ${err?.message}`);
+    }
+
+    // Re-authorise and re-join the booking rooms the client is following.
+    const requested = Array.isArray(data?.bookingIds)
+      ? data!.bookingIds.filter((id) => typeof id === 'string' && id.length > 0).slice(0, 25)
+      : [];
+    const joinedBookings: string[] = [];
+    for (const bookingId of requested) {
+      try {
+        if (await this.roomManager.authorizeAndJoinBookingRoom(client, bookingId)) {
+          joinedBookings.push(bookingId);
+        }
+      } catch {
+        // skip
+      }
+    }
+
     return {
       success: true,
       socketId: client.id,
-      userId: user?.userId,
-      role: user?.role,
+      userId: user.userId,
+      role: user.role,
+      recovered: Boolean((client as any).recovered),
       serverTime: new Date().toISOString(),
+      joinedBookings,
       rooms: Array.from(client.rooms),
     };
   }

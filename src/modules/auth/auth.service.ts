@@ -150,9 +150,12 @@ export class AuthService {
     return this.tokenService.rotateTokens(refreshToken, deviceInfo);
   }
 
-  async logout(refreshToken: string) {
+  async logout(refreshToken?: string, accessToken?: string) {
     if (refreshToken) {
-      await this.tokenService.revokeToken(refreshToken);
+      await this.tokenService.revokeToken(refreshToken).catch(() => undefined);
+    }
+    if (accessToken) {
+      await this.tokenService.revokeByAccessToken(accessToken).catch(() => false);
     }
     return { message: 'Logged out successfully' };
   }

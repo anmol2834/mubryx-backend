@@ -34,6 +34,8 @@ import {
   D2cUpdateModelNumberDto,
 } from '../dto/d2c-jobs.dto';
 
+import { Roles } from '../../../../common/decorators/roles.decorator';
+import { UserRole } from '../../../../common/enums/user-role.enum';
 function getUserId(user: any): string {
   const userId = user?.sub || user?.id || user?.userId;
   if (!userId) {
@@ -45,6 +47,7 @@ function getUserId(user: any): string {
 @ApiTags('D2C Field Engineering — Mobile Job Execution')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@Roles(UserRole.D2C_TECHNICIAN)
 @Controller('d2c/jobs')
 export class D2cJobsController {
   constructor(private readonly d2cJobsService: D2cJobsService) {}

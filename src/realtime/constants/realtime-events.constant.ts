@@ -27,6 +27,9 @@ export const REALTIME_EVENTS = {
     REVIEW_SUBMITTED: 'booking:review_submitted',
     HAPPY_CODE_GENERATED: 'booking:happy_code_generated',
     INVOICE_READY: 'booking:invoice_ready',
+    ESTIMATE_CREATED: 'booking:estimate_created',
+    ESTIMATE_APPROVED: 'booking:estimate_approved',
+    ESTIMATE_REJECTED: 'booking:estimate_rejected',
     REMOVED: 'booking:removed',
   },
 
@@ -38,6 +41,7 @@ export const REALTIME_EVENTS = {
     LOCATION_UPDATED: 'technician:location_updated',
     ASSIGNMENT_DISPATCHED: 'technician:assignment_dispatched',
     PERFORMANCE_UPDATED: 'technician:performance_updated',
+    REUPLOAD_PERMISSION_UPDATED: 'technician:reupload_permission_updated',
   },
 
   // Notification events

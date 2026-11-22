@@ -51,6 +51,7 @@ import helmet from '@fastify/helmet';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { join } from 'path';
+import { existsSync, mkdirSync } from 'fs';
 import { ConfigService } from '@nestjs/config';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
@@ -58,6 +59,13 @@ import { GlobalExceptionFilter } from './common/filters/global-exception.filter'
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ReviewAccountService } from './modules/auth/services/review-account.service';
+import { JwtService } from '@nestjs/jwt';
+import { PrismaService } from './prisma/prisma.service';
+import { RedisService } from './infrastructure/redis/redis.service';
+import {
+  createUploadsAccessHook,
+  privateUploadsCacheHook,
+} from './common/security/uploads-access.hook';
 
 async function bootstrap() {
   const fastifyAdapter = new FastifyAdapter({
@@ -87,6 +95,21 @@ async function bootstrap() {
   const configService = app.get(ConfigService);
   const logger = app.get(Logger);
   app.useLogger(logger);
+
+  // Private uploads (KYC documents, invoices) — must be registered BEFORE the
+  // static file plugins below so the hook is inherited by all of them.
+  const fastifyInstance = app.getHttpAdapter().getInstance();
+  fastifyInstance.addHook(
+    'onRequest',
+    createUploadsAccessHook({
+      jwtService: app.get(JwtService, { strict: false }),
+      jwtSecret: configService.get<string>('jwt.accessSecret') as string,
+      prisma: app.get(PrismaService, { strict: false }),
+      redis: app.get(RedisService, { strict: false }),
+      logger: { warn: (msg: string) => logger.warn(msg) },
+    }),
+  );
+  fastifyInstance.addHook('onSend', privateUploadsCacheHook);
 
   process.on('uncaughtException', (err: any) => {
     if (err?.code === 'ECONNRESET' || err?.message?.includes('ECONNRESET')) {
@@ -119,6 +142,25 @@ async function bootstrap() {
   await app.register(fastifyStatic as any, {
     root: publicDir,
     prefix: '/api/v1/public/',
+    decorateReply: false,
+    maxAge: '30d',
+  });
+
+  // Register static serving for uploads at /uploads/ and /api/v1/uploads/
+  const uploadsDir = join(process.cwd(), 'public', 'uploads');
+  if (!existsSync(uploadsDir)) {
+    mkdirSync(uploadsDir, { recursive: true });
+  }
+  await app.register(fastifyStatic as any, {
+    root: uploadsDir,
+    prefix: '/uploads/',
+    decorateReply: false,
+    maxAge: '30d',
+  });
+
+  await app.register(fastifyStatic as any, {
+    root: uploadsDir,
+    prefix: '/api/v1/uploads/',
     decorateReply: false,
     maxAge: '30d',
   });
@@ -229,7 +271,7 @@ async function bootstrap() {
 
   const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';
   app.setGlobalPrefix(apiPrefix, {
-    exclude: ['public/(.*)', 'images/(.*)'],
+    exclude: ['public/(.*)', 'images/(.*)', 'uploads/(.*)'],
   });
 
   app.useGlobalPipes(

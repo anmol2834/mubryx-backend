@@ -42,6 +42,9 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { DocumentType } from '../../generated/prisma/client';
 import { FastifyRequest } from 'fastify';
 
+import { Public } from '../../common/decorators/public.decorator';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { UserRole } from '../../common/enums/user-role.enum';
 function getUserIdFromUser(user: any): string {
   const userId = user?.userId || user?.sub || user?.id;
   if (!userId) {
@@ -51,10 +54,12 @@ function getUserIdFromUser(user: any): string {
 }
 
 @ApiTags('Technicians')
+@Roles(UserRole.TECHNICIAN)
 @Controller('technicians')
 export class TechniciansController {
   constructor(private readonly techniciansService: TechniciansService) {}
 
+  @Public()
   @Post('auth/request-otp')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Request OTP for Technician Login/Signup' })
@@ -63,6 +68,7 @@ export class TechniciansController {
     return this.techniciansService.requestOtp(dto.phone);
   }
 
+  @Public()
   @Post('auth/verify-otp')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify OTP and get Technician token' })
@@ -71,6 +77,7 @@ export class TechniciansController {
     return this.techniciansService.verifyOtp(dto);
   }
 
+  @Public()
   @Post('auth/refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Refresh technician auth token' })

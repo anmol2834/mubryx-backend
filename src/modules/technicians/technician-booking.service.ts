@@ -23,6 +23,7 @@ import * as crypto from 'crypto';
 import { InvoiceService } from '../booking/invoice.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 
+import { signInvoicePath } from '../../common/security/signed-url.util';
 @Injectable()
 export class TechnicianBookingService {
   private readonly logger = new Logger(TechnicianBookingService.name);
@@ -439,18 +440,34 @@ export class TechnicianBookingService {
 
         // Handle Financial Settlement Atomically
         if (nextStatus === 'SERVICE_COMPLETED' || nextStatus === 'COMPLETED') {
-          // We must fetch spare parts for accurate calculation.
+          // We must fetch spare parts and approved extra charges for accurate calculation.
           const fullBooking = await tx.booking.findUnique({
             where: { id: bookingId },
-            include: { spareParts: true },
+            include: {
+              spareParts: true,
+              extraCharges: {
+                where: {
+                  status: { in: ['APPROVED', 'POSTED_TO_INVOICE'] },
+                  payer: 'CUSTOMER',
+                },
+              },
+            },
           });
 
           const sparePartsTotal =
-            fullBooking?.spareParts.reduce(
+            fullBooking?.spareParts?.reduce(
               (sum, part) => sum + part.unitPrice * part.quantity,
               0,
             ) || 0;
-          const commissionableAmount = b.subtotal + sparePartsTotal;
+          const customerExtraChargesTotal =
+            fullBooking?.extraCharges?.reduce(
+              (sum, c) => sum + c.taxableAmount,
+              0,
+            ) || 0;
+          const commissionableAmount =
+            Math.round(
+              (b.subtotal + sparePartsTotal + customerExtraChargesTotal) * 100,
+            ) / 100;
 
           const companyCommission =
             Math.round(commissionableAmount * 0.2 * 100) / 100;
@@ -534,7 +551,7 @@ export class TechnicianBookingService {
         signedInvoiceUrl.includes('/public/uploads/') ||
         signedInvoiceUrl.startsWith('/public/')
       ) {
-        signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+        signedInvoiceUrl = signInvoicePath(bookingId);
       } else if (!signedInvoiceUrl.startsWith('http')) {
         try {
           signedInvoiceUrl = await this.storageProvider.getSignedUrl(
@@ -542,11 +559,11 @@ export class TechnicianBookingService {
             604800,
           );
         } catch {
-          signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+          signedInvoiceUrl = signInvoicePath(bookingId);
         }
       }
     } else if (isInvoiceEligible) {
-      signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+      signedInvoiceUrl = signInvoicePath(bookingId);
     }
 
     const canExposeHappyCode =
@@ -960,7 +977,16 @@ export class TechnicianBookingService {
   private async recalculateBookingPricing(bookingId: string) {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
-      include: { items: true, spareParts: true },
+      include: {
+        items: true,
+        spareParts: true,
+        extraCharges: {
+          where: {
+            status: { in: ['APPROVED', 'POSTED_TO_INVOICE'] },
+            payer: 'CUSTOMER',
+          },
+        },
+      },
     });
     if (!booking) return;
 
@@ -978,14 +1004,23 @@ export class TechnicianBookingService {
           0,
         ) * 100,
       ) / 100;
-    const tax = Math.round((subtotal + sparePartsTotal) * 0.18 * 100) / 100;
+    const extraChargesTotal =
+      Math.round(
+        (booking.extraCharges || []).reduce(
+          (sum, c) => sum + c.taxableAmount,
+          0,
+        ) * 100,
+      ) / 100;
+
+    const totalTaxable =
+      Math.round((subtotal + sparePartsTotal + extraChargesTotal) * 100) / 100;
+    const tax = Math.round(totalTaxable * 0.18 * 100) / 100;
     const totalAmount =
-      Math.round((subtotal + sparePartsTotal + tax - booking.discount) * 100) /
-      100;
+      Math.round((totalTaxable + tax - booking.discount) * 100) / 100;
 
     await this.prisma.booking.update({
       where: { id: bookingId },
-      data: { tax, totalAmount },
+      data: { subtotal, tax, totalAmount },
     });
   }
 }

@@ -7,9 +7,10 @@ import {
   Body,
   UseGuards,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { FastifyRequest } from 'fastify';
+import { FastifyRequest, FastifyReply } from 'fastify';
 import { AdminTechniciansService } from '../services/admin-technicians.service';
 import { AdminDocumentsQueryDto } from '../dto/admin-query.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
@@ -39,6 +40,19 @@ export class AdminDocumentsController {
   @ApiOperation({ summary: 'Get direct signed URL for a specific document by document ID' })
   async getDocumentSignedUrlById(@Param('id') id: string) {
     return this.techniciansService.getDocumentSignedUrlById(id);
+  }
+
+  @Get(':id/file')
+  @ApiOperation({ summary: 'Stream raw technician document content with automatic local mirror & SVG fallback' })
+  async getDocumentFile(
+    @Param('id') id: string,
+    @Res() res: FastifyReply,
+  ) {
+    const file = await this.techniciansService.getDocumentFile(id);
+    res.header('Content-Type', file.mimeType);
+    res.header('Content-Disposition', `inline; filename="${file.filename}"`);
+    res.header('Cache-Control', 'public, max-age=86400');
+    return res.send(file.buffer);
   }
 
   @Patch(':id/status')

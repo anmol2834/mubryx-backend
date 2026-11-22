@@ -3,10 +3,15 @@ import {
   Post,
   Body,
   Headers,
+  HttpCode,
+  HttpStatus,
   UnauthorizedException,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { Public } from '../../common/decorators/public.decorator';
 
+// OTP login, refresh and logout must be reachable without an access token.
+@Public()
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -53,15 +58,24 @@ export class AuthController {
     return this.authService.refreshTokens(token, userAgent);
   }
 
+  /**
+   * Ends the caller's session. Accepts the refresh token (body / x-refresh-token)
+   * and/or the access token (Authorization: Bearer) — the mobile apps send only
+   * the access token, so its sessionId is what gets revoked.
+   */
   @Post('logout')
+  @HttpCode(HttpStatus.OK)
   async logout(
     @Body() body: { refreshToken?: string; token?: string } | undefined,
     @Headers('x-refresh-token') refreshHeader: string,
+    @Headers('authorization') authHeader: string,
   ) {
-    const token = body?.refreshToken || body?.token || refreshHeader;
-    if (token) {
-      await this.authService.logout(token);
-    }
+    const refreshToken = body?.refreshToken || body?.token || refreshHeader;
+    const accessToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined;
+    await this.authService.logout(refreshToken, accessToken);
     return { message: 'Logged out successfully' };
   }
 }

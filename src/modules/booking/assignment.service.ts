@@ -18,6 +18,12 @@ import {
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
 import { ApplianceCategory } from '../../generated/prisma/client';
+import {
+  DispatchService,
+  DISPATCH_EXPIRATION_SECONDS,
+  TECHNICIAN_DISPATCH_RADIUS_KM,
+  TECHNICIAN_LOCATION_MAX_AGE_SECONDS,
+} from './dispatch.service';
 
 @Injectable()
 export class AssignmentService {
@@ -30,6 +36,7 @@ export class AssignmentService {
     private readonly walletService: WalletService,
     private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
+    private readonly dispatchService: DispatchService,
   ) {}
 
   async acceptBooking(
@@ -76,28 +83,131 @@ export class AssignmentService {
     }
 
     if (!dispatch) {
-      // Fallback: search by bookingId for this technician with OFFERED status
+      // Fallback: search by bookingId for this technician with OFFERED or any status
       dispatch = await this.prisma.bookingDispatch.findFirst({
         where: {
           bookingId: targetId,
           technicianId: technician.id,
-          status: 'OFFERED',
         },
       });
     }
 
     if (!dispatch) {
-      throw new NotFoundException('Dispatch offer not found for this service');
+      // Self-healing: if targetId is a bookingId or bookingItemId, check if booking or item is still open!
+      const openItem = await this.prisma.bookingItem.findFirst({
+        where: {
+          OR: [
+            { id: targetId, status: { in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'] } },
+            { bookingId: targetId, status: { in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'] } },
+          ],
+        },
+        include: { booking: true },
+      });
+
+      if (openItem) {
+        // Self-heal a missing offer ONLY for a technician who would have been
+        // dispatched anyway: approved/submitted profile, fresh GPS fix, and
+        // within the 25 km dispatch radius. Without this check any technician
+        // holding a booking id could claim jobs from anywhere.
+        const eligibleStatuses = ['APPROVED', 'SUBMITTED'];
+        const lat0 = openItem.booking.serviceLatitude;
+        const lng0 = openItem.booking.serviceLongitude;
+        const tLat = (technician as any).latitude;
+        const tLng = (technician as any).longitude;
+        const lastFix = (technician as any).lastLocationUpdatedAt
+          ? new Date((technician as any).lastLocationUpdatedAt)
+          : null;
+        const fixIsFresh =
+          !lastFix ||
+          lastFix.getTime() >= Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000;
+        const coordsValid = [lat0, lng0, tLat, tLng].every(
+          (v) => typeof v === 'number' && Number.isFinite(v),
+        );
+        const distanceKm = coordsValid
+          ? calculateHaversineDistanceKm(lat0 as number, lng0 as number, tLat, tLng)
+          : Number.POSITIVE_INFINITY;
+
+        if (
+          !eligibleStatuses.includes(String(technician.onboardingStatus)) ||
+          !technician.user?.isActive ||
+          !fixIsFresh ||
+          !(distanceKm <= TECHNICIAN_DISPATCH_RADIUS_KM)
+        ) {
+          this.logger.warn(
+            `[AssignmentService] Refused self-heal offer for tech=${technician.id} item=${openItem.id} (status=${technician.onboardingStatus}, distanceKm=${Number.isFinite(distanceKm) ? distanceKm.toFixed(1) : 'n/a'}, freshFix=${fixIsFresh})`,
+          );
+          throw new NotFoundException('Dispatch offer not found for this service');
+        }
+
+        const expiresAt = new Date(Date.now() + DISPATCH_EXPIRATION_SECONDS * 1000);
+        dispatch = await this.prisma.bookingDispatch.upsert({
+          where: {
+            bookingItemId_technicianId: {
+              bookingItemId: openItem.id,
+              technicianId: technician.id,
+            },
+          },
+          update: {
+            status: 'OFFERED',
+            expiresAt,
+            bookingId: openItem.bookingId,
+          },
+          create: {
+            bookingId: openItem.bookingId,
+            bookingItemId: openItem.id,
+            technicianId: technician.id,
+            status: 'OFFERED',
+            distanceKm,
+            expiresAt,
+          },
+        });
+      } else {
+        throw new NotFoundException('Dispatch offer not found for this service');
+      }
+    }
+
+    // Auto-renew expired offer if item is still open
+    if (dispatch.status === 'OFFERED' && dispatch.expiresAt && dispatch.expiresAt < new Date()) {
+      const isItemStillOpen = await this.prisma.bookingItem.findUnique({
+        where: { id: dispatch.bookingItemId },
+        select: { status: true },
+      });
+      if (
+        isItemStillOpen &&
+        (isItemStillOpen.status === 'TECHNICIAN_SEARCHING' ||
+          isItemStillOpen.status === 'PENDING_MATCHING')
+      ) {
+        const newExpiry = new Date(Date.now() + 900 * 1000);
+        dispatch = await this.prisma.bookingDispatch.update({
+          where: { id: dispatch.id },
+          data: { expiresAt: newExpiry },
+        });
+      } else {
+        throw new ConflictException('This offer has expired');
+      }
     }
 
     if (dispatch.status !== 'OFFERED') {
-      throw new ConflictException(
-        `This offer is no longer valid (status: ${dispatch.status})`,
-      );
-    }
-
-    if (dispatch.expiresAt && dispatch.expiresAt < new Date()) {
-      throw new ConflictException('This offer has expired');
+      // If dispatch was VIEWED or REJECTED but item is still open, allow recovery
+      const isItemStillOpen = await this.prisma.bookingItem.findUnique({
+        where: { id: dispatch.bookingItemId },
+        select: { status: true },
+      });
+      if (
+        isItemStillOpen &&
+        (isItemStillOpen.status === 'TECHNICIAN_SEARCHING' ||
+          isItemStillOpen.status === 'PENDING_MATCHING')
+      ) {
+        const newExpiry = new Date(Date.now() + 900 * 1000);
+        dispatch = await this.prisma.bookingDispatch.update({
+          where: { id: dispatch.id },
+          data: { status: 'OFFERED', expiresAt: newExpiry },
+        });
+      } else {
+        throw new ConflictException(
+          `This offer is no longer valid (status: ${dispatch.status})`,
+        );
+      }
     }
 
     const bookingItemId = dispatch.bookingItemId;
@@ -646,6 +756,24 @@ export class AssignmentService {
           updatedAt: new Date().toISOString(),
         },
       );
+    }
+
+    // Auto-cascade re-dispatch if all currently offered dispatches for this item have been rejected or expired
+    const activeOffersCount = await this.prisma.bookingDispatch.count({
+      where: {
+        bookingItemId: dispatch.bookingItemId,
+        status: 'OFFERED',
+        expiresAt: { gt: new Date() },
+      },
+    });
+
+    if (activeOffersCount === 0) {
+      this.logger.log(
+        `[AssignmentService] All active offers rejected/expired for bookingItem=${dispatch.bookingItemId}. Triggering re-dispatch.`,
+      );
+      this.dispatchService.dispatchBooking(dispatch.bookingId).catch((err) => {
+        this.logger.warn(`[AssignmentService] Auto re-dispatch failed: ${err?.message}`);
+      });
     }
 
     return { success: true };

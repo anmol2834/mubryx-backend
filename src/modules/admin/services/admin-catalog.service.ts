@@ -1,10 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from './audit-log.service';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
 import {
   CreateCategoryDto,
   UpdateCategoryDto,
+  CreateSubCategoryDto,
   CreateServiceDto,
   UpdateServiceDto,
   UpdateSubCategoryDto,
@@ -114,6 +115,57 @@ export class AdminCatalogService {
     });
 
     return updated;
+  }
+
+  async createSubCategory(
+    dto: CreateSubCategoryDto,
+    adminUserId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const category = await this.prisma.category.findUnique({
+      where: { id: dto.categoryId },
+    });
+    if (!category) {
+      throw new NotFoundException(`Category with ID "${dto.categoryId}" not found`);
+    }
+
+    const existingSlug = await this.prisma.subCategory.findUnique({
+      where: { slug: dto.slug },
+    });
+    if (existingSlug) {
+      throw new ConflictException(`SubCategory with slug "${dto.slug}" already exists`);
+    }
+
+    const subCategory = await this.prisma.subCategory.create({
+      data: {
+        categoryId: dto.categoryId,
+        name: dto.name,
+        slug: dto.slug,
+        description: dto.description || null,
+        image: dto.image || null,
+        displayOrder: dto.displayOrder ?? 0,
+        isActive: dto.isActive ?? true,
+      },
+      include: {
+        category: { select: { id: true, name: true, slug: true } },
+      },
+    });
+
+    await this.invalidateCatalogCache();
+
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: 'ADMIN_SUBCATEGORY_CREATE',
+      resourceType: 'SUBCATEGORY',
+      resourceId: subCategory.id,
+      details: dto,
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return subCategory;
   }
 
   async getSubCategories(categoryId?: string) {

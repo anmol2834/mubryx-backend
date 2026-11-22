@@ -1,3 +1,6 @@
+// Signed invoice links need a signing secret (the real app requires it at boot).
+process.env.JWT_ACCESS_SECRET ||= 'test-access-secret-at-least-32-characters';
+
 jest.mock('@nestjs/bullmq', () => ({
   InjectQueue: () => () => {},
   getQueueToken: () => 'invoice-queue',

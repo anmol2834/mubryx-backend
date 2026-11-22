@@ -13,6 +13,7 @@ import { AdminBookingsQueryDto } from '../dto/admin-query.dto';
 import { AdminUpdateBookingStatusDto } from '../dto/update-booking-status.dto';
 import { BookingStatus, Prisma } from '../../../generated/prisma/client';
 
+import { withdrawDispatchOffers } from '../../booking/offer-withdrawal.util';
 @Injectable()
 export class AdminBookingsService {
   private readonly logger = new Logger(AdminBookingsService.name);
@@ -249,6 +250,12 @@ export class AdminBookingsService {
             cancellationReason: dto.reason || 'Cancelled by Administrator',
           },
         });
+
+        // Close every still-open dispatch offer so no technician can accept it.
+        await tx.bookingDispatch.updateMany({
+          where: { bookingId: id, status: { in: ['OFFERED', 'VIEWED'] } },
+          data: { status: 'SUPERSEDED' },
+        });
       }
 
       // Record in status history
@@ -303,6 +310,13 @@ export class AdminBookingsService {
       bookingNumber: currentBooking.bookingNumber,
       status: dto.status,
     });
+
+    if (dto.status === BookingStatus.CANCELLED) {
+      void withdrawDispatchOffers(this.prisma, this.realtimeService, {
+        bookingId: id,
+        reason: 'BOOKING_CANCELLED',
+      });
+    }
 
     // Invalidate live-ops and dashboard overview caches on booking state changes
     try {

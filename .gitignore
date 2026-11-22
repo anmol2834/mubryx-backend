@@ -57,3 +57,6 @@ prisma/apply_diagnostics.sql
 !prisma/migrations/**/*.sql
 *backup*.json
 
+
+# Runtime uploads (customer invoices, KYC documents, job evidence) are private user data
+public/uploads/

@@ -8,6 +8,9 @@ export const RedisKeys = {
   categoryCache: (id: string) => `mubryx:category:${id}`,
   categoriesAll: () => `mubryx:categories:all`,
   serviceCache: (id: string) => `mubryx:service:${id}`,
+  coverageActivePolicy: (channel: string) => `mubryx:coverage:active:${channel}`,
+  coveragePin: (channel: string, pin: string) => `mubryx:coverage:pin:${channel}:${pin}`,
+  coverageCities: (channel: string) => `mubryx:coverage:cities:${channel}`,
 } as const;
 
 export const RedisTTL = {
@@ -18,4 +21,6 @@ export const RedisTTL = {
   USER_CACHE_SECONDS: 300,
   CATEGORY_CACHE_SECONDS: 3600,
   TOKEN_REVOKED_SECONDS: 60 * 60 * 24, // 1 day (covers access token lifetime)
+  COVERAGE_POLICY_SECONDS: 3600,
+  COVERAGE_PIN_SECONDS: 3600,
 } as const;

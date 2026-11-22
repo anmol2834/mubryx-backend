@@ -77,6 +77,6 @@ export class AdminAuthController {
     const userId = user?.userId || user?.sub || user?.id;
     const token = body?.refreshToken || refreshHeader;
     const { ip, userAgent } = getIpAndAgent(req);
-    return this.adminAuthService.logout(userId, token, ip, userAgent);
+    return this.adminAuthService.logout(userId, token, ip, userAgent, user?.sessionId);
   }
 }

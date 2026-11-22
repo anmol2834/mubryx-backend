@@ -244,9 +244,19 @@ export class AdminAuthService {
     };
   }
 
-  async logout(userId: string, refreshToken?: string, ipAddress?: string, userAgent?: string) {
+  async logout(
+    userId: string,
+    refreshToken?: string,
+    ipAddress?: string,
+    userAgent?: string,
+    sessionId?: string,
+  ) {
     if (refreshToken) {
       await this.tokenService.revokeToken(refreshToken).catch(() => null);
+    }
+    // The admin portal only holds the access token cookie — revoke its session.
+    if (sessionId) {
+      await this.tokenService.revokeSessionById(sessionId).catch(() => null);
     }
 
     await this.auditLogService.log({

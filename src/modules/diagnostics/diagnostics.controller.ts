@@ -12,7 +12,12 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { DiagnosticsService } from './diagnostics.service';
+import { EstimateRevisionService } from './estimate-revision.service';
 import { CreateOrUpdateDiagnosticDto } from './dto/create-diagnostic.dto';
+import {
+  CreateEstimateRevisionDto,
+  EstimateDecisionDto,
+} from './dto/estimate-revision.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -20,6 +25,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { UserRole } from '../../common/enums/user-role.enum';
 import { ApplianceCategory } from '../../generated/prisma/client';
 
+import { Public } from '../../common/decorators/public.decorator';
 function getUserIdFromUser(user: any): string {
   return user.sub || user.id || user.userId;
 }
@@ -31,7 +37,10 @@ function getUserRoleFromUser(user: any): UserRole {
 @ApiTags('Diagnostics & Appliance Intelligence')
 @Controller()
 export class DiagnosticsController {
-  constructor(private readonly diagnosticsService: DiagnosticsService) {}
+  constructor(
+    private readonly diagnosticsService: DiagnosticsService,
+    private readonly estimateRevisionService: EstimateRevisionService,
+  ) {}
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -97,6 +106,7 @@ export class DiagnosticsController {
     return this.diagnosticsService.getDiagnosticByBookingId(userId, userRole, bookingId, bookingItemId);
   }
 
+  @Public()
   @Get('diagnostics/taxonomy/:category')
   @ApiOperation({
     summary: 'Retrieve versioned domain taxonomy catalog and measurement metadata for an appliance category',
@@ -111,12 +121,14 @@ export class DiagnosticsController {
     return this.diagnosticsService.getTaxonomyForCategory(catUpper as ApplianceCategory);
   }
 
+  @Public()
   @Get('diagnostics/brands')
   @ApiOperation({ summary: 'Retrieve canonical appliance brands with optional search query' })
   async getBrands(@Query('q') query?: string) {
     return this.diagnosticsService.getCanonicalBrands(query);
   }
 
+  @Public()
   @Get('public/research/intelligence-summary')
   @ApiOperation({
     summary: 'Public privacy-safe aggregated research intelligence (enforces N >= 20 cohort suppression)',
@@ -138,5 +150,59 @@ export class DiagnosticsController {
   async seedBrands() {
     await this.diagnosticsService.seedStandardBrands();
     return { success: true, message: 'Standard brands seeded successfully.' };
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.TECHNICIAN, UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Post('diagnostics/bookings/:id/estimates')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Record estimate revision with physical damage / billable extras',
+  })
+  async recordEstimate(
+    @CurrentUser() user: any,
+    @Param('id') bookingId: string,
+    @Body() dto: CreateEstimateRevisionDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    const userRole = getUserRoleFromUser(user);
+    return this.estimateRevisionService.recordEstimateRevision(
+      userId,
+      userRole,
+      bookingId,
+      dto,
+    );
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Get('diagnostics/bookings/:id/estimates')
+  @ApiOperation({ summary: 'Get all estimate revisions for a booking' })
+  async getEstimates(@CurrentUser() user: any, @Param('id') bookingId: string) {
+    return this.estimateRevisionService.getEstimateRevisionsForUser(user, bookingId);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('diagnostics/bookings/:id/estimates/:revisionNumber/decision')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Approve or reject estimate revision' })
+  async decideEstimate(
+    @CurrentUser() user: any,
+    @Param('id') bookingId: string,
+    @Param('revisionNumber') revisionNumber: string,
+    @Body() dto: EstimateDecisionDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    const userRole = getUserRoleFromUser(user);
+    return this.estimateRevisionService.approveOrRejectRevision(
+      userId,
+      userRole,
+      bookingId,
+      parseInt(revisionNumber, 10),
+      dto.decision,
+      dto.reason,
+    );
   }
 }

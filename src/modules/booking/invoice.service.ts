@@ -20,6 +20,24 @@ import {
   JOB_NAMES,
 } from '../../infrastructure/queues/queues.constants';
 
+import { signInvoicePath } from '../../common/security/signed-url.util';
+const STATE_GST_CODES: Record<string, string> = {
+  'GUJARAT': '24',
+  'MAHARASHTRA': '27',
+  'TAMIL NADU': '33',
+  'DELHI': '07',
+  'KARNATAKA': '29',
+  'HARYANA': '06',
+  'UTTAR PRADESH': '09',
+  'RAJASTHAN': '08',
+  'WEST BENGAL': '19',
+  'TELANGANA': '36',
+  'ANDHRA PRADESH': '37',
+  'PUNJAB': '03',
+  'KERALA': '32',
+  'MADHYA PRADESH': '23',
+};
+
 @Injectable()
 export class InvoiceService {
   private readonly logger = new Logger(InvoiceService.name);
@@ -83,6 +101,7 @@ export class InvoiceService {
         customer: true,
         items: { include: { service: true } },
         spareParts: true,
+        extraCharges: true,
         technician: { include: { user: true } },
       },
     });
@@ -100,7 +119,7 @@ export class InvoiceService {
       );
       let signedUrl = booking.invoiceUrl;
       if (signedUrl.includes('/public/uploads/') || signedUrl.startsWith('/public/')) {
-        signedUrl = `/api/v1/bookings/${booking.id}/invoice`;
+        signedUrl = signInvoicePath(booking.id);
       } else {
         try {
           signedUrl = await this.storageProvider.getSignedUrl(
@@ -108,7 +127,7 @@ export class InvoiceService {
             604800,
           );
         } catch {
-          signedUrl = `/api/v1/bookings/${booking.id}/invoice`;
+          signedUrl = signInvoicePath(booking.id);
         }
       }
       return {
@@ -133,11 +152,23 @@ export class InvoiceService {
       0,
     );
 
+    const approvedExtraCharges = (booking.extraCharges || []).filter(
+      (c) => c.status === 'APPROVED' || c.status === 'POSTED_TO_INVOICE',
+    );
+
+    const customerExtraChargesTotal = approvedExtraCharges
+      .filter((c) => c.payer === 'CUSTOMER')
+      .reduce((sum, c) => sum + c.taxableAmount, 0);
+
     const invoiceDateFormatted = now.toLocaleDateString('en-IN', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
     });
+
+    const stateName = (booking.snapshotState || 'Gujarat').trim();
+    const stateCode = STATE_GST_CODES[stateName.toUpperCase()] || '24';
+    const cityName = booking.snapshotCity || 'Ahmedabad';
 
     const preparedBooking = {
       ...booking,
@@ -146,8 +177,10 @@ export class InvoiceService {
       customerName: booking.customer?.name || 'Valued Customer',
       customerPhone: booking.customer?.phone || 'N/A',
       customerAddress: booking.snapshotAddress || 'N/A',
-      placeOfSupply: `${booking.snapshotCity || 'Ahmedabad'}, ${booking.snapshotState || 'Gujarat'} (24)`,
+      placeOfSupply: `${cityName}, ${stateName} (${stateCode})`,
       sparePartsTotal,
+      extraCharges: approvedExtraCharges,
+      customerExtraChargesTotal,
       technicianName:
         booking.technician?.fullName || booking.technician?.user?.name || null,
     };
@@ -169,16 +202,29 @@ export class InvoiceService {
       mimeType: 'application/pdf',
     });
 
+    // Mark booking finalized and mark extra charges as posted to invoice atomically
     const updatedBooking = await this.prisma.booking.update({
       where: { id: bookingId },
       data: {
         invoiceNumber,
         invoiceUrl: publicUrl,
         invoiceGeneratedAt: new Date(),
+        isFinalized: true,
+        finalizedAt: new Date(),
       },
     });
 
-    let signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+    if (approvedExtraCharges.length > 0) {
+      await this.prisma.bookingExtraCharge.updateMany({
+        where: { id: { in: approvedExtraCharges.map((c) => c.id) } },
+        data: {
+          status: 'POSTED_TO_INVOICE',
+          postedToInvoiceAt: new Date(),
+        },
+      });
+    }
+
+    let signedInvoiceUrl = signInvoicePath(bookingId);
     if (publicUrl && !publicUrl.includes('/public/uploads/') && publicUrl.startsWith('http')) {
       try {
         signedInvoiceUrl = await this.storageProvider.getSignedUrl(
@@ -186,7 +232,7 @@ export class InvoiceService {
           604800,
         );
       } catch {
-        signedInvoiceUrl = `/api/v1/bookings/${bookingId}/invoice`;
+        signedInvoiceUrl = signInvoicePath(bookingId);
       }
     }
 

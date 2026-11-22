@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { RolesGuard } from './common/guards/roles.guard';
 import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 import { envValidationSchema } from './config/env.validation';
@@ -29,6 +32,7 @@ import { AdminModule } from './modules/admin/admin.module';
 import { DiagnosticsModule } from './modules/diagnostics/diagnostics.module';
 import { AccountDeletionModule } from './modules/account-deletion/account-deletion.module';
 import { D2cModule } from './modules/d2c/d2c.module';
+import { CoverageModule } from './modules/coverage/coverage.module';
 
 import configuration from './config/configuration';
 
@@ -93,8 +97,15 @@ import configuration from './config/configuration';
     DiagnosticsModule,
     AccountDeletionModule,
     D2cModule,
+    CoverageModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    // Fail-closed HTTP auth: every route needs a valid session-bound token
+    // unless marked @Public(); @Roles() is enforced everywhere it is declared.
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: RolesGuard },
+  ],
 })
 export class AppModule {}

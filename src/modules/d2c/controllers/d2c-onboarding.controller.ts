@@ -29,6 +29,8 @@ import {
   D2cUpdateSkillsDto,
 } from '../dto/d2c-onboarding.dto';
 
+import { Roles } from '../../../common/decorators/roles.decorator';
+import { UserRole } from '../../../common/enums/user-role.enum';
 function getUserId(user: any): string {
   const userId = user?.sub || user?.id || user?.userId;
   if (!userId) {
@@ -40,6 +42,7 @@ function getUserId(user: any): string {
 @ApiTags('D2C Field Engineering — Onboarding')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@Roles(UserRole.D2C_TECHNICIAN)
 @Controller('d2c/onboarding')
 export class D2cOnboardingController {
   constructor(private readonly d2cOnboardingService: D2cOnboardingService) {}

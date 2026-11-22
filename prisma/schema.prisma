@@ -150,10 +150,14 @@ model TechnicianProfile {
   experienceYears       Int?
   onboardingStatus      OnboardingStatus       @default(DRAFT)
   submittedAt           DateTime?
+  allowDocumentReupload Boolean                @default(false)
+  reuploadRequestedAt   DateTime?
+  reuploadReason        String?
   profilePhoto          String?
   documents             TechnicianDocument[]
   experiences           TechnicianExperience[]
   skills                Category[]             @relation("TechnicianSkills")
+  capabilities          String[]               @default([])
   isOnline              Boolean                @default(false)
   lastLocationUpdatedAt DateTime?
 
@@ -409,6 +413,15 @@ model CustomerAddress {
   placeId         String?
   provider        String?  @default("GOOGLE")
   isDefault       Boolean  @default(false)
+
+  // Authoritative Coverage Snapshot (Phase A/B)
+  addressVersion                Int                           @default(1)
+  verifiedPostalCode            String?                       @db.VarChar(10)
+  verifiedCityId                String?
+  serviceabilityStatus          ServiceabilityStatus?
+  resolutionProvenance          CoverageResolutionProvenance?
+  lastResolvedAt                DateTime?
+
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -522,10 +535,19 @@ model Booking {
   otp         String?
   happyCode   String?
 
+  // Authoritative Coverage Snapshot (Phase A/B)
+  servicePostalCode             String?                       @db.VarChar(10)
+  serviceCityId                 String?
+  coverageRevisionId            String?
+  coverageStatus                ServiceabilityStatus?
+  coverageResolutionProvenance  CoverageResolutionProvenance?
+
   // Invoice
   invoiceNumber      String?   @unique
   invoiceUrl         String?
   invoiceGeneratedAt DateTime?
+  isFinalized        Boolean   @default(false)
+  finalizedAt        DateTime?
 
   // Notes
   customerNotes String?
@@ -534,19 +556,21 @@ model Booking {
   updatedAt DateTime @updatedAt
 
   // Relations
-  customer              User                   @relation(fields: [customerId], references: [id])
-  address               CustomerAddress?       @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  customer              User                      @relation(fields: [customerId], references: [id])
+  address               CustomerAddress?          @relation(fields: [addressId], references: [id], onDelete: SetNull)
   items                 BookingItem[]
   statusHistory         BookingStatusHistory[]
   dispatches            BookingDispatch[]
   spareParts            BookingSparePart[]
   review                Review?
   applianceAssetId      String?
-  applianceAsset        ApplianceAsset?        @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
+  applianceAsset        ApplianceAsset?           @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
   diagnostics           ServiceDiagnostic[]
   partRequests          PartRequest[]
   evidenceRecords       EvidenceRecord[]
   inventoryTransactions InventoryTransaction[]
+  extraCharges          BookingExtraCharge[]
+  estimateRevisions     BookingEstimateRevision[]
 
   @@index([customerId])
   @@index([status])
@@ -590,6 +614,7 @@ model BookingItem {
   service    Service            @relation(fields: [serviceId], references: [id])
   dispatches BookingDispatch[]
   diagnostic ServiceDiagnostic?
+  extraCharges BookingExtraCharge[]
 
   @@index([bookingId])
   @@index([serviceId])
@@ -996,6 +1021,7 @@ model ServiceDiagnostic {
   faults      DiagnosticFault[]
   resolutions DiagnosticResolution[]
   revisions   ServiceDiagnosticRevision[]
+  extraCharges BookingExtraCharge[]
 
   @@index([bookingId])
   @@index([applianceCategory, brandId])
@@ -1893,4 +1919,287 @@ model OtpDispatch {
   @@index([providerRef])
   @@index([provider, deliveryStatus])
   @@map("otp_dispatches")
+}
+
+// ---------------------------------------------------------
+// COVERAGE & SERVICEABILITY DIRECTORY (Phase A & B)
+// ---------------------------------------------------------
+
+enum CoverageChannel {
+  RETAIL
+  D2C
+}
+
+enum CityDirectoryStatus {
+  ACTIVE
+  PAUSED
+  INACTIVE
+}
+
+enum CoveragePolicyStatus {
+  DRAFT
+  PUBLISHED
+  SUPERSEDED
+  ARCHIVED
+}
+
+enum RuleStatus {
+  ENABLED
+  PAUSED
+  DISABLED
+}
+
+enum ServiceabilityStatus {
+  AVAILABLE
+  UNAVAILABLE
+  NEEDS_ADDRESS_CONFIRMATION
+  TEMPORARILY_UNVERIFIABLE
+}
+
+enum CoverageResolutionProvenance {
+  POSTAL_EXACT
+  POLYGON_BOUNDARY
+  REVERSE_GEOCODE_CORROBORATED
+  FALLBACK_PIN_STRING
+  MANUAL_OVERRIDE
+}
+
+model CityDirectory {
+  id          String              @id @default(cuid())
+  country     String              @default("IN") @db.VarChar(5)
+  state       String              @db.VarChar(100)
+  name        String              @db.VarChar(100)
+  slug        String              @unique @db.VarChar(120)
+  aliases     String[]            @default([])
+  status      CityDirectoryStatus @default(ACTIVE)
+  centerLat   Float?
+  centerLng   Float?
+  metadata    Json?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  cityRules     CoverageCityRule[]
+  postalRecords PostalDirectory[]
+
+  @@index([country, state])
+  @@index([status])
+  @@map("city_directory")
+}
+
+model PostalDirectory {
+  id             String         @id @default(cuid())
+  country        String         @default("IN") @db.VarChar(5)
+  postalCode     String         @db.VarChar(10)
+  postalDistrict String?        @db.VarChar(100)
+  state          String?        @db.VarChar(100)
+  localityLabels String[]       @default([])
+  primaryCityId  String?
+  primaryCity    CityDirectory? @relation(fields: [primaryCityId], references: [id], onDelete: SetNull)
+  source         String         @default("INDIA_POST_OFFICIAL") @db.VarChar(50)
+  sourceVersion  String?        @db.VarChar(50)
+  geometry       Json?
+  latitude       Float?
+  longitude      Float?
+  metadata       Json?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  pinRules CoveragePinRule[]
+
+  @@unique([country, postalCode])
+  @@index([postalCode])
+  @@index([primaryCityId])
+  @@map("postal_directory")
+}
+
+model CoveragePolicyRevision {
+  id           String               @id @default(cuid())
+  channel      CoverageChannel      @default(RETAIL)
+  version      Int
+  status       CoveragePolicyStatus @default(DRAFT)
+  summary      String?              @db.Text
+  reason       String?              @db.Text
+  actorId      String?              @db.VarChar(100)
+  actorEmail   String?              @db.VarChar(120)
+  changes      Json?
+  publishedAt  DateTime?
+  supersededAt DateTime?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  cityRules CoverageCityRule[]
+  pinRules  CoveragePinRule[]
+
+  @@unique([channel, version])
+  @@index([channel, status])
+  @@map("coverage_policy_revisions")
+}
+
+model ActiveCoveragePolicy {
+  id                String          @id @default(cuid())
+  channel           CoverageChannel @unique
+  currentRevisionId String          @db.VarChar(100)
+  policyVersion     Int
+  updatedAt         DateTime        @updatedAt
+
+  @@map("active_coverage_policies")
+}
+
+model CoverageCityRule {
+  id               String                 @id @default(cuid())
+  revisionId       String
+  revision         CoveragePolicyRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  cityId           String
+  city             CityDirectory          @relation(fields: [cityId], references: [id], onDelete: Cascade)
+  status           RuleStatus             @default(ENABLED)
+  channel          CoverageChannel        @default(RETAIL)
+  operatingHours   Json?
+  maxDailyCapacity Int?
+  createdAt        DateTime               @default(now())
+
+  @@unique([revisionId, cityId])
+  @@index([revisionId])
+  @@index([cityId])
+  @@map("coverage_city_rules")
+}
+
+model CoveragePinRule {
+  id             String                 @id @default(cuid())
+  revisionId     String
+  revision       CoveragePolicyRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  postalCode     String                 @db.VarChar(10)
+  cityId         String
+  postalRecordId String?
+  postalRecord   PostalDirectory?       @relation(fields: [postalRecordId], references: [id], onDelete: SetNull)
+  status         RuleStatus             @default(ENABLED)
+  channel        CoverageChannel        @default(RETAIL)
+  leadTimeHours  Int?                   @default(2)
+  notes          String?
+  createdAt      DateTime               @default(now())
+
+  @@unique([revisionId, postalCode])
+  @@index([revisionId])
+  @@index([postalCode])
+  @@index([cityId])
+  @@map("coverage_pin_rules")
+}
+
+// ─── Phase E: Physical Damage & Diagnostic Estimate Revisions ───────────────
+
+enum DiagnosticIssueType {
+  PHYSICAL_DAMAGE
+  ADDITIONAL_FAULT
+  ACCESSORY_REPAIR
+  WEAR_AND_TEAR
+  REFRIGERANT_LEAK
+  OTHER
+}
+
+enum EstimatePayer {
+  CUSTOMER
+  WARRANTY
+  CONTRACT_OEM
+  COMPANY
+}
+
+enum EstimateItemStatus {
+  ESTIMATED
+  APPROVED
+  REJECTED
+  POSTED_TO_INVOICE
+  CANCELLED
+}
+
+enum EstimateRevisionStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+model BookingEstimateRevision {
+  id              String                 @id @default(cuid())
+  bookingId       String
+  revisionNumber  Int
+  status          EstimateRevisionStatus @default(PENDING_APPROVAL)
+  subtotal        Float                  @default(0)
+  tax             Float                  @default(0)
+  totalAmount     Float                  @default(0)
+  customerCharge  Float                  @default(0)
+  warrantyCharge  Float                  @default(0)
+  oemCharge       Float                  @default(0)
+  itemsSnapshot   Json                   // Full snapshot of line items at revision time
+  createdBy       String                 // Tech ID or Admin/User ID
+  actorRole       String                 // TECHNICIAN, ADMIN, SYSTEM
+  changeReason    String?
+  approvedBy      String?                // User ID of customer or admin
+  approvedAt      DateTime?
+  rejectedBy      String?
+  rejectedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  booking         Booking                @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  charges         BookingExtraCharge[]
+
+  @@unique([bookingId, revisionNumber])
+  @@index([bookingId])
+  @@index([status])
+  @@map("booking_estimate_revisions")
+}
+
+model BookingExtraCharge {
+  id                    String              @id @default(cuid())
+  bookingId             String
+  bookingItemId         String?
+  diagnosticId          String?
+  estimateRevisionId    String?
+  revisionNumber        Int                 @default(1)
+
+  issueType             DiagnosticIssueType @default(OTHER)
+  title                 String
+  description           String?
+  evidenceNotes         String?
+  requiredSkill         String?             // e.g. "VRV_AC", "WIRING"
+
+  // Financial Breakdown (authoritative server-calculated, integer paise precision)
+  rate                  Float               @default(0)
+  quantity              Int                 @default(1)
+  laborCost             Float               @default(0)
+  partsCost             Float               @default(0)
+  discount              Float               @default(0)
+  taxableAmount         Float               @default(0)
+  tax                   Float               @default(0)
+  totalAmount           Float               @default(0)
+
+  rateAdjusted          Boolean             @default(false)
+  rateAdjustmentReason  String?
+
+  payer                 EstimatePayer       @default(CUSTOMER)
+  status                EstimateItemStatus  @default(ESTIMATED)
+
+  // Single posting ledger invariant: unique key ensures a charge is never double-posted
+  postingKey            String?             @unique // e.g. `${bookingId}:${id}:${revisionNumber}`
+  postedToInvoiceAt     DateTime?
+
+  recordedByTechId      String
+  approvedBy            String?
+  approvedAt            DateTime?
+  rejectedAt            DateTime?
+  rejectionReason       String?
+
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  booking               Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingItem           BookingItem?        @relation(fields: [bookingItemId], references: [id], onDelete: SetNull)
+  diagnostic            ServiceDiagnostic?  @relation(fields: [diagnosticId], references: [id], onDelete: SetNull)
+  estimateRevision      BookingEstimateRevision? @relation(fields: [estimateRevisionId], references: [id], onDelete: SetNull)
+
+  @@index([bookingId])
+  @@index([bookingItemId])
+  @@index([status])
+  @@index([payer])
+  @@map("booking_extra_charges")
 }

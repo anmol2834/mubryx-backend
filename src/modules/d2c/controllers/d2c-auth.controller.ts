@@ -15,7 +15,9 @@ import {
   D2cVerifyOtpDto,
 } from '../dto/d2c-auth.dto';
 
+import { Public } from '../../../common/decorators/public.decorator';
 @ApiTags('D2C Field Engineering — Auth')
+@Public()
 @Controller('d2c/auth')
 export class D2cAuthController {
   constructor(private readonly d2cAuthService: D2cAuthService) {}

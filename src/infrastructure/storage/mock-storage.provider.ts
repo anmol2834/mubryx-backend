@@ -23,4 +23,9 @@ export class MockStorageProvider implements StorageProvider {
     this.logger.debug(`[MOCK] Exists: ${key}`);
     return false;
   }
+
+  async getObjectBuffer(key: string): Promise<Buffer | null> {
+    this.logger.debug(`[MOCK] getObjectBuffer: ${key}`);
+    return null;
+  }
 }

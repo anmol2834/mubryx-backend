@@ -50,6 +50,7 @@ describe('Multi-Service Technician Matching & Assignment', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
         update: jest.fn(),
+        count: jest.fn().mockResolvedValue(1),
         // Default: dispatch claim succeeds (count=1). Override in conflict tests.
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -67,6 +68,7 @@ describe('Multi-Service Technician Matching & Assignment', () => {
 
     realtimeService = {
       emitToTechnician: jest.fn(),
+      emitToRooms: jest.fn(),
       emitBookingEvent: jest.fn(),
       emitNotification: jest.fn(),
     };
@@ -161,7 +163,19 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       // When queried for cat-ac -> return Tech AC
       // When queried for cat-geyser -> return Tech Geyser
       prisma.technicianProfile.findMany.mockImplementation(({ where }: any) => {
-        const catId = where.skills?.some?.id;
+        let catId = where?.skills?.some?.id;
+        if (!catId && where?.AND) {
+          for (const clause of where.AND) {
+            if (clause?.OR) {
+              for (const orClause of clause.OR) {
+                if (orClause?.skills?.some?.id) {
+                  catId = orClause.skills.some.id;
+                  break;
+                }
+              }
+            }
+          }
+        }
         if (catId === 'cat-ac') {
           return [
             {
@@ -225,8 +239,8 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       );
 
       // Verify Realtime event was emitted to Tech AC with item-ac metadata
-      expect(realtimeService.emitToTechnician).toHaveBeenCalledWith(
-        'user-tech-ac',
+      expect(realtimeService.emitToRooms).toHaveBeenCalledWith(
+        expect.arrayContaining(['technician:user-tech-ac']),
         'booking:incoming',
         expect.objectContaining({
           bookingItemId: 'item-ac',
@@ -235,8 +249,8 @@ describe('Multi-Service Technician Matching & Assignment', () => {
       );
 
       // Verify Realtime event was emitted to Tech Geyser with item-geyser metadata
-      expect(realtimeService.emitToTechnician).toHaveBeenCalledWith(
-        'user-tech-geyser',
+      expect(realtimeService.emitToRooms).toHaveBeenCalledWith(
+        expect.arrayContaining(['technician:user-tech-geyser']),
         'booking:incoming',
         expect.objectContaining({
           bookingItemId: 'item-geyser',
@@ -351,8 +365,8 @@ describe('Multi-Service Technician Matching & Assignment', () => {
           },
         }),
       );
-      expect(realtimeService.emitToTechnician).toHaveBeenCalledWith(
-        'user-tech-surat',
+      expect(realtimeService.emitToRooms).toHaveBeenCalledWith(
+        expect.arrayContaining(['technician:user-tech-surat']),
         'booking:incoming',
         expect.any(Object),
       );

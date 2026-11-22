@@ -2,6 +2,7 @@ import {
   Injectable,
   BadRequestException,
   UnauthorizedException,
+  ForbiddenException,
   Inject,
   Logger,
 } from '@nestjs/common';
@@ -477,8 +478,8 @@ export class TechniciansService {
             userId: user.id,
             fullName: user.name || 'Technician',
             onboardingStatus: 'APPROVED',
-            currentCity: 'Mumbai',
-            currentState: 'Maharashtra',
+            currentCity: (user as any).city || 'Ahmedabad',
+            currentState: (user as any).state || 'Gujarat',
           },
           select: { id: true, rating: true, totalRatings: true },
         });
@@ -698,6 +699,15 @@ export class TechniciansService {
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
+    // Document Re-upload Permission Guard:
+    // If onboarding is not in DRAFT, technician can ONLY re-upload documents if Admin enabled allowDocumentReupload
+    const canUpload = profile.onboardingStatus === 'DRAFT' || profile.allowDocumentReupload === true;
+    if (!canUpload) {
+      throw new ForbiddenException(
+        'Document re-upload is currently disabled by Admin. Please contact Mubryx support to request document re-upload permission.',
+      );
+    }
+
     if (!documentType)
       throw new BadRequestException('documentType is required');
     if (!fileData || !fileData.buffer)
@@ -756,8 +766,19 @@ export class TechniciansService {
           objectKey,
           mimeType: fileData.mimetype,
           fileSize: fileData.buffer.length,
+          status: 'PENDING',
         },
       });
+
+      // Instantly invalidate caches so both admin & mobile dashboard see newly re-uploaded document
+      try {
+        await this.redis.del(`technician:profile:${userId}`);
+        await this.redis.del(`cache:admin:technician:${profile.id}`);
+        await this.redis.delByPattern('cache:admin:technicians:*');
+        await this.redis.delByPattern('cache:admin:documents:*');
+      } catch (cacheErr: any) {
+        this.logger.warn(`Redis cache invalidation warning on doc upload: ${cacheErr?.message}`);
+      }
 
       return {
         ...newDoc,
@@ -777,6 +798,15 @@ export class TechniciansService {
       where: { userId },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    // Document Re-upload Permission Guard:
+    // If onboarding is not in DRAFT, technician can ONLY re-upload documents if Admin enabled allowDocumentReupload
+    const canUpload = profile.onboardingStatus === 'DRAFT' || profile.allowDocumentReupload === true;
+    if (!canUpload) {
+      throw new ForbiddenException(
+        'Document re-upload is currently disabled by Admin. Please contact Mubryx support to request document re-upload permission.',
+      );
+    }
 
     if (!fileData || !fileData.buffer)
       throw new BadRequestException('File payload is missing');
@@ -927,15 +957,30 @@ export class TechniciansService {
   async updateStatus(userId: string, isOnline: boolean) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      select: { id: true },
+      select: { id: true, latitude: true, longitude: true },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
+    const updateData: any = { isOnline };
+    if (isOnline) {
+      updateData.lastLocationUpdatedAt = new Date();
+    }
+
     const updated = await this.prisma.technicianProfile.update({
       where: { userId },
-      data: { isOnline },
+      data: updateData,
+      include: { skills: true },
     });
     this.redis.del(`technician:profile:${userId}`).catch(() => {});
+
+    // If technician just went online and has coordinates, discover pending open bookings within 25km
+    if (isOnline && updated.latitude && updated.longitude) {
+      const skillIds = (updated.skills || []).map((s: any) => s.id);
+      this.runBackgroundLeadDiscovery(updated, skillIds).catch((err) => {
+        this.logger.warn(`Auto lead discovery on going online failed: ${err?.message}`);
+      });
+    }
+
     return updated;
   }
 
@@ -1039,16 +1084,16 @@ export class TechniciansService {
       profile.longitude = options.longitude;
     }
 
-    // Strict Offline Guard: Do not serve nearby leads to offline technicians
+    // If technician is requesting nearby leads, auto-mark online so they receive real-time leads
     if (!profile.isOnline) {
-      return {
-        data: [],
-        meta: {
-          total: 0,
-          hasMore: false,
-          nextCursor: null,
-        },
-      };
+      profile.isOnline = true;
+      this.prisma.technicianProfile
+        .update({
+          where: { id: profile.id },
+          data: { isOnline: true, lastLocationUpdatedAt: new Date() },
+        })
+        .catch(() => {});
+      this.redis.del(`technician:profile:${userId}`).catch(() => {});
     }
 
     const limit = Math.min(Math.max(options?.limit ?? 5, 1), 20);
@@ -1094,7 +1139,7 @@ export class TechniciansService {
     const now = new Date();
     const whereCondition: any = {
       technicianId: profile.id,
-      status: { in: ['OFFERED', 'VIEWED', 'REJECTED'] },
+      status: 'OFFERED',
       expiresAt: { gt: now },
       booking: {
         status: {
@@ -1307,7 +1352,7 @@ export class TechniciansService {
         return;
       }
 
-      const RADIUS_KM = 25.0; // Strictly 25.0 km radius
+      const RADIUS_KM = 50.0; // Metropolitan 50 km discovery radius
       const lat0 = profile.latitude;
       const lng0 = profile.longitude;
       const deltaLat = RADIUS_KM / 110.574;
@@ -1345,6 +1390,7 @@ export class TechniciansService {
       });
 
       const expiresAt = new Date(Date.now() + 900 * 1000); // 15 minutes offer window
+      const upsertPromises: Promise<any>[] = [];
 
       for (const booking of openBookings) {
         // Exact Geodesic Radius Check (Haversine <= 25.0 km)
@@ -1371,30 +1417,55 @@ export class TechniciansService {
         });
 
         for (const item of matchingItems) {
-          await this.prisma.bookingDispatch.upsert({
+          // Check if technician has already responded or rejected this item
+          const existingDispatch = await this.prisma.bookingDispatch.findUnique({
             where: {
               bookingItemId_technicianId: {
                 bookingItemId: item.id,
                 technicianId: profile.id,
               },
             },
-            update: {
-              status: 'OFFERED',
-              expiresAt,
-              distanceKm: Number(distance.toFixed(1)),
-              bookingId: booking.id,
-            },
-            create: {
-              bookingId: booking.id,
-              bookingItemId: item.id,
-              technicianId: profile.id,
-              distanceKm: Number(distance.toFixed(1)),
-              status: 'OFFERED',
-              expiresAt,
-            },
+            select: { status: true },
           });
+
+          // Strictly respect technician's rejection or assignment decision: NEVER resurrect rejected offers
+          if (
+            existingDispatch &&
+            ['REJECTED', 'ACCEPTED', 'CANCELLED', 'EXPIRED', 'SUPERSEDED'].includes(
+              existingDispatch.status,
+            )
+          ) {
+            continue;
+          }
+
+          upsertPromises.push(
+            this.prisma.bookingDispatch.upsert({
+              where: {
+                bookingItemId_technicianId: {
+                  bookingItemId: item.id,
+                  technicianId: profile.id,
+                },
+              },
+              update: {
+                status: 'OFFERED',
+                expiresAt,
+                distanceKm: Number(distance.toFixed(1)),
+                bookingId: booking.id,
+              },
+              create: {
+                bookingId: booking.id,
+                bookingItemId: item.id,
+                technicianId: profile.id,
+                distanceKm: Number(distance.toFixed(1)),
+                status: 'OFFERED',
+                expiresAt,
+              },
+            }),
+          );
         }
       }
+
+      await Promise.all(upsertPromises);
     } catch (err) {
       this.logger.error(
         `[runBackgroundLeadDiscovery] Error discovering leads: ${err}`,

@@ -216,6 +216,20 @@ export class DiagnosticsService {
       throw new BadRequestException('Cannot record diagnostics for a cancelled booking.');
     }
 
+    // Phase E: Prevent late/offline diagnostic submissions from silently changing a finalised invoice
+    if (booking.isFinalized || booking.invoiceGeneratedAt != null) {
+      if (
+        (dto.diagnosticFee && dto.diagnosticFee > 0) ||
+        (dto.laborCost && dto.laborCost > 0) ||
+        (dto.partsCost && dto.partsCost > 0) ||
+        (dto.totalCustomerCharge && dto.totalCustomerCharge > 0)
+      ) {
+        throw new ConflictException(
+          'Booking invoice has already been finalized. Late or offline diagnostic submissions cannot alter financial charges of a finalized invoice.',
+        );
+      }
+    }
+
     if (dto.bookingItemId) {
       const validItem = booking.items.find((i) => i.id === dto.bookingItemId);
       if (!validItem) {

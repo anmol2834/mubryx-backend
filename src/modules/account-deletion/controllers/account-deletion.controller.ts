@@ -22,6 +22,7 @@ function getIpAndAgent(req: FastifyRequest) {
 }
 
 @ApiTags('Account Deletion')
+@Public()
 @Controller('account-deletion-requests')
 export class AccountDeletionController {
   constructor(private readonly service: AccountDeletionService) {}

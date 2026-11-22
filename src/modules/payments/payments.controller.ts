@@ -1,85 +1,44 @@
-﻿import {
-  Controller,
-  Post,
-  Body,
-  UseGuards,
-  BadRequestException,
-} from '@nestjs/common';
+import { Controller, Post, Body, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { UserRole } from '../../common/enums/user-role.enum';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { CreateWalletRechargeOrderDto, VerifyPaymentDto } from './dto/payments.dto';
 
 @ApiTags('Payments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.TECHNICIAN)
 @Controller('payments')
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
   @Post('create-order')
-  @ApiOperation({ summary: 'Create a Razorpay order' })
-  async createOrder(
-    @Body()
-    body: {
-      amount: number;
-      currency?: string;
-      receipt?: string;
-      notes?: Record<string, string>;
-    },
-  ) {
-    if (!body.amount || body.amount < 100) {
-      throw new BadRequestException('Amount must be at least 100 paise');
-    }
-
-    const currency = body.currency || 'INR';
-    const receipt = body.receipt || `receipt_${Date.now()}`;
-
-    // Let exceptions propagate to GlobalExceptionFilter for consistent
-    // error responses and proper stack-trace logging.
-    const order = await this.paymentsService.createOrder(
-      body.amount,
-      currency,
-      receipt,
-      body.notes,
-    );
-
-    return {
-      order_id: order.id,
-      amount: order.amount,
-      currency: order.currency,
-    };
+  @ApiOperation({ summary: 'Create a Razorpay order for a technician wallet recharge' })
+  async createOrder(@CurrentUser() user: any, @Body() body: CreateWalletRechargeOrderDto) {
+    const userId = user?.userId || user?.id || user?.sub;
+    return this.paymentsService.createWalletRechargeOrder(userId, body.amount);
   }
 
   @Post('verify-payment')
-  @ApiOperation({ summary: 'Verify a Razorpay payment signature' })
-  async verifyPayment(
-    @Body()
-    body: {
-      razorpay_order_id: string;
-      razorpay_payment_id: string;
-      razorpay_signature: string;
-    },
-  ) {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;
-
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      throw new BadRequestException(
-        'Missing required payment verification fields',
-      );
-    }
-
-    const isValid = await this.paymentsService.verifyPayment(
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature,
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify a Razorpay payment and credit the wallet once' })
+  async verifyPayment(@CurrentUser() user: any, @Body() body: VerifyPaymentDto) {
+    const userId = user?.userId || user?.id || user?.sub;
+    const result = await this.paymentsService.verifyWalletRechargePayment(
+      userId,
+      body.razorpay_order_id,
+      body.razorpay_payment_id,
+      body.razorpay_signature,
     );
-
-    if (!isValid) {
-      throw new BadRequestException('Invalid payment signature');
-    }
-
     return {
-      message: 'Payment verified successfully',
+      message: result.alreadyProcessed
+        ? 'Payment was already processed'
+        : 'Payment verified successfully',
+      ...result,
     };
   }
 }

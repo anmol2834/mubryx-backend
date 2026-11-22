@@ -10,6 +10,7 @@ import { WalletModule } from '../wallet/wallet.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 
 import { BookingModule } from '../booking/booking.module';
+import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { BookingModule } from '../booking/booking.module';
     WalletModule,
     NotificationsModule,
     BookingModule,
+    DiagnosticsModule,
   ],
   controllers: [TechniciansController, TechnicianBookingController],
   providers: [TechniciansService, TechnicianBookingService, ReviewAccountService],

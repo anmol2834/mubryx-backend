@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RealtimeGateway } from './realtime.gateway';
+import { RealtimeController } from './realtime.controller';
 import { RealtimeService } from './services/realtime.service';
 import { SocketRoomManagerService } from './services/socket-room-manager.service';
 import { SocketAuthMiddleware } from './middleware/socket-auth.middleware';
@@ -15,7 +16,7 @@ import { SocketAuthMiddleware } from './middleware/socket-auth.middleware';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('jwt.accessSecret') || 'default-secret',
+        secret: config.get<string>('jwt.accessSecret'),
         signOptions: {
           expiresIn: config.get('jwt.accessExpiresIn') || '15m',
         },
@@ -23,6 +24,7 @@ import { SocketAuthMiddleware } from './middleware/socket-auth.middleware';
       inject: [ConfigService],
     }),
   ],
+  controllers: [RealtimeController],
   providers: [
     RealtimeGateway,
     RealtimeService,

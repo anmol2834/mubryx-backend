@@ -57,6 +57,7 @@ describe('Geo-Dispatch 25km Boundary & Eligibility Integration Tests', () => {
 
     realtimeService = {
       emitToTechnician: jest.fn(),
+      emitToRooms: jest.fn(),
       emitBookingEvent: jest.fn(),
       emitNotification: jest.fn(),
     };
@@ -111,11 +112,24 @@ describe('Geo-Dispatch 25km Boundary & Eligibility Integration Tests', () => {
 
     expect(result.dispatchedCount).toBe(1);
     expect(result.candidateCount).toBe(1);
-    expect(realtimeService.emitToTechnician).toHaveBeenCalledWith(
-      'user-tech-1',
+    expect(realtimeService.emitToRooms).toHaveBeenCalledWith(
+      expect.arrayContaining(['technician:user-tech-1']),
       'booking:incoming',
       expect.objectContaining({ bookingId: 'booking-test-123' }),
     );
+  });
+
+  it('Technician who already REJECTED this item is never re-offered it', async () => {
+    const tech = createTechFixture({ id: 'tech-rejected', latitude: bookingLat, longitude: bookingLng });
+    prisma.technicianProfile.findMany.mockResolvedValue([tech]);
+    prisma.bookingDispatch.findMany.mockResolvedValueOnce([{ technicianId: 'tech-rejected' }]);
+
+    const result = await dispatchService.dispatchBooking('booking-test-123');
+
+    expect(result.dispatchedCount).toBe(0);
+    expect(prisma.bookingDispatch.upsert).not.toHaveBeenCalled();
+    expect(realtimeService.emitToRooms).not.toHaveBeenCalled();
+    expect(notificationsService.sendBookingRequest).not.toHaveBeenCalled();
   });
 
   it('2. Technician 5 km away -> INCLUDED', async () => {

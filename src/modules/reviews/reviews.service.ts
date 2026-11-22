@@ -271,12 +271,7 @@ export class ReviewsService {
     const techUserId =
       booking.technician?.user?.id || (booking.technician as any)?.userId;
     if (techUserId) {
-      this.realtimeService.emitToUser(
-        techUserId,
-        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
-        realTimePayload,
-      );
-
+      // Socket delivery is handled once by emitBookingEvent above.
       // Enterprise Reliability: Send high-priority background FCM push notification to technician
       if (this.notificationsService) {
         this.notificationsService
@@ -299,14 +294,6 @@ export class ReviewsService {
             );
           });
       }
-    }
-
-    if (booking.technicianId) {
-      this.realtimeService.emitToTechnician(
-        booking.technicianId,
-        REALTIME_EVENTS.BOOKING.REVIEW_SUBMITTED,
-        realTimePayload,
-      );
     }
 
     // Clean up review requested cache key and technician job detail cache

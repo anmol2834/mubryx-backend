@@ -385,6 +385,7 @@ export class NotificationsService {
             data: fcmData,
             channelId: 'booking_requests',
             priority: 'high',
+            sound: 'new_job_alert',
           },
         );
 
@@ -410,7 +411,7 @@ export class NotificationsService {
           (to) =>
             ({
               to,
-              sound: 'default',
+              sound: 'new_job_alert.mp3',
               title,
               body,
               data: fcmData,

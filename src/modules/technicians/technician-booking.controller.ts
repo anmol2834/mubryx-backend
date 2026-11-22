@@ -16,8 +16,12 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { TechnicianBookingService } from './technician-booking.service';
+import { EstimateRevisionService } from '../diagnostics/estimate-revision.service';
+import { CreateEstimateRevisionDto } from '../diagnostics/dto/estimate-revision.dto';
 import { BookingStatus } from '../../generated/prisma/client';
 
+import { Roles } from '../../common/decorators/roles.decorator';
+import { UserRole } from '../../common/enums/user-role.enum';
 function getUserIdFromUser(user: any): string {
   const userId = user?.userId || user?.sub || user?.id;
   if (!userId) {
@@ -29,10 +33,12 @@ function getUserIdFromUser(user: any): string {
 @ApiTags('Technician Bookings')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@Roles(UserRole.TECHNICIAN)
 @Controller('technicians/bookings')
 export class TechnicianBookingController {
   constructor(
     private readonly technicianBookingService: TechnicianBookingService,
+    private readonly estimateRevisionService: EstimateRevisionService,
   ) {}
 
   @Get()
@@ -142,5 +148,31 @@ export class TechnicianBookingController {
   ) {
     const userId = getUserIdFromUser(user);
     return this.technicianBookingService.removeSparePart(userId, id, partId);
+  }
+
+  @Post(':id/estimates')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Submit itemized estimate revision for extra issues / physical damage',
+  })
+  async createEstimateRevision(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: CreateEstimateRevisionDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    const userRole = user.role || 'TECHNICIAN';
+    return this.estimateRevisionService.recordEstimateRevision(
+      userId,
+      userRole,
+      id,
+      dto,
+    );
+  }
+
+  @Get(':id/estimates')
+  @ApiOperation({ summary: 'Get all estimate revisions for a booking' })
+  async getEstimateRevisions(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.estimateRevisionService.getEstimateRevisionsForUser(user, id);
   }
 }

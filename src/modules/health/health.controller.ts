@@ -8,6 +8,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisHealthIndicator } from './redis.health';
 import { StorageHealthIndicator } from './storage.health';
 
+import { Public } from '../../common/decorators/public.decorator';
+@Public()
 @Controller('health')
 export class HealthController {
   constructor(

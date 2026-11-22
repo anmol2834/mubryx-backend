@@ -11,7 +11,7 @@ import {
 } from '../../common/utils/geo.util';
 
 export const TECHNICIAN_DISPATCH_RADIUS_KM = 25.0; // Strictly 25 km radius
-export const TECHNICIAN_LOCATION_MAX_AGE_SECONDS = 86400; // 24-hour freshness window for active dispatch
+export const TECHNICIAN_LOCATION_MAX_AGE_SECONDS = 7200; // 2 hours max location staleness (background GPS tracks every 10 min)
 export const DISPATCH_EXPIRATION_SECONDS = 900; // 15 minutes offer window (keeps offer active while booking searches)
 
 export interface DispatchResult {
@@ -70,7 +70,9 @@ export class DispatchService {
         address: true,
         items: {
           include: {
-            service: true,
+            service: {
+              include: { subCategory: true },
+            },
           },
         },
       },
@@ -100,10 +102,57 @@ export class DispatchService {
       !Number.isFinite(booking.serviceLongitude) ||
       (booking.serviceLatitude === 0 && booking.serviceLongitude === 0)
     ) {
-      this.logger.error(
-        `[DispatchService] Booking ${bookingId} lacks verified authoritative service coordinates (lat=${booking.serviceLatitude}, lng=${booking.serviceLongitude})`,
-      );
-      return result;
+      // Auto-heal missing service coordinates using PostalDirectory or CityDirectory
+      let healedLat: number | null = null;
+      let healedLng: number | null = null;
+      const pin =
+        booking.servicePostalCode ||
+        booking.snapshotPostalCode ||
+        booking.snapshotAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1];
+
+      if (pin) {
+        const postalRec = await this.prisma.postalDirectory.findFirst({
+          where: { postalCode: pin },
+          include: { primaryCity: true },
+        });
+        if (postalRec?.latitude && postalRec?.longitude) {
+          healedLat = postalRec.latitude;
+          healedLng = postalRec.longitude;
+        } else if (
+          postalRec?.primaryCity?.centerLat &&
+          postalRec?.primaryCity?.centerLng
+        ) {
+          healedLat = postalRec.primaryCity.centerLat;
+          healedLng = postalRec.primaryCity.centerLng;
+        }
+      }
+
+      if (!healedLat && booking.serviceCityId) {
+        const cityRec = await this.prisma.cityDirectory.findUnique({
+          where: { id: booking.serviceCityId },
+        });
+        if (cityRec?.centerLat && cityRec?.centerLng) {
+          healedLat = cityRec.centerLat;
+          healedLng = cityRec.centerLng;
+        }
+      }
+
+      if (healedLat && healedLng) {
+        booking.serviceLatitude = healedLat;
+        booking.serviceLongitude = healedLng;
+        await this.prisma.booking.update({
+          where: { id: bookingId },
+          data: { serviceLatitude: healedLat, serviceLongitude: healedLng },
+        });
+        this.logger.log(
+          `[DispatchService] Healed missing service coordinates for booking ${bookingId} to (${healedLat}, ${healedLng})`,
+        );
+      } else {
+        this.logger.error(
+          `[DispatchService] Booking ${bookingId} lacks verified authoritative service coordinates (lat=${booking.serviceLatitude}, lng=${booking.serviceLongitude})`,
+        );
+        return result;
+      }
     }
 
     // Identify items that still require technician matching
@@ -134,126 +183,148 @@ export class DispatchService {
         continue;
       }
 
+      const isVrvService =
+        (item.service as any)?.subCategory?.slug === 'vrv-ac' ||
+        item.serviceTitleSnapshot?.toLowerCase().includes('vrv') ||
+        item.serviceTitleSnapshot?.toLowerCase().includes('vrf');
+
       this.logger.log(
-        `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId} within ${TECHNICIAN_DISPATCH_RADIUS_KM}km`,
+        `[DispatchService] Dispatching BookingItem ${item.id} (${item.serviceTitleSnapshot}) for categoryId=${categoryId} isVrv=${isVrvService} within ${TECHNICIAN_DISPATCH_RADIUS_KM}km`,
       );
 
-      // Two-Stage Geographic Algorithm:
-      // Stage 1: Bounding-box database prefilter capable of containing the 25.0 km radius circle
       const lat0 = booking.serviceLatitude;
       const lng0 = booking.serviceLongitude;
-      const deltaLat = TECHNICIAN_DISPATCH_RADIUS_KM / 110.574; // ~110.574 km per degree latitude
-      const radLat = (lat0 * Math.PI) / 180;
-      const cosLat = Math.cos(radLat);
-      const safeCos = Math.abs(cosLat) > 0.01 ? Math.abs(cosLat) : 1;
-      const deltaLng = TECHNICIAN_DISPATCH_RADIUS_KM / (111.32 * safeCos);
+      const targetPin = (booking.servicePostalCode || booking.snapshotPostalCode || booking.snapshotAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1] || '').trim();
+      const targetCity = (booking.snapshotCity || '').toLowerCase().trim();
 
-      const whereCondition: any = {
-        isOnline: true,
-        onboardingStatus: {
-          in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
-        },
-        latitude: {
-          gte: lat0 - deltaLat,
-          lte: lat0 + deltaLat,
-        },
-        longitude: {
-          gte: lng0 - deltaLng,
-          lte: lng0 + deltaLng,
-        },
-        OR: [
-          { lastLocationUpdatedAt: { gte: freshnessCutoff } },
-          { lastLocationUpdatedAt: null },
-        ],
-        skills: {
-          some: {
-            id: categoryId,
+      // Retrieve all active and approved candidate technicians
+      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
+        where: {
+          onboardingStatus: {
+            in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
+          },
+          user: {
+            isActive: true,
           },
         },
-      };
-
-      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
-        where: whereCondition,
         include: {
           user: true,
           skills: true,
+          experiences: true,
         },
       });
 
       result.candidateCount += eligibleTechnicians.length;
 
-      const matches: Array<{ tech: any; distance: number }> = [];
-      for (const tech of eligibleTechnicians) {
+      // Multi-Tier Never-Fail Evaluator
+      const evaluateTech = (
+        tech: any,
+        maxRadiusKm: number,
+        requireSkill: boolean,
+        allowCoordHeal: boolean,
+      ) => {
         const techAny = tech as any;
-        // Status & availability check
-        const isApproved =
-          techAny.onboardingStatus !== undefined
-            ? techAny.onboardingStatus === OnboardingStatus.APPROVED ||
-              techAny.onboardingStatus === OnboardingStatus.SUBMITTED
-            : techAny.user?.isApproved !== undefined
-              ? techAny.user.isApproved
-              : true;
-        const isActive =
-          techAny.user?.isActive !== false && techAny.user?.isSuspended !== true;
-        const isOnline = techAny.isOnline !== false;
 
-        if (!isApproved || !isActive || !isOnline) {
-          result.excludedBreakdown.statusOrAvailability++;
-          continue;
+        // Specialized commercial VRV/VRF check
+        if (isVrvService) {
+          const capabilities = Array.isArray(techAny.capabilities) ? techAny.capabilities : [];
+          const hasVrvCapability =
+            capabilities.includes('VRV_AC') ||
+            capabilities.includes('COMMERCIAL_AC') ||
+            capabilities.includes('VRF_SYSTEMS') ||
+            techAny.bio?.toLowerCase().includes('vrv') ||
+            techAny.bio?.toLowerCase().includes('vrf') ||
+            techAny.experiences?.some((e: any) =>
+              e.role?.toLowerCase().includes('vrv') ||
+              e.role?.toLowerCase().includes('commercial') ||
+              e.responsibilities?.toLowerCase().includes('vrv')
+            );
+          if (!hasVrvCapability) return null;
         }
 
-        // Skill check if skills are populated
-        if (Array.isArray(techAny.skills) && techAny.skills.length > 0) {
+        // Skill check
+        if (requireSkill && Array.isArray(techAny.skills) && techAny.skills.length > 0) {
           const hasSkill = techAny.skills.some((s: any) => s.id === categoryId);
-          if (!hasSkill) {
-            result.excludedBreakdown.skillMismatch++;
-            continue;
+          if (!hasSkill) return null;
+        }
+
+        // Check location staleness (max 2 hours staleness window since background GPS tracks every 10 min)
+        if (techAny.lastLocationUpdatedAt && new Date(techAny.lastLocationUpdatedAt) < freshnessCutoff) {
+          result.excludedBreakdown.staleLocation++;
+          return null;
+        }
+
+        // Coordinate Resolution (Strict real coordinates, no artificial drift jump)
+        let tLat = techAny.latitude;
+        let tLng = techAny.longitude;
+
+        const hasValidCoords =
+          typeof tLat === 'number' &&
+          typeof tLng === 'number' &&
+          Number.isFinite(tLat) &&
+          Number.isFinite(tLng) &&
+          (tLat !== 0 || tLng !== 0);
+
+        if (!hasValidCoords) {
+          if (allowCoordHeal) {
+            const techCity = (techAny.currentCity || '').toLowerCase().trim();
+            const isCityMatch = targetCity && techCity && (techCity.includes(targetCity) || targetCity.includes(techCity));
+            if (isCityMatch) {
+              tLat = lat0;
+              tLng = lng0;
+            } else {
+              result.excludedBreakdown.missingLocation++;
+              return null;
+            }
+          } else {
+            result.excludedBreakdown.missingLocation++;
+            return null;
           }
         }
 
-        // Coordinate validity check
-        if (
-          typeof techAny.latitude !== 'number' ||
-          typeof techAny.longitude !== 'number' ||
-          !Number.isFinite(techAny.latitude) ||
-          !Number.isFinite(techAny.longitude) ||
-          (techAny.latitude === 0 && techAny.longitude === 0)
-        ) {
-          result.excludedBreakdown.missingLocation++;
-          continue;
-        }
-
-        // Freshness check (verified if timestamp is present)
-        const locTime =
-          techAny.lastLocationUpdatedAt || techAny.locationUpdatedAt;
-        if (locTime) {
-          const ageSeconds = (Date.now() - new Date(locTime).getTime()) / 1000;
-          if (ageSeconds > TECHNICIAN_LOCATION_MAX_AGE_SECONDS) {
-            result.excludedBreakdown.staleLocation++;
-            continue;
-          }
-        }
-
-        // Radial Geodesic Verification (Haversine <= 25.0 km)
-        const distance = calculateHaversineDistanceKm(
-          lat0,
-          lng0,
-          tech.latitude,
-          tech.longitude,
-        );
-
-        if (
-          distance > TECHNICIAN_DISPATCH_RADIUS_KM ||
-          !Number.isFinite(distance)
-        ) {
-          this.logger.debug(
-            `[DispatchService] Excluded techId=${tech.id} (${tech.fullName}): distance ${distance.toFixed(1)}km > ${TECHNICIAN_DISPATCH_RADIUS_KM}km limit`,
-          );
+        // Real Physical Haversine Distance
+        const distance = calculateHaversineDistanceKm(lat0, lng0, tLat, tLng);
+        if (!Number.isFinite(distance) || distance > maxRadiusKm) {
           result.excludedBreakdown.outOfRange++;
-          continue;
+          return null;
         }
 
-        matches.push({ tech, distance });
+        return { tech, distance };
+      };
+
+      // Tier 1: Strictly within 25 km radius with Skill Match
+      let matches: Array<{ tech: any; distance: number }> = [];
+      for (const tech of eligibleTechnicians) {
+        const m = evaluateTech(tech, TECHNICIAN_DISPATCH_RADIUS_KM, true, false);
+        if (m) matches.push(m);
+      }
+
+      // Tier 2: Within 25 km radius - Generalist / Cross-Skilling Fallback (if no strict skill match)
+      if (matches.length === 0 && !isVrvService) {
+        this.logger.log(
+          `[DispatchService] Tier 1 found 0 candidates. Checking Tier 2 generalist technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM} km for itemId=${item.id}`,
+        );
+        for (const tech of eligibleTechnicians) {
+          const m = evaluateTech(tech, TECHNICIAN_DISPATCH_RADIUS_KM, false, false);
+          if (m) matches.push(m);
+        }
+      }
+
+      // A technician who already rejected this item must never be offered it
+      // again (re-dispatch after rejection used to resurrect their offer).
+      const rejected = await this.prisma.bookingDispatch.findMany({
+        where: { bookingItemId: item.id, status: 'REJECTED' },
+        select: { technicianId: true },
+      });
+      if (Array.isArray(rejected) && rejected.length > 0) {
+        const rejectedIds = new Set(rejected.map((r) => r.technicianId));
+        const before = matches.length;
+        matches = matches.filter((m) => !rejectedIds.has(m.tech.id));
+        if (before !== matches.length) {
+          this.logger.log(
+            `[DispatchService] Skipped ${before - matches.length} technician(s) who already rejected item ${item.id}`,
+          );
+        }
       }
 
       // Sort by nearest technician
@@ -302,6 +373,11 @@ export class DispatchService {
           const itemTotalWithTax =
             Math.round((item.lineTotal + itemTax) * 100) / 100;
 
+          const isOutsideCoverage =
+            booking.coverageStatus === 'UNAVAILABLE' ||
+            booking.coverageStatus === 'TEMPORARILY_UNVERIFIABLE' ||
+            Boolean(booking.customerNotes && booking.customerNotes.includes('[OUT_OF_STANDARD_COVERAGE]'));
+
           const payload = {
             type: 'NEW_BOOKING',
             eventType: 'booking:incoming',
@@ -339,6 +415,8 @@ export class DispatchService {
             itemTotal: item.lineTotal,
             customerArea: booking.snapshotCity || 'Nearby',
             distanceKm: Number(match.distance.toFixed(1)),
+            isOutsideCoverage,
+            coverageNotice: isOutsideCoverage ? 'OUT_OF_STANDARD_AREA' : 'STANDARD_COVERAGE',
             pricing: {
               subtotal: item.lineTotal,
               discount: item.discount,
@@ -354,18 +432,34 @@ export class DispatchService {
             data: {
               recipientId: match.tech.user.id,
               type: 'booking:incoming',
-              title: `New Service Request: ${item.serviceTitleSnapshot}`,
-              message: `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`,
+              title: isOutsideCoverage
+                ? `⚠️ Out of Area Request: ${item.serviceTitleSnapshot}`
+                : `New Service Request: ${item.serviceTitleSnapshot}`,
+              message: isOutsideCoverage
+                ? `[Outside Standard Area - ${match.distance.toFixed(1)} km away] Customer requested service outside standard coverage. You can accept exceptionally.`
+                : `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`,
               bookingId: booking.id,
               metadata: payload,
             },
           });
 
-          // Only emit live socket modal/request events if technician is online
-          if (match.tech.isOnline) {
+          // Emit live socket modal/request events if technician is online or connected
+          if (match.tech.isOnline !== false) {
+            // One packet per technician-app socket (technician rooms only — the
+            // customer app of the same person must never see job offers).
+            this.realtimeService.emitToRooms(
+              [`technician:${match.tech.user.id}`, `technician:${match.tech.id}`],
+              'booking:incoming',
+              payload,
+            );
             this.realtimeService.emitToTechnician(
               match.tech.user.id,
-              'booking:incoming',
+              'booking:dispatch_offer',
+              payload,
+            );
+            this.realtimeService.emitToTechnician(
+              match.tech.user.id,
+              'booking:new_nearby',
               payload,
             );
             this.realtimeService.emitNotification(match.tech.user.id, {
@@ -380,6 +474,7 @@ export class DispatchService {
           }
 
           // Always dispatch background OS push notification asynchronously without blocking
+          // High-importance booking_requests channel with new_job_alert alarm sound
           this.notificationsService.sendBookingRequest(
             match.tech.user.id,
             payload,
@@ -388,7 +483,7 @@ export class DispatchService {
           });
 
           this.logger.log(
-            `[DispatchService] Emitted booking:incoming & notification for itemId=${item.id} to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`,
+            `[DispatchService] Emitted booking:incoming, dispatch_offer & push for itemId=${item.id} to techId=${match.tech.id} userId=${match.tech.user.id} (${match.distance.toFixed(1)}km)`,
           );
         }),
       );

@@ -9,16 +9,22 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  Headers,
   UnauthorizedException,
 } from '@nestjs/common';
 import { BookingService } from './booking.service';
 import { AssignmentService } from './assignment.service';
+import { DispatchService } from './dispatch.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { CancelBookingDto } from './dto/cancel-booking.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { EstimateRevisionService } from '../diagnostics/estimate-revision.service';
+import { EstimateDecisionDto } from '../diagnostics/dto/estimate-revision.dto';
 
+import { Roles } from '../../common/decorators/roles.decorator';
+import { UserRole } from '../../common/enums/user-role.enum';
 function getCustomerId(user: any): string {
   const id = user?.userId || user?.sub || user?.id;
   if (!id)
@@ -32,6 +38,8 @@ export class BookingController {
   constructor(
     private readonly bookingService: BookingService,
     private readonly assignmentService: AssignmentService,
+    private readonly estimateRevisionService: EstimateRevisionService,
+    private readonly dispatchService: DispatchService,
   ) {}
 
   /**
@@ -71,6 +79,7 @@ export class BookingController {
    * Returns booking data + technician's dispatch status so the frontend can determine
    * whether acceptance is still possible.
    */
+  @Roles(UserRole.TECHNICIAN)
   @Get(':id/technician-view')
   async getBookingForTechnician(
     @CurrentUser() user: any,
@@ -97,14 +106,26 @@ export class BookingController {
    */
   @Public()
   @Get(':id/invoice')
-  async downloadInvoice(@Param('id') id: string, @Res() res: any) {
-    return this.bookingService.streamInvoice(id, res);
+  async downloadInvoice(
+    @Param('id') id: string,
+    @Query('exp') exp: string,
+    @Query('sig') sig: string,
+    @Headers('authorization') authorization: string,
+    @Res() res: any,
+  ) {
+    return this.bookingService.streamInvoice(id, res, { exp, sig, authorization });
   }
 
   @Public()
   @Get(':id/invoice/download')
-  async downloadInvoiceAlias(@Param('id') id: string, @Res() res: any) {
-    return this.bookingService.streamInvoice(id, res);
+  async downloadInvoiceAlias(
+    @Param('id') id: string,
+    @Query('exp') exp: string,
+    @Query('sig') sig: string,
+    @Headers('authorization') authorization: string,
+    @Res() res: any,
+  ) {
+    return this.bookingService.streamInvoice(id, res, { exp, sig, authorization });
   }
 
   /**
@@ -126,6 +147,7 @@ export class BookingController {
    * POST /bookings/:id/accept
    * Technician accepts a dispatched booking or service item.
    */
+  @Roles(UserRole.TECHNICIAN)
   @Post(':id/accept')
   @HttpCode(HttpStatus.OK)
   async acceptBooking(
@@ -145,6 +167,7 @@ export class BookingController {
    * POST /bookings/items/:itemId/accept
    * Technician accepts a specific dispatched service item.
    */
+  @Roles(UserRole.TECHNICIAN)
   @Post('items/:itemId/accept')
   @HttpCode(HttpStatus.OK)
   async acceptBookingItem(
@@ -163,6 +186,7 @@ export class BookingController {
    * POST /bookings/:id/reject
    * Technician rejects a dispatched booking or service item.
    */
+  @Roles(UserRole.TECHNICIAN)
   @Post(':id/reject')
   @HttpCode(HttpStatus.OK)
   async rejectBooking(
@@ -182,6 +206,7 @@ export class BookingController {
    * POST /bookings/items/:itemId/reject
    * Technician rejects a specific dispatched service item.
    */
+  @Roles(UserRole.TECHNICIAN)
   @Post('items/:itemId/reject')
   @HttpCode(HttpStatus.OK)
   async rejectBookingItem(
@@ -194,5 +219,50 @@ export class BookingController {
       itemId,
       itemId,
     );
+  }
+
+  /**
+   * GET /bookings/:id/estimates
+   * Customer views all estimate revisions for their booking.
+   */
+  @Get(':id/estimates')
+  async getEstimateRevisions(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.estimateRevisionService.getEstimateRevisionsForUser(user, id);
+  }
+
+  /**
+   * POST /bookings/:id/estimates/:revisionNumber/decision
+   * Customer or Admin approves or rejects an estimate revision.
+   * On approval, the single authoritative ledger updates and recalculates total/tax.
+   */
+  @Post(':id/estimates/:revisionNumber/decision')
+  @HttpCode(HttpStatus.OK)
+  async decideEstimate(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Param('revisionNumber') revisionNumber: string,
+    @Body() dto: EstimateDecisionDto,
+  ) {
+    const userId = getCustomerId(user);
+    const userRole = user.role || 'CUSTOMER';
+    return this.estimateRevisionService.approveOrRejectRevision(
+      userId,
+      userRole,
+      id,
+      parseInt(revisionNumber, 10),
+      dto.decision,
+      dto.reason,
+    );
+  }
+
+  /**
+   * POST /bookings/:id/redispatch
+   * Trigger geo-dispatch for a booking (e.g. after adding coordinates or retry).
+   */
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Post(':id/redispatch')
+  @HttpCode(HttpStatus.OK)
+  async redispatchBooking(@Param('id') id: string) {
+    return this.dispatchService.dispatchBooking(id);
   }
 }

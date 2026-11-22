@@ -11,6 +11,9 @@ import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from
 import { basename, dirname, extname, join } from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
 
+import { Public } from '../../../common/decorators/public.decorator';
+import { Roles } from '../../../common/decorators/roles.decorator';
+import { UserRole } from '../../../common/enums/user-role.enum';
 /**
  * High-performance Public Media & Document Streaming Controller.
  * Ensures zero-configuration static file delivery for appliance photos and legal PDFs.
@@ -30,11 +33,13 @@ export class D2cPublicFilesController {
    *   GET /public/uploads/*
    *   GET /api/v1/public/uploads/*
    */
+  @Public()
   @Get('public/uploads/*')
   async servePublicUpload(@Req() req: any, @Res() res: any) {
     return this.streamFileFromUrl(req.url, res);
   }
 
+  @Public()
   @Get('api/v1/public/uploads/*')
   async serveApiPrefixedUpload(@Req() req: any, @Res() res: any) {
     return this.streamFileFromUrl(req.url, res);
@@ -46,11 +51,13 @@ export class D2cPublicFilesController {
    *   GET /d2c/documents/:id/download
    *   GET /api/v1/d2c/documents/:id/download
    */
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @Get('d2c/documents/:id/download')
   async downloadDocumentDirect(@Param('id') docId: string, @Res() res: any) {
     return this.streamDocumentDownload(docId, res);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @Get('api/v1/d2c/documents/:id/download')
   async downloadDocumentApi(@Param('id') docId: string, @Res() res: any) {
     return this.streamDocumentDownload(docId, res);
@@ -101,7 +108,7 @@ export class D2cPublicFilesController {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
       'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
-      'Cache-Control': 'public, max-age=2592000, immutable',
+      'Cache-Control': 'private, max-age=300',
     });
 
     createReadStream(fullDiskPath).pipe(res.raw);

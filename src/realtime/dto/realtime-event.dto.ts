@@ -11,6 +11,9 @@ export class RealtimeEventDto<T = any> {
     this.event = event;
     this.timestamp = new Date().toISOString();
     this.data = data;
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      Object.assign(this, data);
+    }
   }
 
   static create<T>(

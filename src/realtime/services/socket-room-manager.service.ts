@@ -6,6 +6,10 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { UserRole } from '../../generated/prisma/client';
+import {
+  canPublishTechnicianLocation,
+  resolveBookingAccess,
+} from '../../common/security/booking-access';
 
 @Injectable()
 export class SocketRoomManagerService {
@@ -72,6 +76,10 @@ export class SocketRoomManagerService {
     const isExplicitD2c = appTypeRaw === 'D2C' || appTypeRaw === 'D2C_TECHNICIAN';
 
     const roomsToJoin: string[] = [this.getUserRoom(user.userId)];
+    // Session room lets logout/revocation disconnect exactly this device's sockets.
+    if (user.sessionId) {
+      roomsToJoin.push(`session:${user.sessionId}`);
+    }
 
     // 1. Customer application socket scoping
     if (isExplicitCustomer || (!isExplicitTechnician && !isExplicitD2c && userRoles.includes(UserRole.CUSTOMER))) {
@@ -206,38 +214,31 @@ export class SocketRoomManagerService {
     user: AuthenticatedUser,
     bookingId: string,
   ): Promise<boolean> {
-    if (user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) {
-      return true;
+    // Admin, owning customer, or a technician ASSIGNED to the booking/an item.
+    // Technicians who only hold a dispatch offer are NOT allowed in the room:
+    // offers reach them through their personal technician/user rooms.
+    const access = await resolveBookingAccess(this.prisma, user as any, bookingId);
+    return access !== null;
+  }
+
+  /**
+   * Live-location publishing: only the assigned technician, only while the job
+   * is active. Cached briefly because GPS updates arrive every few seconds.
+   */
+  async canPublishLocation(
+    user: AuthenticatedUser,
+    bookingId: string,
+  ): Promise<boolean> {
+    const cacheKey = `auth:socket:loc:${user.userId}:${bookingId}`;
+    if (this.redisService?.isReady()) {
+      const cached = await this.redisService.get(cacheKey);
+      if (cached === '1') return true;
+      if (cached === '0') return false;
     }
-
-    const booking = await this.prisma.booking.findUnique({
-      where: { id: bookingId },
-      select: { customerId: true, technicianId: true },
-    });
-
-    if (!booking) return false;
-
-    // 1. The customer who owns the booking ALWAYS has access
-    if (booking.customerId === user.userId) {
-      return true;
+    const allowed = await canPublishTechnicianLocation(this.prisma, user.userId, bookingId);
+    if (this.redisService?.isReady()) {
+      await this.redisService.set(cacheKey, allowed ? '1' : '0', 15);
     }
-
-    // 2. Technicians assigned or viewing dispatch
-    const profile = await this.prisma.technicianProfile.findUnique({
-      where: { userId: user.userId },
-      select: { id: true, onboardingStatus: true },
-    });
-
-    if (profile) {
-      if (
-        booking.technicianId === profile.id ||
-        booking.technicianId === user.userId
-      ) {
-        return true;
-      }
-      return true;
-    }
-
-    return false;
+    return allowed;
   }
 }

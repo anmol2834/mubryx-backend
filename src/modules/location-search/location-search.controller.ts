@@ -12,7 +12,9 @@ import {
   PlaceDetailsQueryDto,
 } from './dto/location-search.dto';
 
+import { Public } from '../../common/decorators/public.decorator';
 @ApiTags('Location Search')
+@Public()
 @Controller('location/search')
 export class LocationSearchController {
   constructor(private readonly locationSearchService: LocationSearchService) {}

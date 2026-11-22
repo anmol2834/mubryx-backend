@@ -7,13 +7,21 @@ import { AssignmentService } from './assignment.service';
 import { NotificationsModule } from '@modules/notifications/notifications.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { StorageModule } from '../../infrastructure/storage/storage.module';
+import { CoverageModule } from '../coverage/coverage.module';
+import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
 
 import { PdfInvoiceService } from './pdf-invoice.service';
 import { InvoiceService } from './invoice.service';
 import { InvoiceProcessor } from './invoice.processor';
 
 @Module({
-  imports: [NotificationsModule, WalletModule, StorageModule],
+  imports: [
+    NotificationsModule,
+    WalletModule,
+    StorageModule,
+    CoverageModule,
+    DiagnosticsModule,
+  ],
   controllers: [BookingController],
   providers: [
     BookingService,

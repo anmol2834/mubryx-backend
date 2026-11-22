@@ -16,6 +16,8 @@ import { ConfigService } from '@nestjs/config';
 import { OtpTrackingService } from '../services/otp-tracking.service';
 import { OtpDeliveryStatus } from '../../../generated/prisma/enums';
 
+import { Public } from '../../../common/decorators/public.decorator';
+@Public()
 @Controller('auth/callbacks')
 export class DlrController {
   private readonly logger = new Logger(DlrController.name);

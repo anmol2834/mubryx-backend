@@ -1,63 +1,89 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, Optional, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { User, UserRole } from '../../../generated/prisma/client';
+import { User } from '../../../generated/prisma/client';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
+import { invalidateSessionCache } from '../../../common/security/session-validation';
 import * as crypto from 'crypto';
 
+/**
+ * Session model
+ * ─────────────
+ * One `Session` row = one signed-in device. Every access token carries its
+ * `sessionId`, and every authenticated request / socket handshake checks that
+ * the session is still active (see common/security/session-validation.ts).
+ *
+ * - Login            → new session + refresh token + access token(sessionId)
+ * - Refresh          → refresh token rotated INSIDE the same session (one-time
+ *                      use, race-safe); the session's expiry slides forward.
+ *                      Live sockets for the device stay connected.
+ * - Logout / revoke  → session deactivated, all its refresh tokens revoked,
+ *                      Redis cache invalidated and the session's sockets are
+ *                      disconnected → every access token of that device stops
+ *                      working immediately, on every server instance.
+ */
 @Injectable()
 export class TokenService {
-  private readonly refreshExpiresSec: number;
+  private readonly logger = new Logger(TokenService.name);
 
   constructor(
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
-  ) {
-    this.refreshExpiresSec = 7 * 24 * 60 * 60; // 7 days fallback
+    @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly realtime?: RealtimeService,
+  ) {}
+
+  private hash(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  private lifetimeDays(user: { role: string; roles?: any }, expiresInDays?: number): number {
+    const userRoles: string[] =
+      Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.role];
+    const isTechnician =
+      userRoles.includes('TECHNICIAN') || userRoles.includes('D2C_TECHNICIAN');
+    return expiresInDays ?? (isTechnician ? 365 : 30);
+  }
+
+  private signAccessToken(
+    user: { id: string; role: string; roles?: any },
+    sessionId: string,
+    days: number,
+  ): string {
+    const userRoles: string[] =
+      Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.role];
+    return this.jwtService.sign(
+      {
+        sub: user.id,
+        role: user.role,
+        roles: userRoles,
+        sessionId,
+      },
+      { expiresIn: `${days}d` },
+    );
   }
 
   /**
-   * Generates new access and refresh tokens, storing the session in PostgreSQL.
+   * Generates new access and refresh tokens for a NEW session (login).
    */
   async generateTokens(
     user: User,
     deviceInfo?: string,
     expiresInDays?: number,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    const userRoles: string[] =
-      Array.isArray((user as any).roles) && (user as any).roles.length > 0
-        ? (user as any).roles
-        : [user.role];
+    const days = this.lifetimeDays(user as any, expiresInDays);
 
-    const isTechnician =
-      userRoles.includes('TECHNICIAN') || userRoles.includes('D2C_TECHNICIAN');
-    const days = expiresInDays ?? (isTechnician ? 365 : 30);
-
-    // 1. Generate access token (365d for field technicians)
-    const accessToken = this.jwtService.sign(
-      {
-        sub: user.id,
-        role: user.role,
-        roles: userRoles,
-      },
-      { expiresIn: `${days}d` },
-    );
-
-    // 2. Generate secure random string for refresh token
     const refreshToken = crypto.randomBytes(40).toString('hex');
-    const tokenHash = crypto
-      .createHash('sha256')
-      .update(refreshToken)
-      .digest('hex');
+    const tokenHash = this.hash(refreshToken);
 
-    // 3. Calculate expiry dates
     const refreshExpiresAt = new Date();
     refreshExpiresAt.setDate(refreshExpiresAt.getDate() + days);
 
-    // 4. Create Session and RefreshToken records transactionally
-    await this.prisma.$transaction(async (tx) => {
-      const session = await tx.session.create({
+    const session = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.session.create({
         data: {
           userId: user.id,
           deviceInfo,
@@ -67,99 +93,172 @@ export class TokenService {
 
       await tx.refreshToken.create({
         data: {
-          sessionId: session.id,
+          sessionId: created.id,
           userId: user.id,
           tokenHash,
           expiresAt: refreshExpiresAt,
         },
       });
+
+      return created;
     });
 
+    const accessToken = this.signAccessToken(user as any, session.id, days);
     return { accessToken, refreshToken };
   }
 
+  /**
+   * One-time-use refresh token rotation within the same session.
+   * Two concurrent calls with the same refresh token: exactly one wins.
+   */
   async rotateTokens(
     oldRefreshToken: string,
     deviceInfo?: string,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    if (typeof oldRefreshToken !== 'string') {
+    if (typeof oldRefreshToken !== 'string' || !oldRefreshToken) {
       throw new UnauthorizedException('Invalid token format');
     }
 
-    const tokenHash = crypto
-      .createHash('sha256')
-      .update(oldRefreshToken)
-      .digest('hex');
-
-    // Find valid refresh token
     const tokenRecord = await this.prisma.refreshToken.findUnique({
-      where: { tokenHash },
+      where: { tokenHash: this.hash(oldRefreshToken) },
       include: { session: true, user: true },
     });
 
+    const now = new Date();
     if (
       !tokenRecord ||
       tokenRecord.isRevoked ||
-      tokenRecord.expiresAt < new Date() ||
+      tokenRecord.expiresAt < now ||
       !tokenRecord.session ||
-      !tokenRecord.session.isActive
+      !tokenRecord.session.isActive ||
+      tokenRecord.session.expiresAt < now
     ) {
-      if (tokenRecord && !tokenRecord.isRevoked) {
-        // If someone uses an expired but unrevoked token, revoke it
-        await this.revokeToken(oldRefreshToken);
+      if (tokenRecord && !tokenRecord.isRevoked && tokenRecord.expiresAt < now) {
+        await this.revokeSessionById(tokenRecord.sessionId).catch(() => undefined);
       }
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    // Revoke the old token (one-time use)
-    await this.revokeToken(oldRefreshToken);
-
-    // Ensure user is still active
     if (!tokenRecord.user.isActive) {
+      await this.revokeSessionById(tokenRecord.sessionId).catch(() => undefined);
       throw new UnauthorizedException('User account is inactive');
     }
 
-    // Issue new pair
-    return this.generateTokens(tokenRecord.user, deviceInfo);
+    const days = this.lifetimeDays(tokenRecord.user as any);
+    const newRefreshToken = crypto.randomBytes(40).toString('hex');
+    const newExpiresAt = new Date();
+    newExpiresAt.setDate(newExpiresAt.getDate() + days);
+
+    await this.prisma.$transaction(async (tx) => {
+      // Conditional revoke = the race guard: only one rotation can flip it.
+      const claimed = await tx.refreshToken.updateMany({
+        where: { id: tokenRecord.id, isRevoked: false },
+        data: { isRevoked: true },
+      });
+      if (claimed.count === 0) {
+        throw new UnauthorizedException('Refresh token already used');
+      }
+
+      await tx.refreshToken.create({
+        data: {
+          sessionId: tokenRecord.sessionId,
+          userId: tokenRecord.userId,
+          tokenHash: this.hash(newRefreshToken),
+          expiresAt: newExpiresAt,
+        },
+      });
+
+      await tx.session.update({
+        where: { id: tokenRecord.sessionId },
+        data: {
+          expiresAt: newExpiresAt,
+          lastActiveAt: new Date(),
+          ...(deviceInfo ? { deviceInfo } : {}),
+        },
+      });
+    });
+
+    // Session expiry changed → drop the cached snapshot.
+    await invalidateSessionCache(this.redis, [tokenRecord.sessionId]);
+
+    const accessToken = this.signAccessToken(
+      tokenRecord.user as any,
+      tokenRecord.sessionId,
+      days,
+    );
+    return { accessToken, refreshToken: newRefreshToken };
   }
 
   /**
-   * Revokes a refresh token (and invalidates its session).
+   * Ends a session: deactivates it, revokes all of its refresh tokens,
+   * invalidates the auth cache and disconnects its live sockets.
    */
-  async revokeToken(refreshToken: string): Promise<void> {
-    const tokenHash = crypto
-      .createHash('sha256')
-      .update(refreshToken)
-      .digest('hex');
-
-    const tokenRecord = await this.prisma.refreshToken.findUnique({
-      where: { tokenHash },
-    });
-
-    if (tokenRecord) {
-      await this.prisma.$transaction([
-        this.prisma.refreshToken.update({
-          where: { id: tokenRecord.id },
-          data: { isRevoked: true },
-        }),
-        this.prisma.session.update({
-          where: { id: tokenRecord.sessionId },
-          data: { isActive: false },
-        }),
-      ]);
+  async revokeSessionById(sessionId: string): Promise<void> {
+    if (!sessionId) return;
+    await this.prisma.$transaction([
+      this.prisma.session.updateMany({
+        where: { id: sessionId },
+        data: { isActive: false },
+      }),
+      this.prisma.refreshToken.updateMany({
+        where: { sessionId, isRevoked: false },
+        data: { isRevoked: true },
+      }),
+    ]);
+    await invalidateSessionCache(this.redis, [sessionId]);
+    try {
+      this.realtime?.disconnectSessions([sessionId]);
+    } catch (err: any) {
+      this.logger.warn(`Failed to disconnect sockets for session ${sessionId}: ${err?.message}`);
     }
   }
 
   /**
-   * Logs out from current session.
-   * In a real app, you might extract the token from the request header directly.
+   * Revokes the session that owns a refresh token.
+   */
+  async revokeToken(refreshToken: string): Promise<void> {
+    if (!refreshToken) return;
+    const tokenRecord = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash: this.hash(refreshToken) },
+      select: { sessionId: true },
+    });
+    if (tokenRecord) {
+      await this.revokeSessionById(tokenRecord.sessionId);
+    }
+  }
+
+  /**
+   * Revokes the session named inside an access token (used by logout, where the
+   * mobile apps only send their access token). The signature must be valid; an
+   * expired token is still accepted for logout purposes.
+   */
+  async revokeByAccessToken(accessToken: string): Promise<boolean> {
+    if (!accessToken) return false;
+    try {
+      const payload: any = this.jwtService.verify(accessToken, {
+        secret: this.config.get<string>('jwt.accessSecret'),
+        ignoreExpiration: true,
+      });
+      if (payload?.sessionId) {
+        await this.revokeSessionById(payload.sessionId);
+        return true;
+      }
+    } catch {
+      // Invalid signature → nothing to revoke
+    }
+    return false;
+  }
+
+  /**
+   * Signs the user out of every device.
    */
   async revokeSessionForUser(userId: string): Promise<void> {
-    // Basic implementation: Revoke all sessions for a user (or you could target a specific sessionId)
-    // For now, to keep it simple, we will just rely on revoking specific token/session in logout flow.
-    await this.prisma.session.updateMany({
+    const sessions = await this.prisma.session.findMany({
       where: { userId, isActive: true },
-      data: { isActive: false },
+      select: { id: true },
     });
+    for (const s of sessions) {
+      await this.revokeSessionById(s.id);
+    }
   }
 }

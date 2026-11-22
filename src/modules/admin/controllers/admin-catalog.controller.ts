@@ -18,6 +18,7 @@ import { AdminCatalogService } from '../services/admin-catalog.service';
 import {
   CreateCategoryDto,
   UpdateCategoryDto,
+  CreateSubCategoryDto,
   CreateServiceDto,
   UpdateServiceDto,
   UpdateSubCategoryDto,
@@ -81,6 +82,18 @@ export class AdminCatalogController {
   @ApiOperation({ summary: 'List subcategories (optionally by categoryId)' })
   async getSubCategories(@Query('categoryId') categoryId?: string) {
     return this.catalogService.getSubCategories(categoryId);
+  }
+
+  @Post('subcategories')
+  @ApiOperation({ summary: 'Create a subcategory' })
+  async createSubCategory(
+    @Body() dto: CreateSubCategoryDto,
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const adminUserId = user?.userId || user?.sub || user?.id;
+    const { ip, userAgent } = getIpAndAgent(req);
+    return this.catalogService.createSubCategory(dto, adminUserId, ip, userAgent);
   }
 
   @Patch('subcategories/:id')

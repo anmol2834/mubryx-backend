@@ -10,6 +10,7 @@ export abstract class StorageProvider {
   abstract delete(key: string): Promise<void>;
   abstract getSignedUrl(key: string, expiresInSeconds?: number): Promise<string>;
   abstract exists(key: string): Promise<boolean>;
+  getObjectBuffer?(key: string): Promise<Buffer | null>;
 }
 
 export const STORAGE_PROVIDER = 'STORAGE_PROVIDER';

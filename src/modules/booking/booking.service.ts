@@ -6,6 +6,7 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  HttpException,
   Logger,
 } from '@nestjs/common';
 import {
@@ -20,6 +21,7 @@ import { existsSync, statSync, createReadStream } from 'fs';
 import { join } from 'path';
 import { InvoiceService } from './invoice.service';
 import { extractCityFromAddress } from '../../common/utils/geo.util';
+import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
 
 // ─── Status Machine ───────────────────────────────────────────────────────────
 
@@ -88,7 +90,7 @@ async function formatBookingResponse(
       signedInvoiceUrl.includes('/public/uploads/') ||
       signedInvoiceUrl.startsWith('/public/')
     ) {
-      signedInvoiceUrl = `/api/v1/bookings/${booking.id}/invoice`;
+      signedInvoiceUrl = signInvoicePath(booking.id);
     } else if (storageProvider && !signedInvoiceUrl.startsWith('http')) {
       try {
         signedInvoiceUrl = await storageProvider.getSignedUrl(
@@ -96,11 +98,11 @@ async function formatBookingResponse(
           604800,
         );
       } catch {
-        signedInvoiceUrl = `/api/v1/bookings/${booking.id}/invoice`;
+        signedInvoiceUrl = signInvoicePath(booking.id);
       }
     }
   } else if (isInvoiceEligible) {
-    signedInvoiceUrl = `/api/v1/bookings/${booking.id}/invoice`;
+    signedInvoiceUrl = signInvoicePath(booking.id);
   }
 
   const isServiceFinished = [
@@ -257,9 +259,19 @@ async function formatBookingResponse(
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
 import { RedisService } from '../../infrastructure/redis/redis.service';
+import { CoverageService } from '../coverage/coverage.service';
+import { CoverageChannel } from '../coverage/coverage.types';
 
+import { withdrawDispatchOffers } from './offer-withdrawal.util';
 import { DispatchService } from './dispatch.service';
 
+import {
+  invoiceResource,
+  signInvoicePath,
+  verifyResourceSignature,
+} from '../../common/security/signed-url.util';
+import { resolveOptionalBearer } from '../../common/security/optional-auth';
+import { resolveBookingAccess } from '../../common/security/booking-access';
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable()
@@ -273,6 +285,7 @@ export class BookingService {
     private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
     private readonly invoiceService: InvoiceService,
+    private readonly coverageService: CoverageService,
   ) {}
 
   // ─── Create Booking ─────────────────────────────────────────────────────────
@@ -297,7 +310,8 @@ export class BookingService {
       this.logger.warn(
         `[createBooking] Idempotent retry detected. Returning existing booking ${existing.bookingNumber}`,
       );
-      return { alreadyCreated: true, ...formatBookingResponse(existing) };
+      const formatted = await formatBookingResponse(existing, this.storageProvider);
+      return { alreadyCreated: true, ...formatted };
     }
 
     // ── 2. Validate address ────────────────────────────────────────────────────
@@ -317,6 +331,39 @@ export class BookingService {
         message: 'This address does not belong to your account.',
         errorCode: 'BOOKING_ADDRESS_NOT_OWNED',
       });
+    }
+
+    // ── 2b. Validate Coverage & Serviceability (Phase A & B) ───────────────────
+    const embeddedAddressPin = address.completeAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1];
+    let rawPin =
+      embeddedAddressPin ||
+      address.verifiedPostalCode ||
+      address.postalCode;
+
+    if (!rawPin || rawPin.length !== 6) {
+      const resolved = await this.coverageService.resolveAuthoritativePostalCode({
+        completeAddress: address.completeAddress,
+        postalCode: address.postalCode,
+        latitude: address.latitude,
+        longitude: address.longitude,
+        city: address.city,
+        state: address.state,
+      });
+      if (resolved?.postalCode) {
+        rawPin = resolved.postalCode;
+      }
+    }
+
+    const coverageEvaluation = await this.coverageService.evaluatePinCoverage(
+      rawPin || '',
+      CoverageChannel.RETAIL,
+    );
+
+    const isOutsideCoverage = !coverageEvaluation.isServiceable;
+    if (isOutsideCoverage) {
+      this.logger.log(
+        `[createBooking] Booking accepted OUTSIDE standard coverage for customer=${customerId} PIN=${rawPin}. Nearby verified technicians within 25km will be dispatched for exceptional acceptance.`,
+      );
     }
 
     // ── 3. Validate schedule ───────────────────────────────────────────────────
@@ -363,7 +410,8 @@ export class BookingService {
         this.logger.warn(
           `[createBooking] Concurrent idempotency retry detected on empty cart. Returning existing booking ${retryExisting.bookingNumber}`,
         );
-        return { alreadyCreated: true, ...formatBookingResponse(retryExisting) };
+        const formatted = await formatBookingResponse(retryExisting, this.storageProvider);
+        return { alreadyCreated: true, ...formatted };
       }
 
       throw new BadRequestException({
@@ -421,6 +469,63 @@ export class BookingService {
       `[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Total=₹${pricing.totalAmount}`,
     );
 
+    // Auto-heal missing or cross-city mismatched service coordinates from PostalDirectory or CityDirectory
+    let serviceLat = address.latitude ?? null;
+    let serviceLng = address.longitude ?? null;
+    let serviceCity = address.city?.trim() || extractCityFromAddress(address) || null;
+
+    if (rawPin) {
+      const postalRec = await this.prisma.postalDirectory.findFirst({
+        where: { postalCode: rawPin },
+        include: { primaryCity: true },
+      });
+
+      if (postalRec?.primaryCity?.name) {
+        serviceCity = postalRec.primaryCity.name;
+      } else if (postalRec?.postalDistrict) {
+        serviceCity = postalRec.postalDistrict;
+      }
+
+      const centerLat = postalRec?.latitude ?? postalRec?.primaryCity?.centerLat ?? null;
+      const centerLng = postalRec?.longitude ?? postalRec?.primaryCity?.centerLng ?? null;
+
+      if (centerLat && centerLng) {
+        if (!serviceLat || !serviceLng || (serviceLat === 0 && serviceLng === 0)) {
+          serviceLat = centerLat;
+          serviceLng = centerLng;
+        } else {
+          const discrepancyKm = calculateHaversineDistanceKm(serviceLat, serviceLng, centerLat, centerLng);
+          if (discrepancyKm > 50.0) {
+            this.logger.warn(
+              `[createBooking] Overriding cross-city coordinate mismatch (${discrepancyKm.toFixed(1)}km) for booking PIN ${rawPin}. Correcting service coordinates to postal center (${centerLat}, ${centerLng})`,
+            );
+            serviceLat = centerLat;
+            serviceLng = centerLng;
+          }
+        }
+      }
+    }
+
+    if ((!serviceLat || !serviceLng) && coverageEvaluation.cityId) {
+      const cityRec = await this.prisma.cityDirectory.findUnique({
+        where: { id: coverageEvaluation.cityId },
+      });
+      if (cityRec?.centerLat && cityRec?.centerLng) {
+        serviceLat = cityRec.centerLat;
+        serviceLng = cityRec.centerLng;
+        if (!serviceCity && cityRec.name) serviceCity = cityRec.name;
+      }
+    }
+
+    if (serviceLat && serviceLng && (!address.latitude || !address.longitude)) {
+      this.prisma.customerAddress
+        .update({
+          where: { id: address.id },
+          data: { latitude: serviceLat, longitude: serviceLng, city: serviceCity, postalCode: rawPin },
+        })
+        .catch(() => {});
+    }
+
     // ── 8. Transactional booking creation ─────────────────────────────────────
     let newBooking: any;
 
@@ -438,12 +543,18 @@ export class BookingService {
             snapshotLabel: address.label,
             snapshotAddress: address.completeAddress,
             snapshotLandmark: address.landmark ?? null,
-            snapshotCity:
-              address.city?.trim() || extractCityFromAddress(address) || null,
+            snapshotCity: serviceCity,
             snapshotState: address.state?.trim() ?? null,
-            snapshotPostalCode: address.postalCode?.trim() ?? null,
-            serviceLatitude: address.latitude ?? null,
-            serviceLongitude: address.longitude ?? null,
+            snapshotPostalCode: rawPin || address.postalCode?.trim() || null,
+            serviceLatitude: serviceLat,
+            serviceLongitude: serviceLng,
+
+            // Authoritative Coverage Snapshot (Phase A/B)
+            servicePostalCode: coverageEvaluation.postalCode || rawPin || null,
+            serviceCityId: coverageEvaluation.cityId ?? null,
+            coverageRevisionId: coverageEvaluation.revisionId ?? null,
+            coverageStatus: isOutsideCoverage ? 'UNAVAILABLE' : (coverageEvaluation.status as any),
+            coverageResolutionProvenance: 'POSTAL_EXACT',
 
             // Customer current GPS (optional, separate from service location)
             customerCurrentLat: dto.customerCurrentLocation?.latitude ?? null,
@@ -469,7 +580,9 @@ export class BookingService {
             otp: generateOTP(),
 
             // Notes
-            customerNotes: dto.notes ?? null,
+            customerNotes: isOutsideCoverage
+              ? `[OUT_OF_STANDARD_COVERAGE] ${dto.notes || ''}`.trim()
+              : (dto.notes ?? null),
           },
           include: { items: true },
         });
@@ -516,7 +629,7 @@ export class BookingService {
       }, { timeout: 15000 });
     } catch (err: any) {
       this.logger.error(
-        `[createBooking] Transaction failed for customer=${customerId}`,
+        `[createBooking] Transaction failed for customer=${customerId}: ${err?.message}`,
         err?.stack,
       );
 
@@ -527,11 +640,19 @@ export class BookingService {
           include: { items: true },
         });
         if (retryExisting) {
+          const formatted = await formatBookingResponse(
+            retryExisting,
+            this.storageProvider,
+          );
           return {
             alreadyCreated: true,
-            ...formatBookingResponse(retryExisting),
+            ...formatted,
           };
         }
+      }
+
+      if (err instanceof HttpException) {
+        throw err;
       }
 
       throw new InternalServerErrorException({
@@ -544,7 +665,10 @@ export class BookingService {
       `[createBooking] SUCCESS. booking=${bookingNumber} customer=${customerId}`,
     );
 
-    const formatted = formatBookingResponse(newBooking);
+    const formatted = await formatBookingResponse(
+      newBooking,
+      this.storageProvider,
+    );
 
     // Emit real-time event after DB transaction successfully commits
     this.realtimeService.emitBookingEvent(
@@ -874,7 +998,10 @@ export class BookingService {
       include: { items: true },
     });
 
-    const formatted = formatBookingResponse(updated);
+    const formatted = await formatBookingResponse(
+      updated,
+      this.storageProvider,
+    );
 
     // Emit real-time cancellation event after DB transaction commits
     this.realtimeService.emitBookingEvent(
@@ -890,6 +1017,13 @@ export class BookingService {
         updatedAt: new Date().toISOString(),
       },
     );
+
+    // Technicians still holding the request (searching phase) are not in the
+    // booking room — pull the modal/notification from their dashboards too.
+    void withdrawDispatchOffers(this.prisma, this.realtimeService, {
+      bookingId,
+      reason: 'BOOKING_CANCELLED',
+    });
 
     return formatted;
   }
@@ -990,7 +1124,19 @@ export class BookingService {
    * Auto-generates invoice on-the-fly if missing, resolves local disk mirror,
    * and sets Content-Disposition: attachment for immediate automatic download.
    */
-  async streamInvoice(bookingIdOrNumber: string, res: any) {
+  /**
+   * Streams the tax invoice PDF. Reachable without a session so it can open in
+   * a browser, but ONLY with
+   *   - a valid signed link (?exp=&sig= issued by signInvoicePath), or
+   *   - a session-bound Bearer token of the customer, an assigned technician
+   *     or an admin.
+   * Invoices are never generated for bookings whose service is not finished.
+   */
+  async streamInvoice(
+    bookingIdOrNumber: string,
+    res: any,
+    auth: { exp?: string; sig?: string; authorization?: string } = {},
+  ) {
     const booking = await this.prisma.booking.findFirst({
       where: {
         OR: [
@@ -1005,8 +1151,36 @@ export class BookingService {
       },
     });
 
+    const notFound = () =>
+      new NotFoundException('Tax invoice document could not be retrieved.');
+
     if (!booking) {
-      throw new NotFoundException(`Booking '${bookingIdOrNumber}' not found.`);
+      throw notFound();
+    }
+
+    let authorized =
+      Boolean(auth.sig) &&
+      verifyResourceSignature(invoiceResource(booking.id), auth.exp, auth.sig);
+    if (!authorized && auth.authorization) {
+      const identity = await resolveOptionalBearer(
+        auth.authorization,
+        this.prisma,
+        this.redis,
+      );
+      authorized = Boolean(
+        identity && (await resolveBookingAccess(this.prisma, identity, booking.id)),
+      );
+    }
+    if (!authorized) {
+      // Same response as a missing booking: do not confirm the id exists.
+      throw notFound();
+    }
+
+    const invoiceEligible = ['SERVICE_COMPLETED', 'PAYMENT_PENDING', 'COMPLETED'].includes(
+      booking.status as string,
+    );
+    if (!invoiceEligible && !booking.invoiceUrl) {
+      throw notFound();
     }
 
     let invoiceNumber = booking.invoiceNumber;
@@ -1043,7 +1217,7 @@ export class BookingService {
           'Content-Disposition': `attachment; filename="${filename}"`,
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-          'Cache-Control': 'public, max-age=86400',
+          'Cache-Control': 'private, no-store',
         });
         return createReadStream(localPath).pipe(res.raw);
       }
@@ -1061,7 +1235,7 @@ export class BookingService {
           'Content-Disposition': `attachment; filename="${generated.invoiceNumber}.pdf"`,
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-          'Cache-Control': 'public, max-age=86400',
+          'Cache-Control': 'private, no-store',
         });
         return createReadStream(regenPath).pipe(res.raw);
       }

@@ -60,7 +60,14 @@ export interface BookingEventPayload {
     suggestion?: string | null;
   } | null;
   estimatedArrival?: string | null;
-  updatedAt: string;
+  updatedAt?: string;
+  revisionNumber?: number;
+  customerCharge?: number;
+  chargesCount?: number;
+  approvedBy?: string;
+  reconciledTotals?: any;
+  reason?: string;
+  [key: string]: any;
 }
 
 export interface TechnicianLocationPayload {

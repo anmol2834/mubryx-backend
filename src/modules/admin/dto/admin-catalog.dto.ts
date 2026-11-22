@@ -85,6 +85,43 @@ export class UpdateCategoryDto {
   isActive?: boolean;
 }
 
+export class CreateSubCategoryDto {
+  @ApiProperty({ example: 'cat_123' })
+  @IsNotEmpty()
+  @IsString()
+  categoryId!: string;
+
+  @ApiProperty({ example: 'VRV / VRF Systems' })
+  @IsNotEmpty()
+  @IsString()
+  name!: string;
+
+  @ApiProperty({ example: 'vrv-ac' })
+  @IsNotEmpty()
+  @IsString()
+  slug!: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  image?: string;
+
+  @ApiProperty({ required: false, default: true })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @ApiProperty({ required: false, default: 0 })
+  @IsOptional()
+  @IsNumber()
+  displayOrder?: number;
+}
+
 export class UpdateSubCategoryDto {
   @ApiProperty({ required: false })
   @IsOptional()

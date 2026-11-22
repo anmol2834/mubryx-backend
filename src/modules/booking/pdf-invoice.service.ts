@@ -102,7 +102,7 @@ export class PdfInvoiceService {
           margin: 40,
           info: {
             Title: `Tax Invoice - ${booking.invoiceNumber || booking.bookingNumber}`,
-            Author: 'Mubryx Technology OPC PVT. LTD.',
+            Author: 'MSMQ TECHNOLOGIES PVT. LTD.',
             Subject: 'Tax Invoice for Home Services',
           },
         });
@@ -130,7 +130,7 @@ export class PdfInvoiceService {
           .fillColor(darkInk)
           .fontSize(11)
           .font('Helvetica-Bold')
-          .text('Mubryx Technology OPC PVT. LTD.', 40, 68);
+          .text('MSMQ TECHNOLOGIES PVT. LTD.', 40, 68);
 
         doc
           .fontSize(8.5)
@@ -332,6 +332,78 @@ export class PdfInvoiceService {
           });
         }
 
+        // ─── Additional Repairs & Physical Damage Table (If Any) ───────────────
+        const extraCharges = booking.extraCharges || [];
+        if (extraCharges.length > 0) {
+          currentY += 12;
+          doc
+            .fillColor(darkInk)
+            .fontSize(10)
+            .font('Helvetica-Bold')
+            .text('ADDITIONAL REPAIRS & PHYSICAL DAMAGE', 40, currentY);
+          currentY += 15;
+
+          doc.rect(40, currentY, 515, 20).fill('#334155');
+          doc.fillColor('#FFFFFF').fontSize(8.5).font('Helvetica-Bold');
+          doc.text('#', 48, currentY + 6, { width: 20 });
+          doc.text('Issue / Service Description', 70, currentY + 6, { width: 170 });
+          doc.text('Category', 245, currentY + 6, { width: 90 });
+          doc.text('Payer', 340, currentY + 6, { width: 60 });
+          doc.text('Rate (₹)', 405, currentY + 6, { width: 55, align: 'right' });
+          doc.text('Total (₹)', 465, currentY + 6, { width: 80, align: 'right' });
+          currentY += 20;
+
+          extraCharges.forEach((charge: any, idx: number) => {
+            const rowBg = idx % 2 === 0 ? '#FFFFFF' : lightBg;
+            const categoryLabel =
+              charge.issueType === 'PHYSICAL_DAMAGE'
+                ? 'Physical Damage'
+                : charge.issueType === 'REFRIGERANT_LEAK'
+                ? 'Refrigerant Leak'
+                : charge.issueType === 'WEAR_AND_TEAR'
+                ? 'Wear & Tear'
+                : charge.issueType === 'ADDITIONAL_FAULT'
+                ? 'Extra Fault'
+                : 'Extra Repair';
+
+            const payerLabel =
+              charge.payer === 'WARRANTY'
+                ? 'Warranty'
+                : charge.payer === 'CONTRACT_OEM'
+                ? 'OEM'
+                : 'Customer';
+
+            const displayTotal =
+              charge.payer === 'CUSTOMER'
+                ? `₹${(charge.taxableAmount || 0).toFixed(2)}`
+                : '₹0.00 (Covered)';
+
+            doc.rect(40, currentY, 515, 22).fillAndStroke(rowBg, borderSlate);
+            doc.fillColor(slateText).fontSize(8.5).font('Helvetica');
+            doc.text(String(idx + 1), 48, currentY + 6);
+            doc
+              .font('Helvetica-Bold')
+              .text(charge.title || 'Additional Repair', 70, currentY + 6, {
+                width: 170,
+              });
+            doc
+              .font('Helvetica')
+              .text(categoryLabel, 245, currentY + 6, { width: 90 });
+            doc.text(payerLabel, 340, currentY + 6, { width: 60 });
+            doc.text(
+              `₹${(charge.rate || 0).toFixed(2)}`,
+              405,
+              currentY + 6,
+              { width: 55, align: 'right' },
+            );
+            doc.text(displayTotal, 465, currentY + 6, {
+              width: 80,
+              align: 'right',
+            });
+            currentY += 22;
+          });
+        }
+
         // ─── Financial Calculations Box ─────────────────────────────────────────────
         currentY += 15;
         const summaryY = currentY;
@@ -370,7 +442,8 @@ export class PdfInvoiceService {
 
         const subtotalVal = booking.subtotal || 0;
         const spareVal = booking.sparePartsTotal || 0;
-        const totalTaxable = subtotalVal + spareVal;
+        const extraVal = booking.customerExtraChargesTotal || 0;
+        const totalTaxable = Math.round((subtotalVal + spareVal + extraVal) * 100) / 100;
         const cgstVal = Math.round((booking.tax / 2) * 100) / 100;
         const sgstVal = Math.round((booking.tax / 2) * 100) / 100;
         const grandTotalVal = booking.totalAmount || 0;
@@ -450,7 +523,7 @@ export class PdfInvoiceService {
           .fillColor(mutedText)
           .fontSize(7.5)
           .font('Helvetica-Bold')
-          .text('FOR MUBRYX TECHNOLOGY OPC PVT. LTD.', 340, currentY + 6, {
+          .text('FOR MSMQ TECHNOLOGIES PVT. LTD.', 340, currentY + 6, {
             align: 'right',
             width: 205,
           });
