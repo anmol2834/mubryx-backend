@@ -177,7 +177,7 @@ describe('NotificationsService (Enterprise FCM)', () => {
         expect.objectContaining({
           title: 'Custom Test Title',
           body: 'Custom body test message',
-          channelId: 'booking_requests',
+          channelId: 'booking_updates',
           priority: 'high',
         }),
       );
@@ -216,7 +216,11 @@ describe('NotificationsService (Enterprise FCM)', () => {
         ['fcm-valid-token-1234567890', 'fcm-dead-token-1234567890'],
         expect.objectContaining({
           title: '🚨 NEW SERVICE REQUEST',
-          channelId: 'booking_requests',
+          // Offers ring on the dedicated alarm channel and replace each other by tag.
+          channelId: 'booking_alarm_v1',
+          sound: 'booking_alarm',
+          tag: 'offer-book-123',
+          ttlSeconds: 900,
           priority: 'high',
         }),
       );

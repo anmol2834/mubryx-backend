@@ -8,6 +8,7 @@ import {
   InternalServerErrorException,
   HttpException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import {
   STORAGE_PROVIDER,
@@ -272,6 +273,7 @@ import {
 } from '../../common/security/signed-url.util';
 import { resolveOptionalBearer } from '../../common/security/optional-auth';
 import { resolveBookingAccess } from '../../common/security/booking-access';
+import { NotificationsService } from '../notifications/notifications.service';
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable()
@@ -286,6 +288,7 @@ export class BookingService {
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
     private readonly invoiceService: InvoiceService,
     private readonly coverageService: CoverageService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ─── Create Booking ─────────────────────────────────────────────────────────
@@ -1020,10 +1023,12 @@ export class BookingService {
 
     // Technicians still holding the request (searching phase) are not in the
     // booking room — pull the modal/notification from their dashboards too.
-    void withdrawDispatchOffers(this.prisma, this.realtimeService, {
-      bookingId,
-      reason: 'BOOKING_CANCELLED',
-    });
+    void withdrawDispatchOffers(
+      this.prisma,
+      this.realtimeService,
+      { bookingId, reason: 'BOOKING_CANCELLED' },
+      this.notificationsService,
+    );
 
     return formatted;
   }

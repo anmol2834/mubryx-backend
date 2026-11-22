@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RealtimeService } from '../../../realtime/services/realtime.service';
@@ -14,6 +15,7 @@ import { AdminUpdateBookingStatusDto } from '../dto/update-booking-status.dto';
 import { BookingStatus, Prisma } from '../../../generated/prisma/client';
 
 import { withdrawDispatchOffers } from '../../booking/offer-withdrawal.util';
+import { NotificationsService } from '../../notifications/notifications.service';
 @Injectable()
 export class AdminBookingsService {
   private readonly logger = new Logger(AdminBookingsService.name);
@@ -23,6 +25,7 @@ export class AdminBookingsService {
     private readonly realtimeService: RealtimeService,
     private readonly auditLogService: AuditLogService,
     private readonly redis: RedisService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
   async getBookings(query: AdminBookingsQueryDto, forceRefresh = false) {
@@ -312,10 +315,12 @@ export class AdminBookingsService {
     });
 
     if (dto.status === BookingStatus.CANCELLED) {
-      void withdrawDispatchOffers(this.prisma, this.realtimeService, {
-        bookingId: id,
-        reason: 'BOOKING_CANCELLED',
-      });
+      void withdrawDispatchOffers(
+        this.prisma,
+        this.realtimeService,
+        { bookingId: id, reason: 'BOOKING_CANCELLED' },
+        this.notificationsService,
+      );
     }
 
     // Invalidate live-ops and dashboard overview caches on booking state changes

@@ -4,6 +4,17 @@ import type { RealtimeService } from '../../realtime/services/realtime.service';
 
 const logger = new Logger('OfferWithdrawal');
 
+/** Minimal push surface (NotificationsService) so this util stays dependency-light. */
+export interface OfferWithdrawalNotifier {
+  sendBookingUpdate(
+    targetUserId: string,
+    title: string,
+    body: string,
+    payload: any,
+    targetAppType?: 'CUSTOMER' | 'TECHNICIAN',
+  ): Promise<unknown>;
+}
+
 /**
  * Withdraws a booking's open dispatch offers from every technician who
  * received them: closes the incoming-request modal / stops the alarm
@@ -23,6 +34,12 @@ export async function withdrawDispatchOffers(
     exceptTechnicianProfileId?: string;
     reason: 'ASSIGNED_TO_OTHER' | 'BOOKING_CANCELLED';
   },
+  /**
+   * When given, each technician also gets a silent push that replaces the
+   * offer's alarm notification — stops the ringing on phones where the app
+   * is closed and the socket event can't arrive.
+   */
+  notifier?: OfferWithdrawalNotifier,
 ): Promise<void> {
   const { bookingId, bookingItemId, exceptTechnicianProfileId, reason } = params;
   try {
@@ -54,6 +71,20 @@ export async function withdrawDispatchOffers(
       const rooms = [`technician:${userId}`, `technician:${d.technicianId}`];
       realtime.emitToRooms(rooms, 'booking:no-longer-available', payload);
       realtime.emitToRooms(rooms, 'booking:removed', payload);
+
+      if (notifier) {
+        void notifier
+          .sendBookingUpdate(
+            userId,
+            reason === 'BOOKING_CANCELLED' ? 'Request cancelled' : 'Request taken',
+            reason === 'BOOKING_CANCELLED'
+              ? 'The customer cancelled this service request.'
+              : 'This service request was accepted by another technician.',
+            { type: 'booking:no-longer-available', ...payload },
+            'TECHNICIAN',
+          )
+          .catch(() => null);
+      }
     }
 
     const incoming = await prisma.notification.findMany({

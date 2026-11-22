@@ -7,6 +7,23 @@ import { RegisterDeviceDto } from './dto/register-device.dto';
 import { DeactivateDeviceDto } from './dto/deactivate-device.dto';
 import { TestNotificationDto } from './dto/test-notification.dto';
 
+/** Android channel for booking offers: 30 s ringtone, max importance. */
+export const BOOKING_ALARM_CHANNEL = 'booking_alarm_v1';
+/** Silent channel used to replace (and stop) an offer alarm that was withdrawn. */
+export const BOOKING_SILENT_CHANNEL = 'booking_silent_v1';
+
+export function offerNotificationTag(bookingId: unknown): string | undefined {
+  const id = String(bookingId || '').trim();
+  return id ? `offer-${id}` : undefined;
+}
+
+/** Deliver an offer only while it can still be accepted (FCM drops it afterwards). */
+export function offerTtlSeconds(expiresAt: unknown): number {
+  const ms = expiresAt ? new Date(String(expiresAt)).getTime() - Date.now() : NaN;
+  if (!Number.isFinite(ms)) return 15 * 60;
+  return Math.max(30, Math.min(15 * 60, Math.round(ms / 1000)));
+}
+
 @Injectable()
 export class NotificationsService {
   private expo: Expo;
@@ -216,7 +233,7 @@ export class NotificationsService {
             title,
             body,
             data: customData,
-            channelId: 'booking_requests',
+            channelId: 'booking_updates',
             priority: 'high',
           },
         );
@@ -241,7 +258,7 @@ export class NotificationsService {
           title,
           body,
           data: customData,
-          channelId: 'booking_requests',
+          channelId: 'booking_updates',
           priority: 'high',
         }));
 
@@ -383,9 +400,13 @@ export class NotificationsService {
             title,
             body,
             data: fcmData,
-            channelId: 'booking_requests',
+            // Dedicated alarm channel (30 s ringtone, max importance). Only
+            // booking offers use it; every other push stays on normal channels.
+            channelId: BOOKING_ALARM_CHANNEL,
             priority: 'high',
-            sound: 'new_job_alert',
+            sound: 'booking_alarm',
+            tag: offerNotificationTag(fcmData.bookingId),
+            ttlSeconds: offerTtlSeconds(payload.expiresAt),
           },
         );
 
@@ -411,11 +432,11 @@ export class NotificationsService {
           (to) =>
             ({
               to,
-              sound: 'new_job_alert.mp3',
+              sound: 'booking_alarm.mp3',
               title,
               body,
               data: fcmData,
-              channelId: 'booking_requests',
+              channelId: BOOKING_ALARM_CHANNEL,
               priority: 'high',
               ttl: 60,
               categoryId: 'booking_requests',
@@ -460,6 +481,10 @@ export class NotificationsService {
     targetAppType: 'CUSTOMER' | 'TECHNICIAN' = 'CUSTOMER',
   ) {
     try {
+      const isOfferWithdrawal =
+        targetAppType === 'TECHNICIAN' &&
+        payload?.type === 'booking:no-longer-available' &&
+        !!payload?.bookingId;
       const dedupIdentifier = payload?.bookingId
         ? `${payload.bookingId}:${payload?.status || payload?.type || title}`
         : null;
@@ -503,7 +528,15 @@ export class NotificationsService {
             title,
             body,
             data: payload,
-            channelId: 'booking_updates',
+            ...(isOfferWithdrawal
+              ? {
+                  // Same tag as the offer: replaces the ringing alarm
+                  // notification (which stops it) with a silent one.
+                  channelId: BOOKING_SILENT_CHANNEL,
+                  tag: offerNotificationTag(payload.bookingId),
+                  ttlSeconds: 15 * 60,
+                }
+              : { channelId: 'booking_updates' }),
             priority: 'high',
           },
         );

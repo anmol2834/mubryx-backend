@@ -12,6 +12,7 @@ import {
   Message,
   MulticastMessage,
   SendResponse,
+  AndroidConfig,
 } from 'firebase-admin/messaging';
 import * as fs from 'fs';
 
@@ -19,9 +20,39 @@ export interface FcmNotificationPayload {
   title: string;
   body: string;
   data?: Record<string, any>;
+  /** Android channel. On Android 8+ the channel decides sound and importance. */
   channelId?: string;
   priority?: 'high' | 'normal';
   sound?: string;
+  /**
+   * Notifications with the same tag replace each other in the tray; a
+   * replacement also stops a ringing alarm (e.g. `offer-<bookingId>`).
+   */
+  tag?: string;
+  /** Drop the message if it cannot be delivered within this many seconds. */
+  ttlSeconds?: number;
+}
+
+/** Channel used when a caller does not choose one: a normal, non-alarm channel. */
+export const DEFAULT_ANDROID_CHANNEL = 'booking_updates';
+
+function buildAndroidConfig(payload: FcmNotificationPayload): AndroidConfig {
+  const customSound =
+    payload.sound && payload.sound !== 'default' ? payload.sound : undefined;
+  return {
+    priority: payload.priority === 'normal' ? 'normal' : 'high',
+    ...(payload.ttlSeconds && payload.ttlSeconds > 0
+      ? { ttl: Math.round(payload.ttlSeconds * 1000) }
+      : {}),
+    notification: {
+      channelId: payload.channelId || DEFAULT_ANDROID_CHANNEL,
+      ...(customSound ? { sound: customSound } : { defaultSound: true }),
+      priority: payload.priority === 'normal' ? 'default' : 'max',
+      defaultVibrateTimings: true,
+      visibility: 'public',
+      ...(payload.tag ? { tag: payload.tag } : {}),
+    },
+  };
 }
 
 export interface FcmSendResult {
@@ -202,16 +233,7 @@ export class FirebaseAdminService implements OnModuleInit {
           body: payload.body,
         },
         data: stringifiedData,
-        android: {
-          priority: payload.priority === 'normal' ? 'normal' : 'high',
-          notification: {
-            channelId: payload.channelId || 'booking_requests',
-            sound: payload.sound || 'default',
-            priority: payload.priority === 'normal' ? 'default' : 'max',
-            defaultSound: !payload.sound || payload.sound === 'default',
-            defaultVibrateTimings: true,
-          },
-        },
+        android: buildAndroidConfig(payload),
       };
 
       const messageId = await getMessaging(this.app).send(message);
@@ -291,16 +313,7 @@ export class FirebaseAdminService implements OnModuleInit {
           body: payload.body,
         },
         data: stringifiedData,
-        android: {
-          priority: payload.priority === 'normal' ? 'normal' : 'high',
-          notification: {
-            channelId: payload.channelId || 'booking_requests',
-            sound: payload.sound || 'default',
-            priority: payload.priority === 'normal' ? 'default' : 'max',
-            defaultSound: !payload.sound || payload.sound === 'default',
-            defaultVibrateTimings: true,
-          },
-        },
+        android: buildAndroidConfig(payload),
       };
 
       try {
