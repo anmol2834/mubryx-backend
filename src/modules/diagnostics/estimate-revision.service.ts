@@ -177,7 +177,7 @@ export class EstimateRevisionService {
     ) / 100;
 
     // Atomically persist revision and extra charges in database transaction
-    return this.prisma.$transaction(async (tx) => {
+    const txResult = await this.prisma.$transaction(async (tx) => {
       const latestRev = await tx.bookingEstimateRevision.findFirst({
         where: { bookingId },
         orderBy: { revisionNumber: 'desc' },
@@ -249,27 +249,31 @@ export class EstimateRevisionService {
         `Created estimate revision #${nextRevNumber} for booking ${bookingId} with ${createdCharges.length} charges`,
       );
 
-      // Realtime notification
-      this.realtimeService.emitBookingEvent(
-        bookingId,
-        REALTIME_EVENTS.BOOKING.ESTIMATE_CREATED,
-        {
-          bookingId,
-          bookingNumber: booking.bookingNumber,
-          customerId: booking.customerId,
-          status: booking.status,
-          revisionNumber: nextRevNumber,
-          totalAmount: revisionTotal,
-          customerCharge,
-          chargesCount: createdCharges.length,
-        },
-      );
-
       return {
         ...revision,
         charges: createdCharges,
       };
     });
+
+    // Realtime notification AFTER transaction commits so REST refetches see committed rows
+    this.realtimeService.emitBookingEvent(
+      bookingId,
+      REALTIME_EVENTS.BOOKING.ESTIMATE_CREATED,
+      {
+        bookingId,
+        bookingNumber: booking.bookingNumber,
+        customerId: booking.customerId,
+        technicianId: booking.technicianId ?? (userRole === 'TECHNICIAN' ? recordedTechId : null),
+        status: booking.status,
+        revisionNumber: txResult.revisionNumber,
+        totalAmount: revisionTotal,
+        customerCharge,
+        chargesCount: txResult.charges.length,
+        updatedAt: new Date().toISOString(),
+      },
+    );
+
+    return txResult;
   }
 
   /**
@@ -334,7 +338,7 @@ export class EstimateRevisionService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const txResult = await this.prisma.$transaction(async (tx) => {
       if (decision === 'APPROVED') {
         const updatedRevision = await tx.bookingEstimateRevision.update({
           where: { id: revision.id },
@@ -359,20 +363,6 @@ export class EstimateRevisionService {
 
         this.logger.log(
           `Estimate revision #${revisionNumber} APPROVED for booking ${bookingId}. Reconciled total: ₹${reconciled.totalAmount}`,
-        );
-
-        this.realtimeService.emitBookingEvent(
-          bookingId,
-          REALTIME_EVENTS.BOOKING.ESTIMATE_APPROVED,
-          {
-            bookingId,
-            bookingNumber: booking.bookingNumber,
-            customerId: booking.customerId,
-            status: booking.status,
-            revisionNumber,
-            approvedBy: userId,
-            reconciledTotals: reconciled,
-          },
         );
 
         return {
@@ -403,25 +393,55 @@ export class EstimateRevisionService {
           `Estimate revision #${revisionNumber} REJECTED for booking ${bookingId}. Reason: ${reason || 'Declined'}`,
         );
 
-        this.realtimeService.emitBookingEvent(
-          bookingId,
-          REALTIME_EVENTS.BOOKING.ESTIMATE_REJECTED,
-          {
-            bookingId,
-            bookingNumber: booking.bookingNumber,
-            customerId: booking.customerId,
-            status: booking.status,
-            revisionNumber,
-            rejectedBy: userId,
-            reason,
-          },
-        );
-
         return {
           revision: updatedRevision,
         };
       }
     });
+
+    if (decision === 'APPROVED') {
+      this.realtimeService.emitBookingEvent(
+        bookingId,
+        REALTIME_EVENTS.BOOKING.ESTIMATE_APPROVED,
+        {
+          bookingId,
+          bookingNumber: booking.bookingNumber,
+          customerId: booking.customerId,
+          technicianId: booking.technicianId,
+          status: booking.status,
+          revisionNumber,
+          approvedBy: userId,
+          reconciledTotals: (txResult as any).reconciledTotals,
+          pricing: (txResult as any).reconciledTotals
+            ? {
+                subtotal: (txResult as any).reconciledTotals.subtotal,
+                discount: (txResult as any).reconciledTotals.discount,
+                tax: (txResult as any).reconciledTotals.tax,
+                total: (txResult as any).reconciledTotals.totalAmount,
+              }
+            : undefined,
+          updatedAt: new Date().toISOString(),
+        },
+      );
+    } else {
+      this.realtimeService.emitBookingEvent(
+        bookingId,
+        REALTIME_EVENTS.BOOKING.ESTIMATE_REJECTED,
+        {
+          bookingId,
+          bookingNumber: booking.bookingNumber,
+          customerId: booking.customerId,
+          technicianId: booking.technicianId,
+          status: booking.status,
+          revisionNumber,
+          rejectedBy: userId,
+          reason,
+          updatedAt: new Date().toISOString(),
+        },
+      );
+    }
+
+    return txResult;
   }
 
   /**

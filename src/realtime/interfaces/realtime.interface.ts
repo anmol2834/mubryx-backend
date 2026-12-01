@@ -45,7 +45,7 @@ export interface BookingEventPayload {
     phone?: string | null;
     rating: string;
     completedJobs: number;
-    distance: string;
+    distance?: string | null;
     isTopRated: boolean;
   } | null;
   otp?: string | null;
@@ -73,6 +73,7 @@ export interface BookingEventPayload {
 export interface TechnicianLocationPayload {
   bookingId: string;
   technicianId: string;
+  technicianUserId?: string;
   latitude: number;
   longitude: number;
   heading?: number;

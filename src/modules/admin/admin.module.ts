@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { RealtimeModule } from '../../realtime/realtime.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { StorageModule } from '../../infrastructure/storage/storage.module';
+import { BookingModule } from '../booking/booking.module';
 
 import { AuditLogService } from './services/audit-log.service';
 import { AdminAuthService } from './services/admin-auth.service';
@@ -29,6 +30,7 @@ import { AdminDocumentsController } from './controllers/admin-documents.controll
     RealtimeModule,
     NotificationsModule,
     StorageModule,
+    BookingModule,
   ],
   controllers: [
     AdminAuthController,

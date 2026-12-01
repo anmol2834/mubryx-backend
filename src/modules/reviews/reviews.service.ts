@@ -55,6 +55,7 @@ export class ReviewsService {
           },
         },
         items: true,
+        review: { select: { id: true } },
       },
     });
 
@@ -97,9 +98,11 @@ export class ReviewsService {
     }
 
     // Check if review already submitted
-    const existingReview = await this.prisma.review.findUnique({
-      where: { bookingId },
-    });
+    const existingReview =
+      (booking as any).review ||
+      (await this.prisma.review.findUnique({
+        where: { bookingId },
+      }));
 
     if (existingReview) {
       if (booking.happyCode) {
@@ -133,21 +136,32 @@ export class ReviewsService {
         },
       });
 
-      // 2. Recalculate Technician aggregate rating & total ratings
-      const allTechReviews = await tx.review.findMany({
-        where: { technicianId },
-        select: { rating: true },
-      });
-
-      const totalTechRatingsCount = allTechReviews.length;
-      const totalTechRatingSum = allTechReviews.reduce(
-        (sum, r) => sum + r.rating,
-        0,
-      );
-      const avgTechRating =
-        totalTechRatingsCount > 0
-          ? Number((totalTechRatingSum / totalTechRatingsCount).toFixed(1))
-          : 5.0;
+      // 2. Recalculate Technician aggregate rating & total ratings via SQL aggregate
+      let totalTechRatingsCount = 0;
+      let avgTechRating = 5.0;
+      if (typeof (tx.review as any).aggregate === 'function') {
+        const techAgg = await (tx.review as any).aggregate({
+          where: { technicianId },
+          _avg: { rating: true },
+          _count: { rating: true },
+        });
+        totalTechRatingsCount = techAgg?._count?.rating ?? 0;
+        avgTechRating =
+          totalTechRatingsCount > 0 && techAgg?._avg?.rating != null
+            ? Number(Number(techAgg._avg.rating).toFixed(1))
+            : 5.0;
+      } else {
+        const allTechReviews = await tx.review.findMany({
+          where: { technicianId },
+          select: { rating: true },
+        });
+        totalTechRatingsCount = allTechReviews.length;
+        const totalTechRatingSum = allTechReviews.reduce((sum, r) => sum + r.rating, 0);
+        avgTechRating =
+          totalTechRatingsCount > 0
+            ? Number((totalTechRatingSum / totalTechRatingsCount).toFixed(1))
+            : 5.0;
+      }
 
       await tx.technicianProfile.update({
         where: { id: technicianId },
@@ -159,20 +173,31 @@ export class ReviewsService {
 
       // 3. Recalculate Service aggregate rating & review count (if serviceId present)
       if (serviceId) {
-        const allServiceReviews = await tx.review.findMany({
-          where: { serviceId },
-          select: { rating: true },
-        });
-
-        const totalServiceCount = allServiceReviews.length;
-        const totalServiceSum = allServiceReviews.reduce(
-          (sum, r) => sum + r.rating,
-          0,
-        );
-        const avgServiceRating =
-          totalServiceCount > 0
-            ? Number((totalServiceSum / totalServiceCount).toFixed(1))
-            : 5.0;
+        let totalServiceCount = 0;
+        let avgServiceRating = 5.0;
+        if (typeof (tx.review as any).aggregate === 'function') {
+          const svcAgg = await (tx.review as any).aggregate({
+            where: { serviceId },
+            _avg: { rating: true },
+            _count: { rating: true },
+          });
+          totalServiceCount = svcAgg?._count?.rating ?? 0;
+          avgServiceRating =
+            totalServiceCount > 0 && svcAgg?._avg?.rating != null
+              ? Number(Number(svcAgg._avg.rating).toFixed(1))
+              : 5.0;
+        } else {
+          const allServiceReviews = await tx.review.findMany({
+            where: { serviceId },
+            select: { rating: true },
+          });
+          totalServiceCount = allServiceReviews.length;
+          const totalServiceSum = allServiceReviews.reduce((sum, r) => sum + r.rating, 0);
+          avgServiceRating =
+            totalServiceCount > 0
+              ? Number((totalServiceSum / totalServiceCount).toFixed(1))
+              : 5.0;
+        }
 
         await tx.service.update({
           where: { id: serviceId },
@@ -206,10 +231,15 @@ export class ReviewsService {
     // Prepare signed photo if available
     let signedPhoto = booking.technician.profilePhoto || null;
     if (signedPhoto) {
-      try {
-        signedPhoto = await this.storageProvider.getSignedUrl(signedPhoto);
-      } catch {
-        // preserve existing
+      if (signedPhoto.startsWith('mock://')) {
+        signedPhoto = null;
+      } else {
+        try {
+          const resolved = await this.storageProvider.getSignedUrl(signedPhoto);
+          signedPhoto = resolved && !resolved.startsWith('mock://') ? resolved : null;
+        } catch {
+          // preserve existing
+        }
       }
     }
 
@@ -266,11 +296,14 @@ export class ReviewsService {
       this.redis.del(`booking:customer:${customerId}:all`).catch(() => {});
       this.redis.del(`booking:customer:${customerId}:upcoming`).catch(() => {});
       this.redis.del(`booking:customer:${customerId}:completed`).catch(() => {});
+      this.redis.del(`booking:customer:${customerId}:detail:${bookingId}`).catch(() => {});
     }
 
     const techUserId =
       booking.technician?.user?.id || (booking.technician as any)?.userId;
     if (techUserId) {
+      this.redis.del(`technician:performance:${techUserId}`).catch(() => {});
+      this.redis.del(`technician:p0:${techUserId}`).catch(() => {});
       // Socket delivery is handled once by emitBookingEvent above.
       // Enterprise Reliability: Send high-priority background FCM push notification to technician
       if (this.notificationsService) {
@@ -347,13 +380,17 @@ export class ReviewsService {
     const isReviewSubmitted = Boolean(booking.review);
     const isReviewPending =
       booking.status === 'SERVICE_STARTED' && !isReviewSubmitted;
+    const canRevealHappyCode =
+      isReviewSubmitted ||
+      booking.status === 'SERVICE_COMPLETED' ||
+      booking.status === 'COMPLETED';
 
     return {
       bookingId,
       bookingStatus: booking.status,
       isReviewPending,
       isReviewSubmitted,
-      happyCode: booking.happyCode || null,
+      happyCode: canRevealHappyCode ? booking.happyCode || null : null,
       review: booking.review || null,
     };
   }

@@ -255,9 +255,17 @@ export class PdfInvoiceService {
           doc.text(String(idx + 1), 48, currentY + 6);
           doc
             .font('Helvetica-Bold')
-            .text(item.title || 'Service Item', 70, currentY + 6, {
-              width: 240,
-            });
+            .text(
+              item.serviceTitleSnapshot ||
+                item.title ||
+                item.service?.title ||
+                'Service Item',
+              70,
+              currentY + 6,
+              {
+                width: 240,
+              },
+            );
           doc
             .font('Helvetica')
             .text(String(item.quantity || 1), 315, currentY + 6, {

@@ -24,6 +24,7 @@
     "prisma:seed": "ts-node prisma/seed.ts",
     "prisma:seed:cleaning": "ts-node prisma/scripts/sync-cleaning-catalog.ts",
     "prisma:studio": "prisma studio",
+    "storage:migrate": "ts-node -r tsconfig-paths/register --transpile-only src/scripts/migrate-wasabi-to-s3.ts",
     "test:lifecycle": "ts-node -r tsconfig-paths/register --transpile-only scripts/test-diagnostic-lifecycle.ts",
     "test:step2": "ts-node -r tsconfig-paths/register --transpile-only scripts/test-step2-verification.ts",
     "test:concurrency": "ts-node -r tsconfig-paths/register --transpile-only scripts/test-concurrency-pg.ts"

@@ -52,6 +52,7 @@ describe('uploads access rules', () => {
     ['/public/uploads/technicians%252Ft1%252Fdocuments%252Fa.jpg', 'technician'],
     ['/uploads\\technicians\\t1\\documents\\a.jpg', 'technician'],
     ['//uploads//technicians//t1//documents//a.jpg', 'technician'],
+    ['/public/uploads/d2c/jobs/j1/evidence/BEFORE_1.jpg', 'd2c_job'],
   ])('protects %s', (url, owner) => {
     const key = extractUploadKey(url);
     expect(key).not.toBeNull();
@@ -61,7 +62,6 @@ describe('uploads access rules', () => {
   it.each([
     '/uploads/technicians/t1/photo_123.jpg',
     '/public/uploads/d2c/technicians/p1/kyc/PROFILE_PHOTO_1.jpg',
-    '/public/uploads/d2c/jobs/j1/evidence/BEFORE_1.jpg',
     '/images/services/ac.png',
   ])('leaves public asset %s open', (url) => {
     const key = extractUploadKey(url);
@@ -243,5 +243,41 @@ describe('uploads access hook', () => {
       await hook({ method: 'GET', url, query: {}, headers: {} }, r);
       expect(r.sent).toBe(false);
     }
+  });
+
+  it('protects D2C job evidence files while allowing assigned technician and signed links', async () => {
+    const d2cPrisma = fakePrisma({
+      sessions: { 's-owner': activeSession('u-owner'), 's-other': activeSession('u-other') },
+    });
+    d2cPrisma.d2cOemJob = {
+      findUnique: async ({ where }: any) =>
+        where?.id === 'job1'
+          ? { assignedTechnician: { userId: 'u-owner' } }
+          : null,
+    };
+    const d2cHook = createUploadsAccessHook({
+      jwtService,
+      jwtSecret: 'x',
+      prisma: d2cPrisma,
+      redis: fakeRedis(),
+    });
+    const d2cDoc = '/public/uploads/d2c/jobs/job1/evidence/PRE_INSPECTION_PHOTO_1.jpg';
+
+    const anon = makeReply();
+    await d2cHook({ method: 'GET', url: d2cDoc, query: {}, headers: {} }, anon);
+    expect(anon.statusCode).toBe(404);
+
+    const other = makeReply();
+    await d2cHook({ method: 'GET', url: d2cDoc, query: {}, headers: { authorization: 'Bearer other' } }, other);
+    expect(other.statusCode).toBe(404);
+
+    const assigned = makeReply();
+    await d2cHook({ method: 'GET', url: d2cDoc, query: {}, headers: { authorization: 'Bearer owner' } }, assigned);
+    expect(assigned.sent).toBe(false);
+
+    const signed = signUploadPath('d2c/jobs/job1/evidence/PRE_INSPECTION_PHOTO_1.jpg');
+    const signedReply = makeReply();
+    await d2cHook({ method: 'GET', url: signed, query: parseQuery(signed), headers: {} }, signedReply);
+    expect(signedReply.sent).toBe(false);
   });
 });

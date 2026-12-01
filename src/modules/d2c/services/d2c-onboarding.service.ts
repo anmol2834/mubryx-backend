@@ -6,11 +6,13 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
   STORAGE_PROVIDER,
   StorageProvider,
 } from '../../../infrastructure/storage/storage.provider';
+import { resolveStoredMediaUrl } from '../../../infrastructure/storage/media-key.util';
 import {
   D2cCity,
   D2cOnboardingStatus,
@@ -99,11 +101,28 @@ export class D2cOnboardingService {
     return profile;
   }
 
+  private async resolveD2cProfileUrls<T extends { profilePhotoUrl?: string | null; aadhaarPhotoUrl?: string | null; drivingLicenseUrl?: string | null }>(
+    profile: T,
+  ): Promise<T> {
+    const [profilePhotoUrl, aadhaarPhotoUrl, drivingLicenseUrl] = await Promise.all([
+      resolveStoredMediaUrl(this.storageProvider, profile.profilePhotoUrl, 7200),
+      resolveStoredMediaUrl(this.storageProvider, profile.aadhaarPhotoUrl, 7200),
+      resolveStoredMediaUrl(this.storageProvider, profile.drivingLicenseUrl, 7200),
+    ]);
+    return {
+      ...profile,
+      profilePhotoUrl,
+      aadhaarPhotoUrl,
+      drivingLicenseUrl,
+    };
+  }
+
   /**
    * Get D2C technician profile & onboarding progress.
    */
   async getProfile(userId: string) {
-    return this.ensureProfile(userId);
+    const profile = await this.ensureProfile(userId);
+    return this.resolveD2cProfileUrls(profile);
   }
 
   /**
@@ -232,27 +251,54 @@ export class D2cOnboardingService {
       throw new BadRequestException('Document file size exceeds the 10MB limit.');
     }
 
-    const ext = fileData.filename.split('.').pop()?.toLowerCase() || 'jpg';
-    const objectKey = `d2c/technicians/${profile.id}/kyc/${upperDocType}_${Date.now()}.${ext}`;
+    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'jpg';
+    const ext = ['jpeg', 'jpg', 'png', 'webp', 'pdf'].includes(rawExt) ? rawExt : 'jpg';
+    const objectKey = `d2c/technicians/${profile.id}/kyc/${upperDocType}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
 
-    const uploadedUrl = await this.storageProvider.upload({
+    const storedRef = await this.storageProvider.upload({
       key: objectKey,
       buffer: fileData.buffer,
       mimeType: fileData.mimetype,
-      isPrivate: false,
+      isPrivate: upperDocType !== D2cKycDocumentType.PROFILE_PHOTO,
     });
 
-    const updateField =
+    const fieldName =
       upperDocType === D2cKycDocumentType.PROFILE_PHOTO
-        ? { profilePhotoUrl: uploadedUrl }
+        ? 'profilePhotoUrl'
         : upperDocType === D2cKycDocumentType.AADHAAR_FRONT
-        ? { aadhaarPhotoUrl: uploadedUrl }
-        : { drivingLicenseUrl: uploadedUrl };
+        ? 'aadhaarPhotoUrl'
+        : 'drivingLicenseUrl';
 
-    const updatedProfile = await this.prisma.d2cTechnicianProfile.update({
-      where: { id: profile.id },
-      data: updateField,
-    });
+    let previousRef: string | null = null;
+    let updatedProfile: any;
+    try {
+      updatedProfile = await this.prisma.$transaction(async (tx) => {
+        const current = await tx.d2cTechnicianProfile.findUnique({
+          where: { id: profile.id },
+          select: {
+            profilePhotoUrl: true,
+            aadhaarPhotoUrl: true,
+            drivingLicenseUrl: true,
+          },
+        });
+        previousRef = (current as any)?.[fieldName] || null;
+
+        return tx.d2cTechnicianProfile.update({
+          where: { id: profile.id },
+          data: { [fieldName]: storedRef },
+        });
+      });
+    } catch (err) {
+      await this.storageProvider.delete(objectKey).catch(() => null);
+      throw err;
+    }
+
+    if (previousRef && previousRef !== storedRef) {
+      await this.storageProvider.delete(previousRef).catch(() => null);
+    }
+
+    const resolvedProfile = await this.resolveD2cProfileUrls(updatedProfile);
+    const signedUrl = (resolvedProfile as any)[fieldName] || storedRef;
 
     this.logger.log(
       `KYC document uploaded for technician ${profile.id}: type=${upperDocType}, key=${objectKey}`,
@@ -262,9 +308,9 @@ export class D2cOnboardingService {
       success: true,
       message: `${upperDocType} uploaded successfully.`,
       documentType: upperDocType,
-      fileUrl: uploadedUrl,
+      fileUrl: signedUrl,
       objectKey,
-      data: updatedProfile,
+      data: resolvedProfile,
     };
   }
 

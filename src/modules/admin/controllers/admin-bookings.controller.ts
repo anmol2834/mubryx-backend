@@ -7,12 +7,15 @@ import {
   Body,
   UseGuards,
   Req,
+  Res,
+  Headers,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { FastifyRequest } from 'fastify';
 import { AdminBookingsService } from '../services/admin-bookings.service';
+import { BookingService } from '../../booking/booking.service';
 import { AdminBookingsQueryDto } from '../dto/admin-query.dto';
 import { AdminUpdateBookingStatusDto } from '../dto/update-booking-status.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
@@ -36,7 +39,10 @@ function getIpAndAgent(req: FastifyRequest) {
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @Controller('admin/bookings')
 export class AdminBookingsController {
-  constructor(private readonly bookingsService: AdminBookingsService) {}
+  constructor(
+    private readonly bookingsService: AdminBookingsService,
+    private readonly customerBookingService: BookingService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List and filter platform bookings' })
@@ -54,6 +60,16 @@ export class AdminBookingsController {
   @ApiOperation({ summary: 'Get booking details by ID' })
   async getBookingById(@Param('id') id: string, @Query('refresh') refresh?: string) {
     return this.bookingsService.getBookingById(id, refresh === 'true');
+  }
+
+  @Get(':id/invoice')
+  @ApiOperation({ summary: 'Download/stream tax invoice PDF from S3 for Admin' })
+  async downloadBookingInvoice(
+    @Param('id') id: string,
+    @Headers('authorization') authorization: string,
+    @Res() res: any,
+  ) {
+    return this.customerBookingService.streamInvoice(id, res, { authorization });
   }
 
   @Patch(':id/status')

@@ -1,12 +1,19 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { OtpService } from '../../auth/services/otp.service';
 import { TokenService } from '../../auth/services/token.service';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../../infrastructure/storage/storage.provider';
+import { resolveStoredMediaUrl } from '../../../infrastructure/storage/media-key.util';
 import { normalizeIndianPhoneNumber } from '../../../common/utils/phone.util';
 import {
   D2cCity,
@@ -25,6 +32,9 @@ export class D2cAuthService {
     private readonly prisma: PrismaService,
     private readonly otpService: OtpService,
     private readonly tokenService: TokenService,
+    @Optional()
+    @Inject(STORAGE_PROVIDER)
+    private readonly storageProvider?: StorageProvider,
   ) {}
 
   /**
@@ -164,6 +174,12 @@ export class D2cAuthService {
       user.name = d2cProfile.fullName;
     }
 
+    const [profilePhotoUrl, aadhaarPhotoUrl, drivingLicenseUrl] = await Promise.all([
+      resolveStoredMediaUrl(this.storageProvider, d2cProfile.profilePhotoUrl, 7200),
+      resolveStoredMediaUrl(this.storageProvider, d2cProfile.aadhaarPhotoUrl, 7200),
+      resolveStoredMediaUrl(this.storageProvider, d2cProfile.drivingLicenseUrl, 7200),
+    ]);
+
     return {
       success: true,
       user: {
@@ -182,9 +198,9 @@ export class D2cAuthService {
         selectedSkills: d2cProfile.selectedSkills,
         experienceYears: d2cProfile.experienceYears,
         onboardingStatus: d2cProfile.onboardingStatus,
-        profilePhotoUrl: d2cProfile.profilePhotoUrl,
-        aadhaarPhotoUrl: d2cProfile.aadhaarPhotoUrl,
-        drivingLicenseUrl: d2cProfile.drivingLicenseUrl,
+        profilePhotoUrl,
+        aadhaarPhotoUrl,
+        drivingLicenseUrl,
         isOnline: d2cProfile.isOnline,
       },
       technician: {

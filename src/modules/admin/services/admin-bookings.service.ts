@@ -16,6 +16,8 @@ import { BookingStatus, Prisma } from '../../../generated/prisma/client';
 
 import { withdrawDispatchOffers } from '../../booking/offer-withdrawal.util';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { InvoiceService } from '../../booking/invoice.service';
+import { signInvoicePath } from '../../../common/security/signed-url.util';
 @Injectable()
 export class AdminBookingsService {
   private readonly logger = new Logger(AdminBookingsService.name);
@@ -26,6 +28,7 @@ export class AdminBookingsService {
     private readonly auditLogService: AuditLogService,
     private readonly redis: RedisService,
     @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional() private readonly invoiceService?: InvoiceService,
   ) {}
 
   async getBookings(query: AdminBookingsQueryDto, forceRefresh = false) {
@@ -114,6 +117,10 @@ export class AdminBookingsService {
           totalAmount: true,
           otp: true,
           happyCode: true,
+          invoiceNumber: true,
+          invoiceUrl: true,
+          invoiceGeneratedAt: true,
+          completedAt: true,
           customerNotes: true,
           cancellationReason: true,
           customer: {
@@ -146,8 +153,20 @@ export class AdminBookingsService {
       }),
     ]);
 
+    const formattedItems = items.map((item) => {
+      const invoiceEligible = ['SERVICE_COMPLETED', 'PAYMENT_PENDING', 'COMPLETED'].includes(
+        item.status as string,
+      );
+      return {
+        ...item,
+        hasInvoice: Boolean(item.invoiceUrl),
+        invoiceUrl:
+          item.invoiceUrl || invoiceEligible ? signInvoicePath(item.id) : null,
+      };
+    });
+
     const result = {
-      items,
+      items: formattedItems,
       total,
       page,
       limit,
@@ -206,11 +225,21 @@ export class AdminBookingsService {
       throw new NotFoundException(`Booking with ID "${id}" not found`);
     }
 
+    const invoiceEligible = ['SERVICE_COMPLETED', 'PAYMENT_PENDING', 'COMPLETED'].includes(
+      booking.status as string,
+    );
+    const enrichedBooking = {
+      ...booking,
+      hasInvoice: Boolean(booking.invoiceUrl),
+      invoiceUrl:
+        booking.invoiceUrl || invoiceEligible ? signInvoicePath(booking.id) : null,
+    };
+
     try {
-      await this.redis.set(cacheKey, JSON.stringify(booking), 30);
+      await this.redis.set(cacheKey, JSON.stringify(enrichedBooking), 30);
     } catch {}
 
-    return booking;
+    return enrichedBooking;
   }
 
   async updateBookingStatus(
@@ -293,34 +322,50 @@ export class AdminBookingsService {
       status: 'SUCCESS',
     });
 
-    // Emit real-time WebSocket events to customer and technicians
+    // Emit real-time WebSocket events to customer, technicians, and admins (single broadcast)
+    const statusEventPayload: any = {
+      bookingId: id,
+      bookingNumber: currentBooking.bookingNumber,
+      customerId: currentBooking.customerId,
+      technicianId: currentBooking.technicianId,
+      status: dto.status,
+      previousStatus: currentBooking.status,
+      updatedAt: new Date().toISOString(),
+    };
     this.realtimeService.emitBookingEvent(
       id,
       REALTIME_EVENTS.BOOKING.STATUS_CHANGED,
-      {
-        bookingId: id,
-        bookingNumber: currentBooking.bookingNumber,
-        customerId: currentBooking.customerId,
-        technicianId: currentBooking.technicianId,
-        status: dto.status,
-        previousStatus: currentBooking.status,
-        updatedAt: new Date().toISOString(),
-      } as any,
+      statusEventPayload,
     );
 
-    this.realtimeService.emitToAdmins(REALTIME_EVENTS.BOOKING.STATUS_CHANGED, {
-      bookingId: id,
-      bookingNumber: currentBooking.bookingNumber,
-      status: dto.status,
-    });
-
     if (dto.status === BookingStatus.CANCELLED) {
+      this.realtimeService.emitBookingEvent(
+        id,
+        REALTIME_EVENTS.BOOKING.CANCELLED,
+        statusEventPayload,
+      );
       void withdrawDispatchOffers(
         this.prisma,
         this.realtimeService,
         { bookingId: id, reason: 'BOOKING_CANCELLED' },
         this.notificationsService,
       );
+    } else if (
+      dto.status === BookingStatus.COMPLETED ||
+      dto.status === BookingStatus.SERVICE_COMPLETED
+    ) {
+      this.realtimeService.emitBookingEvent(
+        id,
+        dto.status === BookingStatus.COMPLETED
+          ? REALTIME_EVENTS.BOOKING.COMPLETED
+          : REALTIME_EVENTS.BOOKING.SERVICE_COMPLETED,
+        statusEventPayload,
+      );
+      this.invoiceService?.queueInvoiceGeneration(id).catch((err) => {
+        this.logger.warn(
+          `[AdminBookingsService] Failed to queue invoice on status=${dto.status}: ${err?.message}`,
+        );
+      });
     }
 
     // Invalidate live-ops and dashboard overview caches on booking state changes

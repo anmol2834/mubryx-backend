@@ -16,6 +16,10 @@ import {
   StorageProvider,
 } from '../../../../infrastructure/storage/storage.provider';
 import {
+  extractCanonicalKey,
+  resolveStoredMediaUrl,
+} from '../../../../infrastructure/storage/media-key.util';
+import {
   D2cApprovalRequestType,
   D2cApprovalStatus,
   D2cCancellationStatus,
@@ -134,7 +138,7 @@ export class D2cJobsService {
   /**
    * Helper: Format D2cOemJob entity into rich TechnicianJob for mobile UI.
    */
-  private formatJobForMobile(job: any, currentTechnicianId?: string) {
+  private async formatJobForMobile(job: any, currentTechnicianId?: string) {
     const rawEvidences = job.evidences || [];
     // Strict deduplication: keep only the latest evidence for each category type
     const seenTypes = new Set<string>();
@@ -155,23 +159,32 @@ export class D2cJobsService {
       diagnosisConfirmed: Boolean(job.completionOutcome || job.reportedFault),
     };
 
-    const attachments = evidences.map((e: any) => {
-      let resolvedUrl = e.fileUrl || '';
-      const marker = '/public/uploads/';
-      const idx = resolvedUrl.indexOf(marker);
-      if (idx !== -1) {
-        resolvedUrl = resolvedUrl.substring(idx);
-      }
-      return {
-        id: e.id,
-        url: resolvedUrl,
-        label: e.type,
-        uploadedAt: e.uploadedAt.toISOString(),
-        checksum: e.checksumSha256,
-        mimeType: e.mimeType,
-        fileSize: e.fileSize,
-      };
-    });
+    const resolvedEvidences = await Promise.all(
+      evidences.map(async (e: any) => {
+        const resolvedUrl =
+          (await resolveStoredMediaUrl(
+            this.storageProvider,
+            e.objectKey || e.fileUrl,
+            7200,
+          )) ||
+          e.fileUrl ||
+          '';
+        return {
+          raw: e,
+          resolvedUrl,
+        };
+      }),
+    );
+
+    const attachments = resolvedEvidences.map(({ raw: e, resolvedUrl }) => ({
+      id: e.id,
+      url: resolvedUrl,
+      label: e.type,
+      uploadedAt: e.uploadedAt.toISOString(),
+      checksum: e.checksumSha256,
+      mimeType: e.mimeType,
+      fileSize: e.fileSize,
+    }));
 
     const pendingApproval = job.approvalRequests?.find(
       (r: any) => r.status === D2cApprovalStatus.PENDING_REVIEW,
@@ -220,18 +233,10 @@ export class D2cJobsService {
       crmSyncStatus: job.crmSyncStatus,
       evidenceChecklist,
       attachments,
-      evidences: evidences.map((e: any) => {
-        let resolvedUrl = e.fileUrl || '';
-        const marker = '/public/uploads/';
-        const idx = resolvedUrl.indexOf(marker);
-        if (idx !== -1) {
-          resolvedUrl = resolvedUrl.substring(idx);
-        }
-        return {
-          ...e,
-          fileUrl: resolvedUrl,
-        };
-      }),
+      evidences: resolvedEvidences.map(({ raw: e, resolvedUrl }) => ({
+        ...e,
+        fileUrl: resolvedUrl,
+      })),
       inquiryCode: job.inquiryCode || job.jobTicketNumber,
       isHighPriority: Boolean(job.isHighPriority),
       priorityReason: job.priorityReason,
@@ -445,7 +450,9 @@ export class D2cJobsService {
       }),
     ]);
 
-    const formatted = jobs.map((j) => this.formatJobForMobile(j));
+    const formatted = await Promise.all(
+      jobs.map((j) => this.formatJobForMobile(j)),
+    );
 
     // Sort low-priority cancellation and transfer jobs to the bottom of the batch
     if (tabKey === 'today' || tabKey === 'upcoming') {
@@ -543,7 +550,7 @@ export class D2cJobsService {
 
     const payload = {
       success: true,
-      data: this.formatJobForMobile(job, profile.id),
+      data: await this.formatJobForMobile(job, profile.id),
     };
 
     if (this.redis) {
@@ -660,7 +667,7 @@ export class D2cJobsService {
     return {
       success: true,
       message: 'Job ticket acknowledged successfully.',
-      data: this.formatJobForMobile(updated),
+      data: await this.formatJobForMobile(updated),
     };
   }
 
@@ -723,7 +730,7 @@ export class D2cJobsService {
     return {
       success: true,
       message: 'Service marked in-progress.',
-      data: this.formatJobForMobile(updated),
+      data: await this.formatJobForMobile(updated),
     };
   }
 
@@ -776,34 +783,76 @@ export class D2cJobsService {
       .digest('hex');
 
     const ext = fileData.filename.split('.').pop()?.toLowerCase() || 'jpg';
-    const objectKey = `d2c/jobs/${job.id}/evidence/${upperType}_${Date.now()}.${ext}`;
+    const objectKey = `d2c/jobs/${job.id}/evidence/${upperType}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
 
-    const uploadedUrl = await this.storageProvider.upload({
-      key: objectKey,
-      buffer: fileData.buffer,
-      mimeType: fileData.mimetype,
-      isPrivate: false,
-    });
-
-    // Enforce strict 1 document per category: delete any existing evidence for this type on this job
-    await this.prisma.d2cJobEvidence.deleteMany({
+    const existingEvidences = await this.prisma.d2cJobEvidence.findMany({
       where: {
         jobId: job.id,
         type: upperType,
       },
+      select: { objectKey: true, fileUrl: true },
     });
 
-    const evidence = await this.prisma.d2cJobEvidence.create({
-      data: {
-        jobId: job.id,
-        type: upperType,
-        fileUrl: uploadedUrl,
-        objectKey,
+    const storedRef = await this.storageProvider.upload({
+      key: objectKey,
+      buffer: fileData.buffer,
+      mimeType: fileData.mimetype,
+      isPrivate: true,
+      metadata: {
         checksumSha256,
-        mimeType: fileData.mimetype,
-        fileSize: fileData.buffer.length,
+        jobId: job.id,
+        evidenceType: upperType,
       },
     });
+
+    let evidence: any;
+    try {
+      // Enforce strict 1 document per category atomically
+      evidence = await this.prisma.$transaction(async (tx) => {
+        await tx.d2cJobEvidence.deleteMany({
+          where: {
+            jobId: job.id,
+            type: upperType,
+          },
+        });
+
+        return tx.d2cJobEvidence.create({
+          data: {
+            jobId: job.id,
+            type: upperType,
+            fileUrl: storedRef,
+            objectKey,
+            checksumSha256,
+            mimeType: fileData.mimetype,
+            fileSize: fileData.buffer.length,
+          },
+        });
+      });
+    } catch (err) {
+      await this.storageProvider.delete(objectKey).catch((cleanupErr: any) => {
+        this.logger.warn(
+          `Failed to cleanup orphan D2C evidence object ${objectKey}: ${cleanupErr?.message}`,
+        );
+      });
+      throw err;
+    }
+
+    const oldKeys = new Set(
+      existingEvidences
+        .map((item) => extractCanonicalKey(item.objectKey || item.fileUrl))
+        .filter((k): k is string => Boolean(k) && k !== objectKey),
+    );
+    for (const oldKey of oldKeys) {
+      await this.storageProvider.delete(oldKey).catch((err: any) => {
+        this.logger.warn(
+          `Failed to retire superseded D2C evidence object ${oldKey}: ${err?.message}`,
+        );
+      });
+    }
+
+    const resolvedUrl =
+      (await resolveStoredMediaUrl(this.storageProvider, objectKey, 7200)) ||
+      storedRef;
 
     this.logger.log(
       `Job evidence uploaded: jobId=${job.id}, type=${upperType}, checksum=${checksumSha256.slice(0, 8)}...`,
@@ -819,7 +868,7 @@ export class D2cJobsService {
         technicianId: profile.id,
         evidenceId: evidence.id,
         evidenceType: upperType,
-        fileUrl: uploadedUrl,
+        fileUrl: resolvedUrl,
       });
     } catch (e: any) {
       this.logger.warn(`Failed to emit evidence upload socket event: ${e?.message}`);
@@ -830,9 +879,7 @@ export class D2cJobsService {
       message: 'Evidence document uploaded successfully.',
       data: {
         id: evidence.id,
-        url: evidence.fileUrl.includes('/public/uploads/')
-          ? evidence.fileUrl.substring(evidence.fileUrl.indexOf('/public/uploads/'))
-          : evidence.fileUrl,
+        url: resolvedUrl,
         label: evidence.type,
         checksum: evidence.checksumSha256,
         uploadedAt: evidence.uploadedAt.toISOString(),
@@ -858,9 +905,23 @@ export class D2cJobsService {
       throw new BadRequestException('Cannot clear evidence from a completed or cancelled service ticket.');
     }
 
+    const existing = await this.prisma.d2cJobEvidence.findMany({
+      where: { jobId: job.id },
+      select: { objectKey: true, fileUrl: true },
+    });
+
     const result = await this.prisma.d2cJobEvidence.deleteMany({
       where: { jobId: job.id },
     });
+
+    for (const item of existing) {
+      const key = extractCanonicalKey(item.objectKey || item.fileUrl);
+      if (key) {
+        await this.storageProvider.delete(key).catch((err: any) => {
+          this.logger.warn(`Failed to delete D2C evidence object ${key}: ${err?.message}`);
+        });
+      }
+    }
 
     this.logger.log(`Cleared ${result.count} evidence attachments from job ${job.id}`);
     await this.invalidateD2cCache();
@@ -890,9 +951,23 @@ export class D2cJobsService {
       throw new BadRequestException('Cannot delete evidence from a completed or cancelled service ticket.');
     }
 
+    const existing = await this.prisma.d2cJobEvidence.findMany({
+      where: { id: evidenceId, jobId: job.id },
+      select: { objectKey: true, fileUrl: true },
+    });
+
     await this.prisma.d2cJobEvidence.deleteMany({
       where: { id: evidenceId, jobId: job.id },
     });
+
+    for (const item of existing) {
+      const key = extractCanonicalKey(item.objectKey || item.fileUrl);
+      if (key) {
+        await this.storageProvider.delete(key).catch((err: any) => {
+          this.logger.warn(`Failed to delete D2C evidence object ${key}: ${err?.message}`);
+        });
+      }
+    }
 
     this.logger.log(`Deleted evidence ${evidenceId} from job ${job.id}`);
     await this.invalidateD2cCache();
@@ -1032,7 +1107,7 @@ export class D2cJobsService {
     return {
       success: true,
       message: 'Reschedule request submitted successfully. Awaiting approval from Operations Desk.',
-      data: this.formatJobForMobile(result, profile.id),
+      data: await this.formatJobForMobile(result, profile.id),
     };
   }
 
@@ -1111,7 +1186,7 @@ export class D2cJobsService {
     return {
       success: true,
       message: 'Job completed successfully and submitted to Admin CRM Audit queue.',
-      data: this.formatJobForMobile(updated),
+      data: await this.formatJobForMobile(updated),
     };
   }
 
@@ -1152,7 +1227,7 @@ export class D2cJobsService {
     return {
       success: true,
       message: 'Appliance model number updated successfully.',
-      data: this.formatJobForMobile(updated),
+      data: await this.formatJobForMobile(updated),
     };
   }
 

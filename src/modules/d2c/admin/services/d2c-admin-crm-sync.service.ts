@@ -1,10 +1,17 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../../../prisma/prisma.service';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../../../infrastructure/storage/storage.provider';
+import { resolveStoredMediaUrl } from '../../../../infrastructure/storage/media-key.util';
 import {
   D2cCity,
   D2cCrmSyncStatus,
@@ -27,7 +34,12 @@ const ALLOWED_CITIES_MAP: Record<string, D2cCity> = {
 export class D2cAdminCrmSyncService {
   private readonly logger = new Logger(D2cAdminCrmSyncService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    @Inject(STORAGE_PROVIDER)
+    private readonly storageProvider?: StorageProvider,
+  ) {}
 
   /**
    * 1. Get Admin CRM Sync Queue.
@@ -145,6 +157,11 @@ export class D2cAdminCrmSyncService {
       (e) => e.type === 'JOB_SHEET_DOCUMENT',
     );
 
+    const resolveEvidenceUrl = async (ev: { objectKey?: string | null; fileUrl?: string | null }) =>
+      (await resolveStoredMediaUrl(this.storageProvider, ev.objectKey || ev.fileUrl, 7200)) ||
+      ev.fileUrl ||
+      null;
+
     return {
       success: true,
       data: {
@@ -181,29 +198,35 @@ export class D2cAdminCrmSyncService {
           totalFiles: job.evidences.length,
           nameplateScan: nameplateEvidence
             ? {
-                url: nameplateEvidence.fileUrl,
+                url: await resolveEvidenceUrl(nameplateEvidence),
                 checksum: nameplateEvidence.checksumSha256,
                 uploadedAt: nameplateEvidence.uploadedAt,
               }
             : null,
-          preInspectionPhotos: prePhotos.map((p) => ({
-            id: p.id,
-            url: p.fileUrl,
-            checksum: p.checksumSha256,
-            uploadedAt: p.uploadedAt,
-          })),
-          postRepairPhotos: postPhotos.map((p) => ({
-            id: p.id,
-            url: p.fileUrl,
-            checksum: p.checksumSha256,
-            uploadedAt: p.uploadedAt,
-          })),
-          jobSheets: jobSheets.map((s) => ({
-            id: s.id,
-            url: s.fileUrl,
-            checksum: s.checksumSha256,
-            uploadedAt: s.uploadedAt,
-          })),
+          preInspectionPhotos: await Promise.all(
+            prePhotos.map(async (p) => ({
+              id: p.id,
+              url: await resolveEvidenceUrl(p),
+              checksum: p.checksumSha256,
+              uploadedAt: p.uploadedAt,
+            })),
+          ),
+          postRepairPhotos: await Promise.all(
+            postPhotos.map(async (p) => ({
+              id: p.id,
+              url: await resolveEvidenceUrl(p),
+              checksum: p.checksumSha256,
+              uploadedAt: p.uploadedAt,
+            })),
+          ),
+          jobSheets: await Promise.all(
+            jobSheets.map(async (s) => ({
+              id: s.id,
+              url: await resolveEvidenceUrl(s),
+              checksum: s.checksumSha256,
+              uploadedAt: s.uploadedAt,
+            })),
+          ),
         },
         crmSyncStatus: {
           status: job.crmSyncStatus,

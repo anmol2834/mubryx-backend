@@ -25,14 +25,15 @@ import { uploadResource, verifyResourceSignature } from './signed-url.util';
 
 const UPLOAD_URL_RE = /^\/(?:api\/(?:v1\/)?)?(?:public\/)?uploads\/(.+)$/;
 
-const PROTECTED_RULES: Array<{ re: RegExp; owner: 'technician' | 'd2c' | 'booking' }> = [
+const PROTECTED_RULES: Array<{ re: RegExp; owner: 'technician' | 'd2c' | 'd2c_job' | 'booking' }> = [
   { re: /^technicians\/([^/]+)\/documents\//, owner: 'technician' },
   { re: /^d2c\/technicians\/([^/]+)\/kyc\/(?!profile_photo_)/, owner: 'd2c' },
+  { re: /^d2c\/jobs\/([^/]+)\//, owner: 'd2c_job' },
   { re: /^invoices\/([^/]+)\//, owner: 'booking' },
 ];
 
-/** Canonical, lower-cased object key for an uploads URL, or null if not an uploads URL. */
-export function extractUploadKey(rawUrl: string): string | null {
+/** Extracts the case-preserving relative upload key from an uploads URL, or null. */
+export function extractRawUploadKey(rawUrl: string): string | null {
   let path = (rawUrl || '').split('?')[0].split('#')[0];
   try {
     // Decode repeatedly to defeat double-encoding (%252e%252e → ..).
@@ -45,9 +46,20 @@ export function extractUploadKey(rawUrl: string): string | null {
     // Malformed escape: fall through with the raw path (still normalised below).
   }
   path = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  path = posix.normalize(path).toLowerCase();
-  const m = path.match(UPLOAD_URL_RE);
-  return m ? m[1] : null;
+  path = posix.normalize(path);
+  const m = path.match(/^\/(?:api\/(?:v1\/)?)?(?:public\/)?uploads\/(.+)$/i);
+  if (!m) return null;
+  const candidate = m[1];
+  if (!candidate || candidate === '.' || candidate.startsWith('..') || candidate.includes('/../')) {
+    return null;
+  }
+  return candidate;
+}
+
+/** Canonical, lower-cased object key for an uploads URL, or null if not an uploads URL. */
+export function extractUploadKey(rawUrl: string): string | null {
+  const rawKey = extractRawUploadKey(rawUrl);
+  return rawKey ? rawKey.toLowerCase() : null;
 }
 
 export function protectedRuleFor(key: string) {
@@ -81,7 +93,7 @@ export function createUploadsAccessHook(deps: {
     if (!key) return;
 
     const rule = protectedRuleFor(key);
-    if (!rule) return; // public asset (service images, profile photos, evidence)
+    if (!rule) return; // public asset (service images, profile photos)
 
     request.isPrivateUpload = true;
 
@@ -112,6 +124,12 @@ export function createUploadsAccessHook(deps: {
               select: { userId: true },
             });
             if (p?.userId === identity.userId) return;
+          } else if (rule.owner === 'd2c_job') {
+            const job = await (prisma as any).d2cOemJob?.findUnique({
+              where: { id: rule.ownerId },
+              select: { assignedTechnician: { select: { userId: true } } },
+            });
+            if (job?.assignedTechnician?.userId === identity.userId) return;
           } else if (rule.owner === 'booking') {
             const access = await resolveBookingAccess(prisma, identity, rule.ownerId);
             if (access) return;

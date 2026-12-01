@@ -232,9 +232,11 @@ export class RealtimeGateway
       };
     }
 
+    const techProfileId = await this.roomManager.getTechnicianProfileId(user.userId);
     const payload: TechnicianLocationPayload = {
       bookingId: data.bookingId,
-      technicianId: user.userId,
+      technicianId: techProfileId || user.userId,
+      technicianUserId: user.userId,
       latitude: data.latitude,
       longitude: data.longitude,
       heading: data.heading,

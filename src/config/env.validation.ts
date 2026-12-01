@@ -24,7 +24,32 @@ export const envValidationSchema = Joi.object({
   RATE_LIMIT_TTL: Joi.number().default(60000),
   RATE_LIMIT_MAX: Joi.number().default(100),
 
-  STORAGE_PROVIDER: Joi.string().valid('wasabi', 'mock').default('mock'),
+  STORAGE_PROVIDER: Joi.string()
+    .valid('s3', 'wasabi', 'mock')
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.valid('s3', 'wasabi').required(),
+      otherwise: Joi.string().valid('s3', 'wasabi', 'mock').default('mock'),
+    }),
+  AWS_REGION: Joi.string().when('STORAGE_PROVIDER', {
+    is: 's3',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  AWS_S3_BUCKET_NAME: Joi.string().when('STORAGE_PROVIDER', {
+    is: 's3',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  AWS_ACCESS_KEY_ID: Joi.string().optional().allow(''),
+  AWS_SECRET_ACCESS_KEY: Joi.string().optional().allow(''),
+  AWS_SESSION_TOKEN: Joi.string().optional().allow(''),
+  AWS_S3_ENDPOINT: Joi.string().optional().allow(''),
+  AWS_S3_FORCE_PATH_STYLE: Joi.boolean().optional(),
+  AWS_S3_HEALTHCHECK_KEY: Joi.string().optional().default('.health-check'),
+  STORAGE_LEGACY_LOCAL_FALLBACK: Joi.boolean().optional().default(true),
+  STORAGE_LEGACY_LOCAL_ROOTS: Joi.string().optional().allow(''),
+  STORAGE_LEGACY_WASABI_FALLBACK: Joi.boolean().optional().default(false),
   WASABI_ENDPOINT: Joi.string().when('STORAGE_PROVIDER', {
     is: 'wasabi',
     then: Joi.required(),

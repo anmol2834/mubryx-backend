@@ -3,6 +3,7 @@ import { BookingController } from './booking.controller';
 import { BookingService } from './booking.service';
 import { DispatchService } from './dispatch.service';
 import { AssignmentService } from './assignment.service';
+import { DispatchReminderService } from './dispatch-reminder.service';
 
 import { NotificationsModule } from '@modules/notifications/notifications.module';
 import { WalletModule } from '../wallet/wallet.module';
@@ -26,6 +27,7 @@ import { InvoiceProcessor } from './invoice.processor';
   providers: [
     BookingService,
     DispatchService,
+    DispatchReminderService,
     AssignmentService,
     PdfInvoiceService,
     InvoiceService,

@@ -1,37 +1,62 @@
 import {
   Controller,
   Get,
+  Inject,
   NotFoundException,
+  Optional,
   Param,
   Req,
   Res,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'fs';
-import { basename, dirname, extname, join } from 'path';
+import { createReadStream, existsSync, statSync } from 'fs';
+import { basename, extname, join } from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../../infrastructure/storage/storage.provider';
+import {
+  extractCanonicalKey,
+  resolveSafeLocalUploadPath,
+} from '../../../infrastructure/storage/media-key.util';
+import { extractRawUploadKey } from '../../../common/security/uploads-access.hook';
 
 import { Public } from '../../../common/decorators/public.decorator';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { UserRole } from '../../../common/enums/user-role.enum';
+
+function inferMimeFromKey(key: string): string {
+  const ext = extname(key).toLowerCase();
+  if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  return 'application/octet-stream';
+}
+
 /**
- * High-performance Public Media & Document Streaming Controller.
- * Ensures zero-configuration static file delivery for appliance photos and legal PDFs.
- * Bypasses global prefix issues and handles both local dev (LAN IP) and production (api.mubryx.com).
- * Includes cross-environment peer mirroring (pulls missing files from live production mirror).
+ * Media & Document Streaming Controller for legacy `/uploads/*`, `/public/uploads/*`
+ * URLs and authenticated `/d2c/documents/:id/download` endpoints.
+ * Reads from configured S3/object storage first, then local disk if present.
  */
 @ApiTags('D2C Public Storage Streamer')
 @Controller()
 export class D2cPublicFilesController {
-  private readonly liveProductionBase = 'https://api.mubryx.com';
-
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    @Inject(STORAGE_PROVIDER)
+    private readonly storageProvider?: StorageProvider,
+  ) {}
 
   /**
-   * Universal Public Upload Streamer.
+   * Universal Upload Streamer.
    * Handles:
    *   GET /public/uploads/*
    *   GET /api/v1/public/uploads/*
+   *   GET /uploads/*
+   *   GET /api/v1/uploads/*
    */
   @Public()
   @Get('public/uploads/*')
@@ -42,6 +67,18 @@ export class D2cPublicFilesController {
   @Public()
   @Get('api/v1/public/uploads/*')
   async serveApiPrefixedUpload(@Req() req: any, @Res() res: any) {
+    return this.streamFileFromUrl(req.url, res);
+  }
+
+  @Public()
+  @Get('uploads/*')
+  async serveRootUpload(@Req() req: any, @Res() res: any) {
+    return this.streamFileFromUrl(req.url, res);
+  }
+
+  @Public()
+  @Get('api/v1/uploads/*')
+  async serveApiUpload(@Req() req: any, @Res() res: any) {
     return this.streamFileFromUrl(req.url, res);
   }
 
@@ -68,47 +105,63 @@ export class D2cPublicFilesController {
   // -------------------------------------------------------------------------
 
   private async streamFileFromUrl(rawUrl: string, res: any) {
-    const marker = '/public/uploads/';
-    const idx = rawUrl.indexOf(marker);
-    if (idx === -1) {
+    const objectKey = extractRawUploadKey(rawUrl);
+    if (!objectKey) {
       throw new NotFoundException('Invalid file request path.');
     }
 
-    const relativeSubPath = rawUrl.substring(idx + marker.length).split('?')[0];
-    const decodedSubPath = decodeURIComponent(relativeSubPath).replace(/\.\./g, '');
-    const fullDiskPath = join(process.cwd(), 'public', 'uploads', decodedSubPath);
+    const defaultContentType = inferMimeFromKey(objectKey);
 
-    // If missing on local disk, attempt automatic pull from production host mirror
-    if (!existsSync(fullDiskPath)) {
-      await this.tryFetchFromRemoteMirror(decodedSubPath, fullDiskPath);
+    if (this.storageProvider?.getObjectStream) {
+      const obj = await this.storageProvider.getObjectStream(objectKey);
+      if (obj) {
+        const headers: Record<string, string | number> = {
+          'Content-Type': obj.contentType || defaultContentType,
+          'Content-Disposition': 'inline',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+          'Cache-Control': 'private, no-store',
+        };
+        if (typeof obj.contentLength === 'number') {
+          headers['Content-Length'] = obj.contentLength;
+        }
+        res.raw.writeHead(200, headers);
+        obj.stream.pipe(res.raw);
+        return;
+      }
+    } else if (this.storageProvider?.getObjectBuffer) {
+      const buf = await this.storageProvider.getObjectBuffer(objectKey);
+      if (buf) {
+        res.raw.writeHead(200, {
+          'Content-Type': defaultContentType,
+          'Content-Length': buf.length,
+          'Content-Disposition': 'inline',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+          'Cache-Control': 'private, no-store',
+        });
+        res.raw.end(buf);
+        return;
+      }
     }
 
-    if (!existsSync(fullDiskPath)) {
-      throw new NotFoundException(`File not found: ${decodedSubPath}`);
-    }
-
-    const ext = extname(fullDiskPath).toLowerCase();
-    let contentType = 'application/octet-stream';
-    if (ext === '.pdf') {
-      contentType = 'application/pdf';
-    } else if (ext === '.jpg' || ext === '.jpeg') {
-      contentType = 'image/jpeg';
-    } else if (ext === '.png') {
-      contentType = 'image/png';
-    } else if (ext === '.webp') {
-      contentType = 'image/webp';
+    const fullDiskPath = resolveSafeLocalUploadPath(objectKey);
+    if (!fullDiskPath || !existsSync(fullDiskPath)) {
+      throw new NotFoundException(`File not found: ${objectKey}`);
     }
 
     const stat = statSync(fullDiskPath);
 
     res.raw.writeHead(200, {
-      'Content-Type': contentType,
+      'Content-Type': defaultContentType,
       'Content-Length': stat.size,
       'Content-Disposition': 'inline',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
       'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
-      'Cache-Control': 'private, max-age=300',
+      'Cache-Control': 'private, no-store',
     });
 
     createReadStream(fullDiskPath).pipe(res.raw);
@@ -178,105 +231,75 @@ export class D2cPublicFilesController {
       friendlyDocName = rawDocType.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
     }
 
-    // Try resolving on local mirror first
-    let filePath = join(process.cwd(), 'public', 'uploads', target.objectKey || '');
-    if (!existsSync(filePath) && target.fileUrl) {
-      const marker = '/public/uploads/';
-      const idx = target.fileUrl.indexOf(marker);
-      if (idx !== -1) {
-        const sub = target.fileUrl.substring(idx + marker.length);
-        filePath = join(process.cwd(), 'public', 'uploads', sub.replace(/\.\./g, ''));
-      }
-    }
+    const objectKey = extractCanonicalKey(target.objectKey || target.fileUrl);
+    const inferredExt =
+      (objectKey ? extname(objectKey).toLowerCase() : '') ||
+      (target.mimeType?.includes('pdf') ? '.pdf' : '.jpg');
+    const standardFilename = `${customerClean}_${friendlyDocName}${inferredExt}`;
 
-    // Fallback search by filename in expected directories
-    if (!existsSync(filePath) && target.fileUrl) {
-      const fname = basename(target.fileUrl);
-      filePath = join(
-        process.cwd(),
-        'public',
-        'uploads',
-        'd2c',
-        'jobs',
-        target.jobId,
-        isDoc ? 'documents' : 'evidence',
-        fname,
-      );
-    }
-
-    // If still missing locally, try fetching from peer production host (only in dev/local environment)
-    if (!existsSync(filePath) && target.objectKey) {
-      await this.tryFetchFromRemoteMirror(target.objectKey, filePath);
-    }
-
-    if (existsSync(filePath)) {
-      const ext = extname(filePath).toLowerCase() || (target.mimeType?.includes('pdf') ? '.pdf' : '.jpg');
-      const standardFilename = `${customerClean}_${friendlyDocName}${ext}`;
-      const stat = statSync(filePath);
-
-      res.raw.writeHead(200, {
-        'Content-Type': target.mimeType || 'application/octet-stream',
-        'Content-Length': stat.size,
-        'Content-Disposition': `attachment; filename="${standardFilename}"`,
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
-      });
-
-      createReadStream(filePath).pipe(res.raw);
-      return;
-    }
-
-    // If file is stored on remote HTTP S3/Wasabi and accessible
-    if (target.fileUrl && target.fileUrl.startsWith('http')) {
-      try {
-        const remoteRes = await fetch(target.fileUrl, { signal: AbortSignal.timeout(5000) });
-        if (remoteRes.ok) {
-          const buffer = Buffer.from(await remoteRes.arrayBuffer());
-          const ext = target.mimeType?.includes('pdf') ? '.pdf' : '.jpg';
-          const standardFilename = `${customerClean}_${friendlyDocName}${ext}`;
-
+    if (objectKey) {
+      if (this.storageProvider?.getObjectStream) {
+        const obj = await this.storageProvider.getObjectStream(objectKey);
+        if (obj) {
+          const headers: Record<string, string | number> = {
+            'Content-Type':
+              target.mimeType || obj.contentType || 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${standardFilename}"`,
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+            'Cache-Control': 'private, no-store',
+          };
+          if (typeof obj.contentLength === 'number') {
+            headers['Content-Length'] = obj.contentLength;
+          }
+          res.raw.writeHead(200, headers);
+          obj.stream.pipe(res.raw);
+          return;
+        }
+      } else if (this.storageProvider?.getObjectBuffer) {
+        const buffer = await this.storageProvider.getObjectBuffer(objectKey);
+        if (buffer) {
           res.raw.writeHead(200, {
             'Content-Type': target.mimeType || 'application/octet-stream',
             'Content-Length': buffer.length,
             'Content-Disposition': `attachment; filename="${standardFilename}"`,
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+            'Cache-Control': 'private, no-store',
           });
-
           res.raw.end(buffer);
           return;
         }
-      } catch {
-        // Fallback to redirect
       }
-      return res.redirect(target.fileUrl);
     }
 
-    throw new NotFoundException(`Document file content for "${customerClean}_${friendlyDocName}" is currently unavailable.`);
-  }
+    const candidatePaths: Array<string | null> = [
+      objectKey ? resolveSafeLocalUploadPath(objectKey) : null,
+      target.fileUrl
+        ? resolveSafeLocalUploadPath(
+            `d2c/jobs/${target.jobId}/${isDoc ? 'documents' : 'evidence'}/${basename(target.fileUrl)}`,
+          )
+        : null,
+    ];
 
-  private async tryFetchFromRemoteMirror(subPath: string, localDestination: string): Promise<boolean> {
-    // CRITICAL: Prevent infinite self-referencing HTTP deadlock on production server!
-    const isSelfProduction =
-      process.env.NODE_ENV === 'production' ||
-      existsSync('/home/ubuntu/mubryx/Mubryx-Server');
-    if (isSelfProduction) {
-      return false;
-    }
-
-    try {
-      const cleanSub = subPath.startsWith('/') ? subPath.substring(1) : subPath;
-      const remoteUrl = `${this.liveProductionBase}/public/uploads/${cleanSub}`;
-      const resp = await fetch(remoteUrl, { signal: AbortSignal.timeout(3000) });
-      if (resp.ok) {
-        const buffer = Buffer.from(await resp.arrayBuffer());
-        mkdirSync(dirname(localDestination), { recursive: true });
-        writeFileSync(localDestination, buffer);
-        return true;
+    for (const candidate of candidatePaths) {
+      if (candidate && existsSync(candidate)) {
+        const stat = statSync(candidate);
+        res.raw.writeHead(200, {
+          'Content-Type': target.mimeType || 'application/octet-stream',
+          'Content-Length': stat.size,
+          'Content-Disposition': `attachment; filename="${standardFilename}"`,
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+          'Cache-Control': 'private, no-store',
+        });
+        createReadStream(candidate).pipe(res.raw);
+        return;
       }
-    } catch {
-      // Remote mirror attempt failed gracefully
     }
-    return false;
+
+    throw new NotFoundException(
+      `Document file content for "${customerClean}_${friendlyDocName}" is currently unavailable.`,
+    );
   }
 }

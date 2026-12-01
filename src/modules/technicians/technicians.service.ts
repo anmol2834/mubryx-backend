@@ -18,10 +18,17 @@ import {
   isStateMatch,
 } from '../../common/utils/geo.util';
 import {
+  DISPATCH_REMINDER_INTERVAL_SECONDS,
+  TECHNICIAN_DISPATCH_RADIUS_KM,
+} from '../booking/dispatch.service';
+import { readNearbyVersion } from '../booking/nearby-cache.util';
+import {
   STORAGE_PROVIDER,
   StorageProvider,
 } from '../../infrastructure/storage/storage.provider';
 import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
+import * as crypto from 'crypto';
+import { resolveStoredMediaUrl } from '../../infrastructure/storage/media-key.util';
 import { TechnicianVerifyOtpDto } from './dto/auth.dto';
 import {
   UpdateBasicInfoDto,
@@ -215,15 +222,10 @@ export class TechniciansService {
       });
     }
 
-    let signedProfilePhoto = profile.profilePhoto;
-    if (signedProfilePhoto) {
-      try {
-        signedProfilePhoto =
-          await this.storageProvider.getSignedUrl(signedProfilePhoto);
-      } catch (err) {
-        // Fallback to original url if signing fails
-      }
-    }
+    const signedProfilePhoto = await resolveStoredMediaUrl(
+      this.storageProvider,
+      profile.profilePhoto,
+    );
 
     // Use optimized aggregate queries with Redis cache
     const performance = await this.getPerformance(userId);
@@ -335,6 +337,16 @@ export class TechniciansService {
   }
 
   async getP0Dashboard(userId: string) {
+    const cacheKey = `technician:p0:${userId}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis read fallback
+    }
+
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
       select: {
@@ -351,69 +363,68 @@ export class TechniciansService {
       throw new BadRequestException('Technician profile not found');
     }
 
-    // Fast query for single highest-priority active job
-    const activeJob = await this.prisma.booking.findFirst({
-      where: {
-        technicianId: profile.id,
-        status: {
-          in: [
-            'SERVICE_STARTED',
-            'TECHNICIAN_ARRIVED',
-            'TECHNICIAN_ON_THE_WAY',
-            'TECHNICIAN_ACCEPTED',
-          ],
-        },
-      },
-      orderBy: { scheduledAt: 'asc' },
-      include: {
-        customer: { select: { name: true, phone: true } },
-        address: true,
-        items: { include: { service: true } },
-      },
-    });
+    // Run all P0 dashboard queries in parallel instead of 4 sequential round-trips.
+    const [activeJob, upcomingCandidates, activeAssignedCount, todayCompleted] =
+      await Promise.all([
+        this.prisma.booking.findFirst({
+          where: {
+            technicianId: profile.id,
+            status: {
+              in: [
+                'SERVICE_STARTED',
+                'TECHNICIAN_ARRIVED',
+                'TECHNICIAN_ON_THE_WAY',
+                'TECHNICIAN_ACCEPTED',
+              ],
+            },
+          },
+          orderBy: { scheduledAt: 'asc' },
+          include: {
+            customer: { select: { name: true, phone: true } },
+            address: true,
+            items: { include: { service: true } },
+          },
+        }),
+        this.prisma.booking.findMany({
+          where: {
+            technicianId: profile.id,
+            status: { in: ['TECHNICIAN_ASSIGNED', 'TECHNICIAN_ACCEPTED'] },
+          },
+          orderBy: { scheduledAt: 'asc' },
+          take: 4,
+          include: {
+            customer: { select: { name: true, phone: true } },
+            address: true,
+            items: { include: { service: true } },
+          },
+        }),
+        this.prisma.booking.count({
+          where: {
+            technicianId: profile.id,
+            status: {
+              in: [
+                'TECHNICIAN_ASSIGNED',
+                'TECHNICIAN_ACCEPTED',
+                'TECHNICIAN_ON_THE_WAY',
+                'TECHNICIAN_ARRIVED',
+                'SERVICE_STARTED',
+              ],
+            },
+          },
+        }),
+        this.prisma.booking.count({
+          where: {
+            technicianId: profile.id,
+            status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
+          },
+        }),
+      ]);
 
-    // Upcoming jobs (assigned/accepted but not active)
-    const upcomingJobs = await this.prisma.booking.findMany({
-      where: {
-        technicianId: profile.id,
-        status: { in: ['TECHNICIAN_ASSIGNED', 'TECHNICIAN_ACCEPTED'] },
-        ...(activeJob ? { id: { not: activeJob.id } } : {}),
-      },
-      orderBy: { scheduledAt: 'asc' },
-      take: 3,
-      include: {
-        customer: { select: { name: true, phone: true } },
-        address: true,
-        items: { include: { service: true } },
-      },
-    });
+    const upcomingJobs = upcomingCandidates
+      .filter((b) => !activeJob || b.id !== activeJob.id)
+      .slice(0, 3);
 
-    // Count assigned active jobs currently assigned to technician
-    const activeAssignedCount = await this.prisma.booking.count({
-      where: {
-        technicianId: profile.id,
-        status: {
-          in: [
-            'TECHNICIAN_ASSIGNED',
-            'TECHNICIAN_ACCEPTED',
-            'TECHNICIAN_ON_THE_WAY',
-            'TECHNICIAN_ARRIVED',
-            'SERVICE_STARTED',
-          ],
-        },
-      },
-    });
-
-    const [todayCompleted] = await Promise.all([
-      this.prisma.booking.count({
-        where: {
-          technicianId: profile.id,
-          status: { in: ['COMPLETED', 'SERVICE_COMPLETED'] },
-        },
-      }),
-    ]);
-
-    return {
+    const result = {
       id: profile.id,
       userId: profile.userId,
       fullName: profile.fullName,
@@ -428,19 +439,24 @@ export class TechniciansService {
         pendingJobs: upcomingJobs.length,
       },
     };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(result), 15);
+    } catch {
+      // Non-critical
+    }
+
+    return result;
   }
 
   async getP1Dashboard(userId: string) {
-    const [performance, earningsRes] = await Promise.all([
-      this.getPerformance(userId),
-      this.getEarnings(userId),
-    ]);
-
-    const todayEarnings =
-      earningsRes?.summary?.today ?? performance.todayEarnings;
+    // getPerformance already aggregates todayEarnings, totalEarnings, rating,
+    // acceptanceRate, and jobsCompleted (and caches in Redis), avoiding the
+    // unbounded walletTransaction + booking fetch in getEarnings.
+    const performance = await this.getPerformance(userId);
 
     return {
-      earnings: todayEarnings,
+      earnings: performance.todayEarnings,
       lifetimeEarnings: performance.totalEarnings,
       averageRating: performance.averageRating,
       acceptanceRate: performance.acceptanceRate,
@@ -736,63 +752,71 @@ export class TechniciansService {
       : fileData.mimetype === 'application/pdf'
       ? 'pdf'
       : 'png';
-    const objectKey = `technicians/${profile.id}/documents/${documentType}_${Date.now()}.${ext}`;
+    const objectKey = `technicians/${profile.id}/documents/${documentType}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
 
-    const uploadedUrl = await this.storageProvider.upload({
+    await this.storageProvider.upload({
       key: objectKey,
       buffer: fileData.buffer,
       mimeType: fileData.mimetype,
       isPrivate: true,
     });
 
+    let oldObjectKey: string | null = null;
+    let newDoc: any;
     try {
-      const existingDoc = await this.prisma.technicianDocument.findFirst({
-        where: { technicianId: profile.id, type: documentType },
-      });
-
-      if (existingDoc) {
-        await this.storageProvider
-          .delete(existingDoc.objectKey)
-          .catch(() => null);
-        await this.prisma.technicianDocument.delete({
-          where: { id: existingDoc.id },
+      newDoc = await this.prisma.$transaction(async (tx) => {
+        const existingDoc = await tx.technicianDocument.findFirst({
+          where: { technicianId: profile.id, type: documentType },
         });
-      }
 
-      const newDoc = await this.prisma.technicianDocument.create({
-        data: {
-          technicianId: profile.id,
-          type: documentType,
-          objectKey,
-          mimeType: fileData.mimetype,
-          fileSize: fileData.buffer.length,
-          status: 'PENDING',
-        },
+        if (existingDoc) {
+          oldObjectKey = existingDoc.objectKey;
+          await tx.technicianDocument.delete({
+            where: { id: existingDoc.id },
+          });
+        }
+
+        return tx.technicianDocument.create({
+          data: {
+            technicianId: profile.id,
+            type: documentType,
+            objectKey,
+            mimeType: fileData.mimetype,
+            fileSize: fileData.buffer.length,
+            status: 'PENDING',
+          },
+        });
       });
-
-      // Instantly invalidate caches so both admin & mobile dashboard see newly re-uploaded document
-      try {
-        await this.redis.del(`technician:profile:${userId}`);
-        await this.redis.del(`cache:admin:technician:${profile.id}`);
-        await this.redis.delByPattern('cache:admin:technicians:*');
-        await this.redis.delByPattern('cache:admin:documents:*');
-      } catch (cacheErr: any) {
-        this.logger.warn(`Redis cache invalidation warning on doc upload: ${cacheErr?.message}`);
-      }
-
-      return {
-        ...newDoc,
-        url: uploadedUrl,
-      };
     } catch (err) {
       await this.storageProvider.delete(objectKey).catch(() => null);
       throw err;
     }
+
+    if (oldObjectKey && oldObjectKey !== objectKey) {
+      await this.storageProvider.delete(oldObjectKey).catch(() => null);
+    }
+
+    // Instantly invalidate caches so both admin & mobile dashboard see newly re-uploaded document
+    try {
+      await this.redis.del(`technician:profile:${userId}`);
+      await this.redis.del(`cache:admin:technician:${profile.id}`);
+      await this.redis.delByPattern('cache:admin:technicians:*');
+      await this.redis.delByPattern('cache:admin:documents:*');
+    } catch (cacheErr: any) {
+      this.logger.warn(`Redis cache invalidation warning on doc upload: ${cacheErr?.message}`);
+    }
+
+    const signedUrl = await resolveStoredMediaUrl(this.storageProvider, objectKey, 7200);
+    return {
+      ...newDoc,
+      url: signedUrl || objectKey,
+    };
   }
 
   async uploadProfilePhoto(
     userId: string,
     fileData: { buffer: Buffer; filename: string; mimetype: string },
+    options?: { allowSelfServiceUpdate?: boolean },
   ) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
@@ -800,12 +824,17 @@ export class TechniciansService {
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     // Document Re-upload Permission Guard:
-    // If onboarding is not in DRAFT, technician can ONLY re-upload documents if Admin enabled allowDocumentReupload
-    const canUpload = profile.onboardingStatus === 'DRAFT' || profile.allowDocumentReupload === true;
-    if (!canUpload) {
-      throw new ForbiddenException(
-        'Document re-upload is currently disabled by Admin. Please contact Mubryx support to request document re-upload permission.',
-      );
+    // During onboarding, gate uploads behind DRAFT || allowDocumentReupload.
+    // Verified self-service profile photo updates use POST /technicians/profile/photo.
+    if (!options?.allowSelfServiceUpdate) {
+      const canUpload =
+        profile.onboardingStatus === 'DRAFT' ||
+        profile.allowDocumentReupload === true;
+      if (!canUpload) {
+        throw new ForbiddenException(
+          'Document re-upload is currently disabled by Admin. Please contact Mubryx support to request document re-upload permission.',
+        );
+      }
     }
 
     if (!fileData || !fileData.buffer)
@@ -825,34 +854,54 @@ export class TechniciansService {
 
     const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
     const ext = ['jpeg', 'jpg', 'png', 'webp'].includes(rawExt) ? rawExt : 'png';
-    const objectKey = `technicians/${profile.id}/photo_${Date.now()}.${ext}`;
+    const objectKey = `technicians/${profile.id}/photo_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
 
-    const uploadedUrl = await this.storageProvider.upload({
+    const uploadedRef = await this.storageProvider.upload({
       key: objectKey,
       buffer: fileData.buffer,
       mimeType: fileData.mimetype,
     });
 
+    let previousPhoto: string | null = null;
+    let updated: any;
     try {
-      if (profile.profilePhoto) {
-        await this.storageProvider
-          .delete(profile.profilePhoto)
-          .catch(() => null);
-      }
+      updated = await this.prisma.$transaction(async (tx) => {
+        const current = await tx.technicianProfile.findUnique({
+          where: { userId },
+          select: { profilePhoto: true },
+        });
+        previousPhoto = current?.profilePhoto || null;
 
-      return await this.prisma.technicianProfile.update({
-        where: { userId },
-        data: { profilePhoto: uploadedUrl },
-        include: {
-          documents: true,
-          experiences: true,
-          skills: true,
-        },
+        return tx.technicianProfile.update({
+          where: { userId },
+          data: { profilePhoto: uploadedRef },
+          include: {
+            documents: true,
+            experiences: true,
+            skills: true,
+          },
+        });
       });
     } catch (err) {
       await this.storageProvider.delete(objectKey).catch(() => null);
       throw err;
     }
+
+    if (previousPhoto && previousPhoto !== uploadedRef) {
+      await this.storageProvider.delete(previousPhoto).catch(() => null);
+    }
+
+    try {
+      await this.redis.del(`technician:profile:${userId}`);
+      await this.redis.del(`cache:admin:technician:${profile.id}`);
+      await this.redis.delByPattern('cache:admin:technicians:*');
+    } catch {}
+
+    const signedPhoto = await resolveStoredMediaUrl(this.storageProvider, uploadedRef);
+    return {
+      ...updated,
+      profilePhoto: signedPhoto,
+    };
   }
 
   async updateSkills(userId: string, dto: UpdateSkillsDto) {
@@ -972,6 +1021,7 @@ export class TechniciansService {
       include: { skills: true },
     });
     this.redis.del(`technician:profile:${userId}`).catch(() => {});
+    this.redis.del(`technician:p0:${userId}`).catch(() => {});
 
     // If technician just went online and has coordinates, discover pending open bookings within 25km
     if (isOnline && updated.latitude && updated.longitude) {
@@ -1094,6 +1144,7 @@ export class TechniciansService {
         })
         .catch(() => {});
       this.redis.del(`technician:profile:${userId}`).catch(() => {});
+      this.redis.del(`technician:p0:${userId}`).catch(() => {});
     }
 
     const limit = Math.min(Math.max(options?.limit ?? 5, 1), 20);
@@ -1124,7 +1175,11 @@ export class TechniciansService {
       }).catch(() => {});
     }
 
-    const cacheKey = `nearby:${profile.id}:${roundedLat}:${roundedLng}:${sort}:${category || 'all'}:${limit}:${cursor || '0'}`;
+    // Versioned key: any offer change for this technician bumps the version
+    // (nearby-cache.util), so a response cached just before a new booking can
+    // never hide it.
+    const nearbyVersion = await readNearbyVersion(this.redis, profile.id);
+    const cacheKey = `nearby:${profile.id}:v${nearbyVersion}:${roundedLat}:${roundedLng}:${sort}:${category || 'all'}:${limit}:${cursor || '0'}`;
 
     try {
       const cached = await this.redis.get(cacheKey);
@@ -1137,10 +1192,13 @@ export class TechniciansService {
 
 
     const now = new Date();
+    // Every request still waiting for a technician stays listed until
+    // someone accepts it: a live offer, one the technician passed on ("not
+    // now") or one whose offer window lapsed. Assigned / superseded items
+    // drop out through the item and booking status filters.
     const whereCondition: any = {
       technicianId: profile.id,
-      status: 'OFFERED',
-      expiresAt: { gt: now },
+      status: { in: ['OFFERED', 'VIEWED', 'REJECTED', 'EXPIRED'] },
       booking: {
         status: {
           in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'],
@@ -1155,11 +1213,12 @@ export class TechniciansService {
 
     if (category) {
       whereCondition.bookingItem = {
+        ...whereCondition.bookingItem,
         OR: [
           { categoryNameSnapshot: { contains: category, mode: 'insensitive' } },
           {
             service: {
-              category: { name: { contains: category, mode: 'insensitive' } },
+              Category: { name: { contains: category, mode: 'insensitive' } },
             },
           },
         ],
@@ -1186,6 +1245,7 @@ export class TechniciansService {
         distanceKm: true,
         status: true,
         expiresAt: true,
+        respondedAt: true,
         createdAt: true,
         bookingItem: {
           select: {
@@ -1230,19 +1290,43 @@ export class TechniciansService {
         },
       },
       orderBy,
-      take: limit + 1,
+      // Over-fetch: rows outside the radius of the technician's CURRENT
+      // position are dropped below.
+      take: (limit + 1) * 3,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+
+    // Nearby means nearby NOW: a technician who travelled (e.g. Ahmedabad ->
+    // Surat) never keeps seeing requests from where they used to be.
+    const techCoordsValid =
+      typeof profile.latitude === 'number' &&
+      typeof profile.longitude === 'number' &&
+      Number.isFinite(profile.latitude) &&
+      Number.isFinite(profile.longitude) &&
+      !(profile.latitude === 0 && profile.longitude === 0);
+    const currentDistance = (d: any): number | null => {
+      const lat = d.booking?.serviceLatitude ?? d.booking?.address?.latitude;
+      const lng = d.booking?.serviceLongitude ?? d.booking?.address?.longitude;
+      if (!techCoordsValid || typeof lat !== 'number' || typeof lng !== 'number') return null;
+      const km = calculateHaversineDistanceKm(profile.latitude as number, profile.longitude as number, lat, lng);
+      return Number.isFinite(km) ? km : null;
+    };
+    const inRange = dispatches.filter((d: any) => {
+      const km = currentDistance(d);
+      if (km !== null) return km <= TECHNICIAN_DISPATCH_RADIUS_KM;
+      return typeof d.distanceKm === 'number' && d.distanceKm <= TECHNICIAN_DISPATCH_RADIUS_KM;
     });
 
     let hasMore = false;
     let nextCursor: string | null = null;
 
-    let rawItems = dispatches;
-    if (rawItems.length > limit) {
-      hasMore = true;
+    let rawItems = inRange;
+    if (rawItems.length > limit || dispatches.length === (limit + 1) * 3) {
+      hasMore = rawItems.length > limit || dispatches.length === (limit + 1) * 3;
       rawItems = rawItems.slice(0, limit);
-      nextCursor = rawItems[rawItems.length - 1].id;
+      nextCursor = rawItems.length > 0 ? rawItems[rawItems.length - 1].id : (dispatches[dispatches.length - 1]?.id ?? null);
     }
+    const snoozeMs = DISPATCH_REMINDER_INTERVAL_SECONDS * 1000;
 
     const formattedData = rawItems.map((dispatch: any) => {
       const bItem = dispatch.bookingItem;
@@ -1254,18 +1338,20 @@ export class TechniciansService {
       const bookingLat = booking?.serviceLatitude ?? address?.latitude ?? null;
       const bookingLng =
         booking?.serviceLongitude ?? address?.longitude ?? null;
-      const realDistance = calculateHaversineDistanceKm(
-        profile.latitude,
-        profile.longitude,
-        bookingLat,
-        bookingLng,
-      );
+      const realDistance = currentDistance(dispatch);
       const finalDistanceKm =
-        dispatch.distanceKm && dispatch.distanceKm > 0
-          ? dispatch.distanceKm
-          : realDistance > 0
-            ? realDistance
+        realDistance !== null
+          ? Number(realDistance.toFixed(1))
+          : dispatch.distanceKm && dispatch.distanceKm > 0
+            ? dispatch.distanceKm
             : 0;
+      void bookingLat;
+      void bookingLng;
+      // May the app pop the request sheet for this lead (e.g. on app open)?
+      // Not while a "not now" from the last 10 minutes is still in effect.
+      const rejectedAt = dispatch.respondedAt ? new Date(dispatch.respondedAt).getTime() : 0;
+      const promptable =
+        dispatch.status !== 'REJECTED' || Date.now() - rejectedAt >= snoozeMs;
 
       const fullAddr =
         booking?.snapshotAddress ||
@@ -1304,6 +1390,9 @@ export class TechniciansService {
           ? new Date(booking.createdAt).toISOString()
           : new Date().toISOString(),
         isStandard: true,
+        isOpen: true,
+        promptable,
+        passedEarlier: dispatch.status === 'REJECTED',
 
         // Legacy fields for backward compatibility
         bookingDispatchId: dispatch.id,
@@ -1352,7 +1441,7 @@ export class TechniciansService {
         return;
       }
 
-      const RADIUS_KM = 50.0; // Metropolitan 50 km discovery radius
+      const RADIUS_KM = 25.0; // Strictly 25 km discovery radius
       const lat0 = profile.latitude;
       const lng0 = profile.longitude;
       const deltaLat = RADIUS_KM / 110.574;
@@ -1363,7 +1452,9 @@ export class TechniciansService {
 
       const openBookings = await this.prisma.booking.findMany({
         where: {
-          status: 'TECHNICIAN_SEARCHING',
+          status: {
+            in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'],
+          },
           serviceLatitude: {
             gte: lat0 - deltaLat,
             lte: lat0 + deltaLat,
@@ -1428,39 +1519,48 @@ export class TechniciansService {
             select: { status: true },
           });
 
-          // Strictly respect technician's rejection or assignment decision: NEVER resurrect rejected offers
+          // Never touch decided offers (accepted / superseded / cancelled) and
+          // keep a recent "not now" (REJECTED) as is; the 10-minute reminder
+          // re-offers it. A lapsed (EXPIRED) offer for a still-open item is
+          // reopened so the request stays listed for nearby technicians.
           if (
             existingDispatch &&
-            ['REJECTED', 'ACCEPTED', 'CANCELLED', 'EXPIRED', 'SUPERSEDED'].includes(
+            ['REJECTED', 'ACCEPTED', 'CANCELLED', 'SUPERSEDED'].includes(
               existingDispatch.status,
             )
           ) {
             continue;
           }
 
+          // Race-safe writes (no unconditional upsert): create if missing
+          // (a concurrent dispatch round's row wins on the unique key), and
+          // reopen only a still-lapsed offer (compare-and-set on EXPIRED).
+          const km = Number(distance.toFixed(1));
           upsertPromises.push(
-            this.prisma.bookingDispatch.upsert({
-              where: {
-                bookingItemId_technicianId: {
-                  bookingItemId: item.id,
-                  technicianId: profile.id,
-                },
-              },
-              update: {
-                status: 'OFFERED',
-                expiresAt,
-                distanceKm: Number(distance.toFixed(1)),
-                bookingId: booking.id,
-              },
-              create: {
-                bookingId: booking.id,
-                bookingItemId: item.id,
-                technicianId: profile.id,
-                distanceKm: Number(distance.toFixed(1)),
-                status: 'OFFERED',
-                expiresAt,
-              },
-            }),
+            existingDispatch
+              ? existingDispatch.status === 'EXPIRED'
+                ? this.prisma.bookingDispatch.updateMany({
+                    where: {
+                      bookingItemId: item.id,
+                      technicianId: profile.id,
+                      status: 'EXPIRED',
+                    },
+                    data: { status: 'OFFERED', expiresAt, distanceKm: km },
+                  })
+                : Promise.resolve(null)
+              : this.prisma.bookingDispatch.createMany({
+                  data: [
+                    {
+                      bookingId: booking.id,
+                      bookingItemId: item.id,
+                      technicianId: profile.id,
+                      distanceKm: km,
+                      status: 'OFFERED',
+                      expiresAt,
+                    },
+                  ],
+                  skipDuplicates: true,
+                }),
           );
         }
       }
@@ -1668,13 +1768,27 @@ export class TechniciansService {
     const bookingIds = transactions
       .filter((t) => t.referenceId)
       .map((t) => t.referenceId as string);
-    const bookings = await this.prisma.booking.findMany({
-      where: { id: { in: bookingIds } },
-      include: {
-        customer: { select: { name: true } },
-        items: { include: { service: { include: { Category: true } } } },
-      },
-    });
+    const bookings =
+      bookingIds.length > 0
+        ? await this.prisma.booking.findMany({
+            where: { id: { in: bookingIds } },
+            select: {
+              id: true,
+              customer: { select: { name: true } },
+              items: {
+                take: 1,
+                select: {
+                  service: {
+                    select: {
+                      title: true,
+                      Category: { select: { name: true } },
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : [];
 
     const bookingMap = new Map(bookings.map((b) => [b.id, b]));
 

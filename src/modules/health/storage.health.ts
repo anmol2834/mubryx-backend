@@ -1,4 +1,4 @@
-﻿import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   HealthIndicator,
   HealthIndicatorResult,
@@ -10,12 +10,11 @@ import {
 } from '../../infrastructure/storage/storage.provider';
 
 /**
- * Health indicator for S3/Wasabi object storage connectivity.
+ * Health indicator for object storage readiness (S3 / Wasabi / Mock).
  *
- * Performs a lightweight existence check on a known sentinel key.
- * The exists() call issues a HeadObject request (or equivalent)
- * which validates credentials, network connectivity, and bucket
- * accessibility without any data transfer.
+ * Uses checkHealth() when provided by the active StorageProvider so that:
+ * - Missing sentinel object fails readiness cleanly (distinct from AccessDenied / WrongRegion / Timeout)
+ * - A provider that swallows errors inside exists() and returns `false` cannot fake readiness.
  */
 @Injectable()
 export class StorageHealthIndicator extends HealthIndicator {
@@ -28,12 +27,26 @@ export class StorageHealthIndicator extends HealthIndicator {
 
   async isHealthy(key: string): Promise<HealthIndicatorResult> {
     try {
-      // exists() issues a HeadObject against the configured bucket.
-      // A successful call (true or false) proves the storage backend
-      // is reachable and credentials are valid.
-      await this.storageProvider.exists('.health-check');
-      const result = this.getStatus(key, true);
-      return result;
+      if (typeof this.storageProvider.checkHealth === 'function') {
+        const status = await this.storageProvider.checkHealth();
+        if (!status?.healthy) {
+          throw new Error('Storage provider reported unhealthy state');
+        }
+        return this.getStatus(key, true, {
+          provider: status.provider,
+          bucket: status.bucket,
+          region: status.region,
+        });
+      }
+
+      const sentinel = process.env['AWS_S3_HEALTHCHECK_KEY'] || '.health-check';
+      const exists = await this.storageProvider.exists(sentinel);
+      if (!exists) {
+        throw new Error(
+          `Storage sentinel "${sentinel}" missing or provider swallowed existence check`,
+        );
+      }
+      return this.getStatus(key, true);
     } catch (error) {
       const result = this.getStatus(key, false, {
         message: error instanceof Error ? error.message : 'Storage unreachable',

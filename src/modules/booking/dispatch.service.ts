@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { RedisService } from '../../infrastructure/redis/redis.service';
+import { bumpNearbyVersion } from './nearby-cache.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
@@ -13,6 +15,19 @@ import {
 export const TECHNICIAN_DISPATCH_RADIUS_KM = 25.0; // Strictly 25 km radius
 export const TECHNICIAN_LOCATION_MAX_AGE_SECONDS = 7200; // 2 hours max location staleness (background GPS tracks every 10 min)
 export const DISPATCH_EXPIRATION_SECONDS = 900; // 15 minutes offer window (keeps offer active while booking searches)
+/**
+ * While a booking item is still unassigned, every eligible technician within
+ * the radius is re-notified at this interval (until someone accepts). A
+ * technician who rejected is snoozed for one interval, then reminded again.
+ */
+export const DISPATCH_REMINDER_INTERVAL_SECONDS = 600; // 10 minutes
+
+const OPEN_ITEM_STATUSES = ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'];
+const OPEN_BOOKING_STATUSES = ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'];
+const CLOSED_DISPATCH_STATUSES = ['ACCEPTED', 'SUPERSEDED', 'CANCELLED'];
+
+/** Why a dispatch round runs (logged; reminders use reminder wording). */
+export type DispatchReason = 'new' | 'rejection' | 'reminder' | 'manual';
 
 export interface DispatchResult {
   bookingId: string;
@@ -42,11 +57,155 @@ export class DispatchService {
     private readonly prisma: PrismaService,
     private readonly realtimeService: RealtimeService,
     private readonly notificationsService: NotificationsService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
-  async dispatchBooking(bookingId: string): Promise<DispatchResult> {
+  /**
+   * Atomically decides which nearby technicians get an offer this round and
+   * writes those offers, holding the booking row lock (the same lock
+   * accept uses), then returns technicianId -> dispatchId for exactly the
+   * offers this round created or reopened. Rules:
+   *  - item or booking no longer open        -> nobody (someone accepted / cancelled)
+   *  - ACCEPTED / SUPERSEDED / CANCELLED     -> never again
+   *  - REJECTED less than one interval ago   -> snoozed ("not now")
+   *  - OFFERED / VIEWED notified < interval  -> already has a live offer
+   *  - new, lapsed, or snooze over           -> offered now
+   * Reopens are compare-and-set on the status that was read, so a racing
+   * accept/reject always wins over a stale reminder.
+   */
+  private async claimOffers(args: {
+    bookingId: string;
+    bookingItemId: string;
+    candidates: Array<{ technicianId: string; distanceKm: number }>;
+    expiresAt: Date;
+  }): Promise<Map<string, string>> {
+    const claimed = new Map<string, string>();
+    if (args.candidates.length === 0) return claimed;
+
+    const run = async (tx: any): Promise<Map<string, string>> => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "bookings" WHERE id = ${args.bookingId} FOR UPDATE`;
+      }
+      if (tx.bookingItem?.findUnique) {
+        const live = await tx.bookingItem.findUnique({
+          where: { id: args.bookingItemId },
+          select: { status: true, booking: { select: { status: true } } },
+        });
+        const itemOpen = live && OPEN_ITEM_STATUSES.includes(String(live.status));
+        const bookingOpen = !live?.booking || OPEN_BOOKING_STATUSES.includes(String(live.booking.status));
+        if (!itemOpen || !bookingOpen) return claimed;
+      }
+
+      const nowMs = Date.now();
+      const ids = args.candidates.map((c) => c.technicianId);
+      const existing: Array<{
+        id: string;
+        technicianId: string;
+        status: string;
+        expiresAt: Date | null;
+        respondedAt: Date | null;
+      }> =
+        (await tx.bookingDispatch.findMany({
+          where: { bookingItemId: args.bookingItemId, technicianId: { in: ids } },
+          select: { id: true, technicianId: true, status: true, expiresAt: true, respondedAt: true },
+        })) ?? [];
+      const byTech = new Map(existing.map((d) => [d.technicianId, d]));
+      const liveCutoff =
+        nowMs + (DISPATCH_EXPIRATION_SECONDS - DISPATCH_REMINDER_INTERVAL_SECONDS) * 1000;
+
+      const toCreate: Array<{ technicianId: string; distanceKm: number }> = [];
+      const toReopen: Array<{ id: string; technicianId: string; status: string; distanceKm: number }> = [];
+      for (const c of args.candidates) {
+        const d = byTech.get(c.technicianId);
+        if (!d) {
+          toCreate.push(c);
+          continue;
+        }
+        const status = String(d.status);
+        if (CLOSED_DISPATCH_STATUSES.includes(status)) continue;
+        if (status === 'REJECTED') {
+          const at = d.respondedAt ? new Date(d.respondedAt).getTime() : 0;
+          if (nowMs - at < DISPATCH_REMINDER_INTERVAL_SECONDS * 1000) continue;
+        } else if (
+          (status === 'OFFERED' || status === 'VIEWED') &&
+          d.expiresAt &&
+          new Date(d.expiresAt).getTime() > liveCutoff
+        ) {
+          continue;
+        }
+        toReopen.push({ id: d.id, technicianId: c.technicianId, status, distanceKm: c.distanceKm });
+      }
+
+      if (toCreate.length > 0) {
+        const rows = {
+          data: toCreate.map((c) => ({
+            bookingId: args.bookingId,
+            bookingItemId: args.bookingItemId,
+            technicianId: c.technicianId,
+            distanceKm: c.distanceKm,
+            status: 'OFFERED',
+            expiresAt: args.expiresAt,
+          })),
+          skipDuplicates: true,
+        };
+        if (typeof tx.bookingDispatch.createManyAndReturn === 'function') {
+          const created = await tx.bookingDispatch.createManyAndReturn({
+            ...rows,
+            select: { id: true, technicianId: true },
+          });
+          for (const row of created ?? []) claimed.set(row.technicianId, row.id);
+        } else {
+          for (const c of toCreate) {
+            const row = await tx.bookingDispatch.upsert({
+              where: {
+                bookingItemId_technicianId: {
+                  bookingItemId: args.bookingItemId,
+                  technicianId: c.technicianId,
+                },
+              },
+              update: {},
+              create: {
+                bookingId: args.bookingId,
+                bookingItemId: args.bookingItemId,
+                technicianId: c.technicianId,
+                distanceKm: c.distanceKm,
+                status: 'OFFERED',
+                expiresAt: args.expiresAt,
+              },
+            });
+            if (row?.id) claimed.set(c.technicianId, row.id);
+          }
+        }
+      }
+
+      for (const d of toReopen) {
+        const res = await tx.bookingDispatch.updateMany({
+          where: { id: d.id, status: d.status },
+          data: {
+            status: 'OFFERED',
+            expiresAt: args.expiresAt,
+            distanceKm: d.distanceKm,
+          },
+        });
+        if (res?.count === 1) claimed.set(d.technicianId, d.id);
+      }
+      return claimed;
+    };
+
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return (this.prisma as any).$transaction(run, { timeout: 15000 });
+    }
+    return run(this.prisma);
+  }
+
+  async dispatchBooking(
+    bookingId: string,
+    opts: { reason?: DispatchReason } = {},
+  ): Promise<DispatchResult> {
+    const reason: DispatchReason = opts.reason ?? 'new';
+    const isReminder = reason === 'reminder';
     this.logger.log(
-      `[DispatchService] Starting dispatch for booking=${bookingId}`,
+      `[DispatchService] Starting dispatch for booking=${bookingId} reason=${reason}`,
     );
 
     const result: DispatchResult = {
@@ -174,6 +333,24 @@ export class DispatchService {
       Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000,
     );
 
+    // Retrieve all online, active, and approved candidate technicians once per booking
+    const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
+      where: {
+        onboardingStatus: OnboardingStatus.APPROVED,
+        isOnline: true,
+        user: {
+          isActive: true,
+        },
+      },
+      include: {
+        user: true,
+        skills: true,
+        experiences: true,
+      },
+    });
+
+    result.candidateCount = eligibleTechnicians.length;
+
     for (const item of unassignedItems) {
       const categoryId = item.service?.categoryId;
       if (!categoryId) {
@@ -196,25 +373,6 @@ export class DispatchService {
       const lng0 = booking.serviceLongitude;
       const targetPin = (booking.servicePostalCode || booking.snapshotPostalCode || booking.snapshotAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1] || '').trim();
       const targetCity = (booking.snapshotCity || '').toLowerCase().trim();
-
-      // Retrieve all active and approved candidate technicians
-      const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
-        where: {
-          onboardingStatus: {
-            in: [OnboardingStatus.APPROVED, OnboardingStatus.SUBMITTED],
-          },
-          user: {
-            isActive: true,
-          },
-        },
-        include: {
-          user: true,
-          skills: true,
-          experiences: true,
-        },
-      });
-
-      result.candidateCount += eligibleTechnicians.length;
 
       // Multi-Tier Never-Fail Evaluator
       const evaluateTech = (
@@ -242,14 +400,23 @@ export class DispatchService {
           if (!hasVrvCapability) return null;
         }
 
-        // Skill check
-        if (requireSkill && Array.isArray(techAny.skills) && techAny.skills.length > 0) {
-          const hasSkill = techAny.skills.some((s: any) => s.id === categoryId);
-          if (!hasSkill) return null;
+        // Strict skill check in Tier 1 (technicians without skills only match Tier 2 fallback)
+        if (requireSkill) {
+          const hasSkill =
+            Array.isArray(techAny.skills) &&
+            techAny.skills.length > 0 &&
+            techAny.skills.some((s: any) => s.id === categoryId);
+          if (!hasSkill) {
+            result.excludedBreakdown.skillMismatch++;
+            return null;
+          }
         }
 
-        // Check location staleness (max 2 hours staleness window since background GPS tracks every 10 min)
-        if (techAny.lastLocationUpdatedAt && new Date(techAny.lastLocationUpdatedAt) < freshnessCutoff) {
+        // Reject missing or stale GPS fixes (> 2 hours old)
+        if (
+          !techAny.lastLocationUpdatedAt ||
+          new Date(techAny.lastLocationUpdatedAt) < freshnessCutoff
+        ) {
           result.excludedBreakdown.staleLocation++;
           return null;
         }
@@ -293,7 +460,7 @@ export class DispatchService {
       };
 
       // Tier 1: Strictly within 25 km radius with Skill Match
-      let matches: Array<{ tech: any; distance: number }> = [];
+      const matches: Array<{ tech: any; distance: number }> = [];
       for (const tech of eligibleTechnicians) {
         const m = evaluateTech(tech, TECHNICIAN_DISPATCH_RADIUS_KM, true, false);
         if (m) matches.push(m);
@@ -310,59 +477,36 @@ export class DispatchService {
         }
       }
 
-      // A technician who already rejected this item must never be offered it
-      // again (re-dispatch after rejection used to resurrect their offer).
-      const rejected = await this.prisma.bookingDispatch.findMany({
-        where: { bookingItemId: item.id, status: 'REJECTED' },
-        select: { technicianId: true },
-      });
-      if (Array.isArray(rejected) && rejected.length > 0) {
-        const rejectedIds = new Set(rejected.map((r) => r.technicianId));
-        const before = matches.length;
-        matches = matches.filter((m) => !rejectedIds.has(m.tech.id));
-        if (before !== matches.length) {
-          this.logger.log(
-            `[DispatchService] Skipped ${before - matches.length} technician(s) who already rejected item ${item.id}`,
-          );
-        }
-      }
-
       // Sort by nearest technician
       matches.sort((a, b) => a.distance - b.distance);
 
+      // Decide AND write this round's offers atomically, under the same
+      // booking-row lock accept takes (see claimOffers). Concurrent rounds for
+      // one booking (new, reminder, post-rejection, manual) and accepts are
+      // serialized, so a technician is never double-notified within a round
+      // window and an offer is never re-opened after someone accepted.
+      const claimed = await this.claimOffers({
+        bookingId: booking.id,
+        bookingItemId: item.id,
+        candidates: matches.map((m) => ({
+          technicianId: m.tech.id,
+          distanceKm: m.distance,
+        })),
+        expiresAt,
+      });
+      const toNotify = matches.filter((m) => claimed.has(m.tech.id));
+
       this.logger.log(
-        `[DispatchService] Found ${matches.length} eligible technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM}km for item ${item.id} (${item.serviceTitleSnapshot}).`,
+        `[DispatchService] item ${item.id} (${item.serviceTitleSnapshot}): ${matches.length} nearby within ${TECHNICIAN_DISPATCH_RADIUS_KM}km, ${toNotify.length} offered this round (${reason}).`,
       );
 
-      // Process eligible technician offers concurrently in parallel
+      // Notify after the claim committed (pushes/sockets never run under a lock).
       await Promise.all(
-        matches.map(async (match) => {
-          const dispatch = await this.prisma.bookingDispatch.upsert({
-            where: {
-              bookingItemId_technicianId: {
-                bookingItemId: item.id,
-                technicianId: match.tech.id,
-              },
-            },
-            update: {
-              status: 'OFFERED',
-              expiresAt,
-              distanceKm: match.distance,
-              bookingId: booking.id,
-            },
-            create: {
-              bookingId: booking.id,
-              bookingItemId: item.id,
-              technicianId: match.tech.id,
-              distanceKm: match.distance,
-              status: 'OFFERED',
-              expiresAt,
-            },
-          });
-
+        toNotify.map(async (match) => {
+          const dispatchId = claimed.get(match.tech.id)!;
           result.dispatchedCount++;
           result.dispatchedOffers.push({
-            dispatchId: dispatch.id,
+            dispatchId,
             bookingItemId: item.id,
             technicianId: match.tech.id,
             distanceKm: match.distance,
@@ -381,7 +525,10 @@ export class DispatchService {
           const payload = {
             type: 'NEW_BOOKING',
             eventType: 'booking:incoming',
-            dispatchId: dispatch.id,
+            isReminder,
+            dispatchId,
+            // Monotonic per offer write: clients keep the newest event only.
+            offerVersion: expiresAt.getTime(),
             bookingId: booking.id,
             bookingItemId: item.id,
             bookingNumber: booking.bookingNumber,
@@ -427,51 +574,69 @@ export class DispatchService {
             expiresAt: expiresAt.toISOString(),
           };
 
-          // Persist Notification in DB
-          await this.prisma.notification.create({
-            data: {
-              recipientId: match.tech.user.id,
-              type: 'booking:incoming',
-              title: isOutsideCoverage
-                ? `⚠️ Out of Area Request: ${item.serviceTitleSnapshot}`
-                : `New Service Request: ${item.serviceTitleSnapshot}`,
-              message: isOutsideCoverage
-                ? `[Outside Standard Area - ${match.distance.toFixed(1)} km away] Customer requested service outside standard coverage. You can accept exceptionally.`
-                : `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`,
-              bookingId: booking.id,
-              metadata: payload,
-            },
-          });
+          const title = isOutsideCoverage
+            ? `⚠️ Out of Area Request: ${item.serviceTitleSnapshot}`
+            : isReminder
+              ? `Still waiting for a technician: ${item.serviceTitleSnapshot}`
+              : `New Service Request: ${item.serviceTitleSnapshot}`;
+          const message = isOutsideCoverage
+            ? `[Outside Standard Area - ${match.distance.toFixed(1)} km away] Customer requested service outside standard coverage. You can accept exceptionally.`
+            : `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`;
 
-          // Emit live socket modal/request events if technician is online or connected
-          if (match.tech.isOnline !== false) {
-            // One packet per technician-app socket (technician rooms only — the
-            // customer app of the same person must never see job offers).
-            this.realtimeService.emitToRooms(
-              [`technician:${match.tech.user.id}`, `technician:${match.tech.id}`],
-              'booking:incoming',
-              payload,
-            );
-            this.realtimeService.emitToTechnician(
-              match.tech.user.id,
-              'booking:dispatch_offer',
-              payload,
-            );
-            this.realtimeService.emitToTechnician(
-              match.tech.user.id,
-              'booking:new_nearby',
-              payload,
-            );
-            this.realtimeService.emitNotification(match.tech.user.id, {
-              id: dispatch.id,
-              userId: match.tech.user.id,
-              type: 'booking:incoming',
-              title: `New Service Request: ${item.serviceTitleSnapshot}`,
-              body: `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`,
-              data: payload,
-              createdAt: new Date().toISOString(),
+          // Persist the notification. A reminder refreshes the technician's
+          // existing request notification (marked unread again) instead of
+          // adding a new row every 10 minutes.
+          const prior = isReminder
+            ? await this.prisma.notification.findFirst({
+                where: {
+                  recipientId: match.tech.user.id,
+                  bookingId: booking.id,
+                  type: 'booking:incoming',
+                },
+                select: { id: true },
+                orderBy: { createdAt: 'desc' },
+              })
+            : null;
+          if (prior) {
+            await this.prisma.notification.update({
+              where: { id: prior.id },
+              data: { title, message, isRead: false, metadata: payload },
+            });
+          } else {
+            await this.prisma.notification.create({
+              data: {
+                recipientId: match.tech.user.id,
+                type: 'booking:incoming',
+                title,
+                message,
+                bookingId: booking.id,
+                metadata: payload,
+              },
             });
           }
+
+          // Emit live socket modal/request events ONLY to technician rooms (never customer user room)
+          if (match.tech.isOnline === true) {
+            const techRooms = [`technician:${match.tech.user.id}`, `technician:${match.tech.id}`];
+            this.realtimeService.emitToRooms(techRooms, 'booking:incoming', payload);
+            this.realtimeService.emitToRooms(techRooms, 'booking:dispatch_offer', payload);
+            this.realtimeService.emitToRooms(techRooms, 'booking:new_nearby', payload);
+            this.realtimeService.emitToRooms(
+              techRooms,
+              REALTIME_EVENTS.NOTIFICATION.CREATED,
+              {
+                id: dispatchId,
+                userId: match.tech.user.id,
+                type: 'booking:incoming',
+                title,
+                body: message,
+                data: payload,
+                createdAt: new Date().toISOString(),
+              },
+            );
+          }
+
+          void bumpNearbyVersion(this.redis, match.tech.id);
 
           // Always dispatch background OS push notification asynchronously without blocking
           // High-importance booking_requests channel with new_job_alert alarm sound

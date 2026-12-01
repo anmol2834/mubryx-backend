@@ -43,7 +43,7 @@ export class AdminDocumentsController {
   }
 
   @Get(':id/file')
-  @ApiOperation({ summary: 'Stream raw technician document content with automatic local mirror & SVG fallback' })
+  @ApiOperation({ summary: 'Stream raw technician document content from S3 or legacy local storage' })
   async getDocumentFile(
     @Param('id') id: string,
     @Res() res: FastifyReply,
@@ -51,7 +51,8 @@ export class AdminDocumentsController {
     const file = await this.techniciansService.getDocumentFile(id);
     res.header('Content-Type', file.mimeType);
     res.header('Content-Disposition', `inline; filename="${file.filename}"`);
-    res.header('Cache-Control', 'public, max-age=86400');
+    res.header('Cache-Control', 'private, no-store');
+    res.header('X-Content-Type-Options', 'nosniff');
     return res.send(file.buffer);
   }
 

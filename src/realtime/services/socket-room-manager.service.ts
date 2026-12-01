@@ -158,6 +158,9 @@ export class SocketRoomManagerService {
     if (!isExplicitCustomer && !isExplicitTechnician && (userRoles.includes(UserRole.ADMIN) || userRoles.includes(UserRole.SUPER_ADMIN))) {
       roomsToJoin.push(this.getAdminRoom(user.userId));
       roomsToJoin.push(this.getRoleRoom(UserRole.ADMIN));
+      if (userRoles.includes(UserRole.SUPER_ADMIN)) {
+        roomsToJoin.push(this.getRoleRoom(UserRole.SUPER_ADMIN));
+      }
       roomsToJoin.push('d2c:admin');
     }
 
@@ -219,6 +222,22 @@ export class SocketRoomManagerService {
     // offers reach them through their personal technician/user rooms.
     const access = await resolveBookingAccess(this.prisma, user as any, bookingId);
     return access !== null;
+  }
+
+  async getTechnicianProfileId(userId: string): Promise<string | null> {
+    const cacheKey = `auth:socket:tech_profile:${userId}`;
+    if (this.redisService?.isReady()) {
+      const cached = await this.redisService.get(cacheKey);
+      if (cached) return cached;
+    }
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (profile?.id && this.redisService?.isReady()) {
+      await this.redisService.set(cacheKey, profile.id, 120);
+    }
+    return profile?.id ?? null;
   }
 
   /**

@@ -326,8 +326,13 @@ export class WasabiStorageProvider implements StorageProvider {
         new HeadObjectCommand({ Bucket: this.bucket, Key: objectKey }),
       );
       return true;
-    } catch {
-      return false;
+    } catch (err: any) {
+      const status = err?.$metadata?.httpStatusCode;
+      const name = err?.name || err?.Code || '';
+      if ((status === 404 || name === 'NotFound' || name === 'NoSuchKey') && name !== 'NoSuchBucket') {
+        return false;
+      }
+      throw err;
     }
   }
 }

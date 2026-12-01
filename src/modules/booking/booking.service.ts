@@ -6,6 +6,7 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  ServiceUnavailableException,
   HttpException,
   Logger,
   Optional,
@@ -14,6 +15,10 @@ import {
   STORAGE_PROVIDER,
   StorageProvider,
 } from '../../infrastructure/storage/storage.provider';
+import {
+  extractCanonicalKey,
+  resolveStoredMediaUrl,
+} from '../../infrastructure/storage/media-key.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { CancelBookingDto } from './dto/cancel-booking.dto';
@@ -70,14 +75,10 @@ async function formatBookingResponse(
   storageProvider?: StorageProvider,
   isTechnicianView: boolean = false,
 ) {
-  let signedPhoto = booking.technician?.profilePhoto || null;
-  if (signedPhoto && storageProvider && !signedPhoto.startsWith('http')) {
-    try {
-      signedPhoto = await storageProvider.getSignedUrl(signedPhoto);
-    } catch {
-      // Fallback
-    }
-  }
+  const signedPhoto = await resolveStoredMediaUrl(
+    storageProvider,
+    booking.technician?.profilePhoto,
+  );
 
   let signedInvoiceUrl = booking.invoiceUrl || null;
   const isInvoiceEligible = [
@@ -86,25 +87,18 @@ async function formatBookingResponse(
     'COMPLETED',
   ].includes(booking.status);
 
-  if (signedInvoiceUrl) {
-    if (
-      signedInvoiceUrl.includes('/public/uploads/') ||
-      signedInvoiceUrl.startsWith('/public/')
-    ) {
-      signedInvoiceUrl = signInvoicePath(booking.id);
-    } else if (storageProvider && !signedInvoiceUrl.startsWith('http')) {
-      try {
-        signedInvoiceUrl = await storageProvider.getSignedUrl(
-          signedInvoiceUrl,
-          604800,
-        );
-      } catch {
-        signedInvoiceUrl = signInvoicePath(booking.id);
-      }
-    }
-  } else if (isInvoiceEligible) {
+  if (signedInvoiceUrl || isInvoiceEligible) {
     signedInvoiceUrl = signInvoicePath(booking.id);
   }
+
+  const itemTechPhotoCache = new Map<string, string | null>();
+  const resolveItemTechPhoto = async (rawPhoto: string | null | undefined) => {
+    if (!rawPhoto) return null;
+    if (itemTechPhotoCache.has(rawPhoto)) return itemTechPhotoCache.get(rawPhoto) ?? null;
+    const resolved = await resolveStoredMediaUrl(storageProvider, rawPhoto);
+    itemTechPhotoCache.set(rawPhoto, resolved);
+    return resolved;
+  };
 
   const isServiceFinished = [
     'SERVICE_COMPLETED',
@@ -144,7 +138,7 @@ async function formatBookingResponse(
       latitude: booking.serviceLatitude ?? null,
       longitude: booking.serviceLongitude ?? null,
     },
-    items: (booking.items || []).map((item: any) => ({
+    items: await Promise.all((booking.items || []).map(async (item: any) => ({
       id: item.id,
       serviceId: item.serviceId,
       title: item.serviceTitleSnapshot,
@@ -171,7 +165,7 @@ async function formatBookingResponse(
                   item.technician.user?.phone ||
                   null
                 : null,
-            profilePhoto: item.technician.profilePhoto,
+            profilePhoto: await resolveItemTechPhoto(item.technician.profilePhoto),
             rating: item.technician.rating,
           }
         : null,
@@ -181,7 +175,7 @@ async function formatBookingResponse(
       completedAt: item.completedAt ?? null,
       cancelledAt: item.cancelledAt ?? null,
       cancellationReason: item.cancellationReason ?? null,
-    })),
+    }))),
     serviceImage: booking.items?.[0]?.service?.image ?? null,
     categoryImage: booking.items?.[0]?.service?.Category?.image ?? null,
     categorySlug: booking.items?.[0]?.service?.Category?.slug ?? null,
@@ -204,23 +198,37 @@ async function formatBookingResponse(
           experience: booking.technician.experienceYears
             ? `${booking.technician.experienceYears} yrs exp`
             : '3+ yrs exp',
-          completedJobs: booking.technician.totalRatings || 42,
+          completedJobs: booking.technician.totalRatings ?? 0,
         }
       : null,
     engineer: booking.technician
-      ? {
-          id: booking.technician.id,
-          name: booking.technician.fullName || 'Technician',
-          photo: signedPhoto,
-          profilePhoto: signedPhoto,
-          phone: technicianPhone,
-          rating: booking.technician.rating
-            ? String(booking.technician.rating)
-            : '4.9',
-          completedJobs: booking.technician.totalRatings || 42,
-          distance: '2.5 km',
-          isTopRated: true,
-        }
+      ? (() => {
+          const distKm =
+            typeof booking.technician.latitude === 'number' &&
+            typeof booking.technician.longitude === 'number' &&
+            typeof booking.serviceLatitude === 'number' &&
+            typeof booking.serviceLongitude === 'number'
+              ? calculateHaversineDistanceKm(
+                  booking.technician.latitude,
+                  booking.technician.longitude,
+                  booking.serviceLatitude,
+                  booking.serviceLongitude,
+                )
+              : null;
+          return {
+            id: booking.technician.id,
+            name: booking.technician.fullName || 'Technician',
+            photo: signedPhoto,
+            profilePhoto: signedPhoto,
+            phone: technicianPhone,
+            rating: booking.technician.rating
+              ? String(booking.technician.rating)
+              : '4.9',
+            completedJobs: booking.technician.totalRatings ?? 0,
+            distance: distKm !== null ? `${distKm.toFixed(1)} km` : null,
+            isTopRated: Number(booking.technician.rating || 0) >= 4.7,
+          };
+        })()
       : null,
     otp: isTechnicianView ? null : (booking.otp ?? null),
     happyCode:
@@ -720,6 +728,9 @@ export class BookingService {
         this.redis.del(`booking:customer:${customerId}:all`),
         this.redis.del(`booking:customer:${customerId}:upcoming`),
         this.redis.del(`booking:customer:${customerId}:completed`),
+        typeof (this.redis as any).delByPattern === 'function'
+          ? (this.redis as any).delByPattern(`booking:customer:${customerId}:detail:*`)
+          : Promise.resolve(),
       ]);
     } catch {
       // Non-critical
@@ -829,6 +840,16 @@ export class BookingService {
   // ─── Get Booking By ID ──────────────────────────────────────────────────────
 
   async getBookingById(customerId: string, bookingId: string) {
+    const customerCacheKey = `booking:customer:${customerId}:detail:${bookingId}`;
+    try {
+      const cached = await this.redis.get(customerCacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch {
+      // Redis read fallback
+    }
+
     let booking = await this.prisma.booking.findFirst({
       where: {
         OR: [
@@ -895,7 +916,7 @@ export class BookingService {
       this.storageProvider,
       isTechnicianCaller,
     );
-    return {
+    const result = {
       ...formatted,
       statusHistory: booking.statusHistory.map((h: any) => ({
         fromStatus: h.fromStatus,
@@ -904,6 +925,17 @@ export class BookingService {
         createdAt: h.createdAt,
       })),
     };
+
+    if (!isTechnicianCaller) {
+      this.redis.set(customerCacheKey, JSON.stringify(result), 30).catch(() => {});
+      if (booking.id !== bookingId) {
+        this.redis
+          .set(`booking:customer:${customerId}:detail:${booking.id}`, JSON.stringify(result), 30)
+          .catch(() => {});
+      }
+    }
+
+    return result;
   }
 
   // ─── Cancel Booking ─────────────────────────────────────────────────────────
@@ -1006,19 +1038,25 @@ export class BookingService {
       this.storageProvider,
     );
 
-    // Emit real-time cancellation event after DB transaction commits
+    // Emit real-time cancellation + status_changed events after DB transaction commits
+    const cancelPayload = {
+      bookingId,
+      bookingNumber: booking.bookingNumber,
+      customerId: booking.customerId,
+      technicianId: booking.technicianId,
+      status: 'CANCELLED',
+      previousStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    this.realtimeService.emitBookingEvent(
+      bookingId,
+      REALTIME_EVENTS.BOOKING.STATUS_CHANGED,
+      cancelPayload,
+    );
     this.realtimeService.emitBookingEvent(
       bookingId,
       REALTIME_EVENTS.BOOKING.CANCELLED,
-      {
-        bookingId,
-        bookingNumber: booking.bookingNumber,
-        customerId: booking.customerId,
-        technicianId: booking.technicianId,
-        status: 'CANCELLED',
-        previousStatus,
-        updatedAt: new Date().toISOString(),
-      },
+      cancelPayload,
     );
 
     // Technicians still holding the request (searching phase) are not in the
@@ -1137,6 +1175,44 @@ export class BookingService {
    *     or an admin.
    * Invoices are never generated for bookings whose service is not finished.
    */
+  async getSignedInvoiceLink(user: any, bookingIdOrNumber: string) {
+    const userId = user?.userId || user?.sub || user?.id;
+    const booking = await this.prisma.booking.findFirst({
+      where: {
+        OR: [{ id: bookingIdOrNumber }, { bookingNumber: bookingIdOrNumber }],
+      },
+      select: { id: true, status: true, invoiceNumber: true, invoiceUrl: true },
+    });
+
+    if (!booking) {
+      throw new NotFoundException('Booking not found');
+    }
+
+    const access = await resolveBookingAccess(
+      this.prisma,
+      { userId, role: user?.role, roles: user?.roles },
+      booking.id,
+    );
+    if (!access) {
+      throw new ForbiddenException('Not authorized to access this invoice');
+    }
+
+    const invoiceEligible = [
+      'SERVICE_COMPLETED',
+      'PAYMENT_PENDING',
+      'COMPLETED',
+    ].includes(booking.status as string);
+    if (!invoiceEligible && !booking.invoiceUrl) {
+      throw new NotFoundException('Invoice is not available for this booking yet.');
+    }
+
+    return {
+      bookingId: booking.id,
+      invoiceNumber: booking.invoiceNumber,
+      invoiceUrl: signInvoicePath(booking.id),
+    };
+  }
+
   async streamInvoice(
     bookingIdOrNumber: string,
     res: any,
@@ -1191,20 +1267,71 @@ export class BookingService {
     let invoiceNumber = booking.invoiceNumber;
     let invoiceUrl = booking.invoiceUrl;
 
-    // If invoice not yet generated, generate it now
+    // Generate invoice once if never created yet
     if (!invoiceUrl || !invoiceNumber) {
-      try {
-        const generated = await this.invoiceService.generateAndUploadInvoice(booking.id);
-        invoiceNumber = generated.invoiceNumber;
-        invoiceUrl = generated.invoiceUrl;
-      } catch (err: any) {
-        this.logger.error(`Error generating invoice on-demand for ${booking.id}: ${err.message}`);
-      }
+      const generated = await this.invoiceService.generateAndUploadInvoice(booking.id);
+      invoiceNumber = generated.invoiceNumber;
+      invoiceUrl = generated.invoiceUrl;
+      // Reload stored key in Booking
+      const fresh = await this.prisma.booking.findUnique({
+        where: { id: booking.id },
+        select: { invoiceUrl: true, invoiceNumber: true },
+      });
+      if (fresh?.invoiceUrl) invoiceUrl = fresh.invoiceUrl;
+      if (fresh?.invoiceNumber) invoiceNumber = fresh.invoiceNumber;
     }
 
     const filename = `${invoiceNumber || 'INV-' + booking.bookingNumber}.pdf`;
+    const sendInvoiceHeaders = (size?: number) => {
+      const headers: Record<string, string | number> = {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (typeof size === 'number' && Number.isFinite(size)) {
+        headers['Content-Length'] = size;
+      }
+      res.raw.writeHead(200, headers);
+    };
 
-    // 1. Check local filesystem candidate paths
+    const candidateKeys = [
+      extractCanonicalKey(invoiceUrl),
+      invoiceNumber ? `invoices/${booking.id}/${invoiceNumber}.pdf` : null,
+      `invoices/${booking.id}/INV-${booking.bookingNumber}.pdf`,
+    ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+
+    // 1. Authoritative destination-first read via StorageProvider (S3 -> legacy local fallback on 404 inside provider)
+    if (this.storageProvider) {
+      for (const key of candidateKeys) {
+        try {
+          if (typeof this.storageProvider.getObjectStream === 'function') {
+            const objStream = await this.storageProvider.getObjectStream(key);
+            if (objStream?.stream) {
+              sendInvoiceHeaders(objStream.contentLength);
+              return objStream.stream.pipe(res.raw);
+            }
+          } else if (typeof this.storageProvider.getObjectBuffer === 'function') {
+            const buf = await this.storageProvider.getObjectBuffer(key);
+            if (buf) {
+              sendInvoiceHeaders(buf.length);
+              return res.raw.end(buf);
+            }
+          }
+        } catch (storageErr: any) {
+          this.logger.error(
+            `Storage error streaming invoice ${booking.id} (key=${key}): ${storageErr?.message}`,
+          );
+          throw new ServiceUnavailableException(
+            'Invoice storage is temporarily unavailable. Please try again shortly.',
+          );
+        }
+      }
+    }
+
+    // 2. Direct local disk check (for providers without getObjectBuffer/getObjectStream)
     const candidatePaths = [
       invoiceNumber ? join(process.cwd(), 'public', 'uploads', 'invoices', booking.id, `${invoiceNumber}.pdf`) : null,
       join(process.cwd(), 'public', 'uploads', 'invoices', booking.id, `INV-${booking.bookingNumber}.pdf`),
@@ -1216,36 +1343,9 @@ export class BookingService {
     for (const localPath of candidatePaths) {
       if (existsSync(localPath)) {
         const stat = statSync(localPath);
-        res.raw.writeHead(200, {
-          'Content-Type': 'application/pdf',
-          'Content-Length': stat.size,
-          'Content-Disposition': `attachment; filename="${filename}"`,
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-          'Cache-Control': 'private, no-store',
-        });
+        sendInvoiceHeaders(stat.size);
         return createReadStream(localPath).pipe(res.raw);
       }
-    }
-
-    // 2. Fallback: Regenerate PDF directly if file was missing on disk
-    try {
-      const generated = await this.invoiceService.generateAndUploadInvoice(booking.id);
-      const regenPath = join(process.cwd(), 'public', 'uploads', 'invoices', booking.id, `${generated.invoiceNumber}.pdf`);
-      if (existsSync(regenPath)) {
-        const stat = statSync(regenPath);
-        res.raw.writeHead(200, {
-          'Content-Type': 'application/pdf',
-          'Content-Length': stat.size,
-          'Content-Disposition': `attachment; filename="${generated.invoiceNumber}.pdf"`,
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-          'Cache-Control': 'private, no-store',
-        });
-        return createReadStream(regenPath).pipe(res.raw);
-      }
-    } catch (err: any) {
-      this.logger.error(`Failed to regenerate invoice on-demand: ${err.message}`);
     }
 
     throw new NotFoundException('Tax invoice document could not be retrieved.');

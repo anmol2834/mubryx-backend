@@ -129,6 +129,18 @@ export class BookingController {
   }
 
   /**
+   * GET /bookings/:id/invoice-url
+   * Authenticated endpoint to obtain/refresh a short-lived signed invoice download link.
+   */
+  @Get(':id/invoice-url')
+  async getInvoiceDownloadUrl(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+  ) {
+    return this.bookingService.getSignedInvoiceLink(user, id);
+  }
+
+  /**
    * POST /bookings/:id/cancel
    * Cancel an eligible booking. Allowed statuses: PENDING_MATCHING, TECHNICIAN_SEARCHING, TECHNICIAN_ASSIGNED.
    */

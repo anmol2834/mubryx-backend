@@ -33,6 +33,18 @@ export default () => ({
   },
   storage: {
     provider: process.env['STORAGE_PROVIDER'] ?? 'mock',
+    s3: {
+      region: process.env['AWS_REGION'],
+      bucket: process.env['AWS_S3_BUCKET_NAME'],
+      endpoint: process.env['AWS_S3_ENDPOINT'],
+      forcePathStyle: process.env['AWS_S3_FORCE_PATH_STYLE'] === 'true',
+      healthcheckKey: process.env['AWS_S3_HEALTHCHECK_KEY'] || '.health-check',
+    },
+    legacy: {
+      localFallback: process.env['STORAGE_LEGACY_LOCAL_FALLBACK'] !== 'false',
+      localUploadRoots: process.env['STORAGE_LEGACY_LOCAL_ROOTS'] || '',
+      wasabiFallback: process.env['STORAGE_LEGACY_WASABI_FALLBACK'] === 'true',
+    },
     wasabi: {
       endpoint: process.env['WASABI_ENDPOINT'],
       region: process.env['WASABI_REGION'],

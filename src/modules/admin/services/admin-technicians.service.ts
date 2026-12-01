@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ServiceUnavailableException,
   Inject,
   Logger,
 } from '@nestjs/common';
@@ -16,6 +17,7 @@ import {
   STORAGE_PROVIDER,
   StorageProvider,
 } from '../../../infrastructure/storage/storage.provider';
+import { resolveStoredMediaUrl } from '../../../infrastructure/storage/media-key.util';
 import { AuditLogService } from './audit-log.service';
 import { AdminTechniciansQueryDto, AdminDocumentsQueryDto } from '../dto/admin-query.dto';
 import { AdminUpdateTechnicianStatusDto } from '../dto/update-technician-status.dto';
@@ -97,18 +99,11 @@ export class AdminTechniciansService {
 
     const mappedItems = await Promise.all(
       items.map(async (t) => {
-        let signedPhoto = t.profilePhoto;
-        if (signedPhoto) {
-          if (signedPhoto.startsWith('mock://')) {
-            signedPhoto = null;
-          } else if (signedPhoto.includes('wasabisys.com')) {
-            const parts = signedPhoto.split('mubryx-technician-private/');
-            const objKey = parts.length > 1 ? parts[1] : signedPhoto;
-            try {
-              signedPhoto = await this.storageProvider.getSignedUrl(objKey, 7200);
-            } catch {}
-          }
-        }
+        const signedPhoto = await resolveStoredMediaUrl(
+          this.storageProvider,
+          t.profilePhoto,
+          7200,
+        );
         return {
           ...t,
           profilePhoto: signedPhoto,
@@ -214,18 +209,11 @@ export class AdminTechniciansService {
     );
 
     // Profile photo signed URL
-    let signedProfilePhoto = technician.profilePhoto;
-    if (signedProfilePhoto) {
-      if (signedProfilePhoto.startsWith('mock://')) {
-        signedProfilePhoto = null;
-      } else if (signedProfilePhoto.includes('wasabisys.com')) {
-        const parts = signedProfilePhoto.split('mubryx-technician-private/');
-        const objKey = parts.length > 1 ? parts[1] : signedProfilePhoto;
-        try {
-          signedProfilePhoto = await this.storageProvider.getSignedUrl(objKey, 7200);
-        } catch {}
-      }
-    }
+    const signedProfilePhoto = await resolveStoredMediaUrl(
+      this.storageProvider,
+      technician.profilePhoto,
+      7200,
+    );
 
     // Job progress metrics using valid BookingStatus enum values
     const totalBookingsCount = await this.prisma.booking.count({ where: { technicianId: id } });
@@ -576,7 +564,28 @@ export class AdminTechniciansService {
     const cleanKey = doc.objectKey.replace(/^\/+/, '').replace(/^public\//, '').replace(/^uploads\//, '');
     const filename = cleanKey.split('/').pop() || `${doc.type}.jpg`;
 
-    // 1. Check local mirror paths
+    // 1. Authoritative destination-first storage retrieval (S3 -> local/legacy fallback on 404 inside provider)
+    if (this.storageProvider && typeof this.storageProvider.getObjectBuffer === 'function') {
+      try {
+        const storageBuffer = await this.storageProvider.getObjectBuffer(doc.objectKey);
+        if (storageBuffer) {
+          return {
+            buffer: storageBuffer,
+            mimeType: doc.mimeType || 'image/jpeg',
+            filename,
+          };
+        }
+      } catch (err: any) {
+        this.logger.error(
+          `Storage provider error retrieving document ${doc.id} (${doc.objectKey}): ${err?.message}`,
+        );
+        throw new ServiceUnavailableException(
+          `Document storage temporarily unavailable: ${err?.message || 'Storage read failure'}`,
+        );
+      }
+    }
+
+    // 2. Fallback local mirror check only when provider has no getObjectBuffer implementation (e.g. unit mock)
     const candidatePaths = [
       join(process.cwd(), 'public', 'uploads', cleanKey),
       join(process.cwd(), 'public', 'uploads', doc.objectKey),
@@ -585,74 +594,17 @@ export class AdminTechniciansService {
 
     for (const filePath of candidatePaths) {
       if (existsSync(filePath)) {
-        try {
-          const buffer = readFileSync(filePath);
-          return {
-            buffer,
-            mimeType: doc.mimeType || 'image/jpeg',
-            filename,
-          };
-        } catch (err: any) {
-          this.logger.warn(`Could not read local file ${filePath}: ${err?.message}`);
-        }
+        const buffer = readFileSync(filePath);
+        return {
+          buffer,
+          mimeType: doc.mimeType || 'image/jpeg',
+          filename,
+        };
       }
     }
 
-    // 2. Fallback to storage provider buffer retrieval (Wasabi S3)
-    if (this.storageProvider && typeof this.storageProvider.getObjectBuffer === 'function') {
-      try {
-        const s3Buffer = await this.storageProvider.getObjectBuffer(doc.objectKey);
-        if (s3Buffer) {
-          return {
-            buffer: s3Buffer,
-            mimeType: doc.mimeType || 'image/jpeg',
-            filename,
-          };
-        }
-      } catch (err: any) {
-        this.logger.warn(`Storage provider getObjectBuffer failed for ${doc.objectKey}: ${err?.message}`);
-      }
-    }
-
-    // 3. Fallback to generated high-contrast SVG verification certificate
-    const techName = doc.technician?.fullName || doc.technician?.user?.name || 'Mubryx Technician';
-    const docType = doc.type.replace(/_/g, ' ');
-    const status = doc.status || 'VERIFIED';
-    const dateStr = new Date(doc.createdAt).toLocaleDateString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-
-    const svg = `
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420" fill="none">
-  <rect width="640" height="420" rx="16" fill="#090D16"/>
-  <rect x="2" y="2" width="636" height="416" rx="14" stroke="#1E293B" stroke-width="2"/>
-  <rect x="32" y="32" width="576" height="64" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1"/>
-  <text x="52" y="62" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#38BDF8" letter-spacing="1">MSMQ TECHNOLOGIES PVT. LTD. • COMPLIANCE REPOSITORY</text>
-  <text x="52" y="82" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" fill="#94A3B8">OFFICIAL TECHNICIAN COMPLIANCE SCAN • AUDIT LOG PRESERVED</text>
-  <rect x="32" y="112" width="576" height="276" rx="12" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
-  <circle cx="84" cy="172" r="32" fill="#0284C7" fill-opacity="0.15" stroke="#0284C7" stroke-width="1.5"/>
-  <text x="84" y="180" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="22" font-weight="800" fill="#38BDF8" text-anchor="middle">✓</text>
-  <text x="136" y="162" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="700" fill="#FFFFFF">${techName}</text>
-  <text x="136" y="186" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="600" fill="#38BDF8">${docType} COMPLIANCE SCAN</text>
-  <line x1="52" y1="228" x2="588" y2="228" stroke="#1E293B" stroke-width="1"/>
-  <text x="52" y="260" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" fill="#64748B">DOCUMENT RECORD ID</text>
-  <text x="52" y="280" font-family="monospace" font-size="12" font-weight="600" fill="#F1F5F9">${doc.id}</text>
-  <text x="340" y="260" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" fill="#64748B">UPLOAD TIMESTAMP</text>
-  <text x="340" y="280" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="600" fill="#F1F5F9">${dateStr}</text>
-  <text x="52" y="320" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" fill="#64748B">STORAGE KEY / HASH</text>
-  <text x="52" y="338" font-family="monospace" font-size="11" fill="#94A3B8">${cleanKey}</text>
-  <rect x="52" y="358" width="108" height="24" rx="6" fill="#065F46" fill-opacity="0.3" stroke="#059669" stroke-width="1"/>
-  <text x="106" y="374" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" font-weight="700" fill="#34D399" text-anchor="middle">${status}</text>
-  <text x="175" y="374" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" fill="#64748B">Authentic KYC record verified in database</text>
-</svg>`.trim();
-
-    return {
-      buffer: Buffer.from(svg),
-      mimeType: 'image/svg+xml',
-      filename: `${doc.type}_compliance.svg`,
-    };
+    // Never return an HTTP 200 synthetic SVG placeholder for missing KYC documents
+    throw new NotFoundException(`Document file not found for record "${doc.id}"`);
   }
 
   async getDocuments(query: AdminDocumentsQueryDto, forceRefresh = false) {

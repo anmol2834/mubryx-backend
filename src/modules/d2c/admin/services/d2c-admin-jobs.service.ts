@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -10,6 +11,14 @@ import {
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { RealtimeService } from '../../../../realtime/services/realtime.service';
 import { RedisService } from '../../../../infrastructure/redis/redis.service';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../../../infrastructure/storage/storage.provider';
+import {
+  extractCanonicalKey,
+  resolveStoredMediaUrl,
+} from '../../../../infrastructure/storage/media-key.util';
 import { NotificationsService } from '../../../notifications/notifications.service';
 import {
   D2cApprovalRequestType,
@@ -126,7 +135,70 @@ export class D2cAdminJobsService {
     private readonly realtimeService: RealtimeService,
     @Optional() private readonly redis?: RedisService,
     @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional()
+    @Inject(STORAGE_PROVIDER)
+    private readonly storageProvider?: StorageProvider,
   ) {}
+
+  private async resolveJobMediaUrls<T extends Record<string, any>>(
+    job: T,
+  ): Promise<T> {
+    const [documents, evidences] = await Promise.all([
+      Array.isArray(job.documents)
+        ? Promise.all(
+            job.documents.map(async (doc) => ({
+              ...doc,
+              fileUrl:
+                (await resolveStoredMediaUrl(
+                  this.storageProvider,
+                  doc.objectKey || doc.fileUrl,
+                  7200,
+                )) || doc.fileUrl,
+            })),
+          )
+        : Promise.resolve(job.documents),
+      Array.isArray(job.evidences)
+        ? Promise.all(
+            job.evidences.map(async (ev) => ({
+              ...ev,
+              fileUrl:
+                (await resolveStoredMediaUrl(
+                  this.storageProvider,
+                  ev.objectKey || ev.fileUrl,
+                  7200,
+                )) || ev.fileUrl,
+            })),
+          )
+        : Promise.resolve(job.evidences),
+    ]);
+
+    return {
+      ...job,
+      ...(documents !== undefined ? { documents } : {}),
+      ...(evidences !== undefined ? { evidences } : {}),
+    };
+  }
+
+  private async resolveD2cTechnicianUrls<
+    T extends {
+      profilePhotoUrl?: string | null;
+      aadhaarPhotoUrl?: string | null;
+      drivingLicenseUrl?: string | null;
+    },
+  >(tech: T): Promise<T> {
+    const [profilePhotoUrl, aadhaarPhotoUrl, drivingLicenseUrl] = await Promise.all([
+      resolveStoredMediaUrl(this.storageProvider, tech.profilePhotoUrl, 7200),
+      resolveStoredMediaUrl(this.storageProvider, tech.aadhaarPhotoUrl, 7200),
+      resolveStoredMediaUrl(this.storageProvider, tech.drivingLicenseUrl, 7200),
+    ]);
+
+    return {
+      ...tech,
+      profilePhotoUrl,
+      aadhaarPhotoUrl,
+      drivingLicenseUrl,
+    };
+  }
 
   /**
    * Enterprise Cache Invalidation:
@@ -596,7 +668,7 @@ export class D2cAdminJobsService {
 
     return {
       success: true,
-      data: job,
+      data: await this.resolveJobMediaUrls(job),
     };
   }
 
@@ -2272,6 +2344,10 @@ export class D2cAdminJobsService {
       }),
     ]);
 
+    const resolvedJobs = await Promise.all(
+      jobs.map((job) => this.resolveJobMediaUrls(job)),
+    );
+
     return {
       success: true,
       meta: {
@@ -2280,7 +2356,7 @@ export class D2cAdminJobsService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      data: jobs,
+      data: resolvedJobs,
     };
   }
 
@@ -2317,6 +2393,7 @@ export class D2cAdminJobsService {
       return {
         filename,
         fileUrl: doc.fileUrl,
+        objectKey: doc.objectKey ?? null,
         mimeType: doc.mimeType,
       };
     }
@@ -2347,6 +2424,7 @@ export class D2cAdminJobsService {
       return {
         filename,
         fileUrl: evidence.fileUrl,
+        objectKey: evidence.objectKey ?? null,
         mimeType: evidence.mimeType,
       };
     }
@@ -2757,6 +2835,10 @@ export class D2cAdminJobsService {
 
     const m = techMetricsRows && techMetricsRows[0] ? techMetricsRows[0] : {};
 
+    const resolvedTechnicians = await Promise.all(
+      technicians.map((tech) => this.resolveD2cTechnicianUrls(tech)),
+    );
+
     return {
       success: true,
       meta: {
@@ -2773,7 +2855,7 @@ export class D2cAdminJobsService {
         suspendedCount: Number(m.suspended_count) || 0,
         onlineCount: Number(m.online_count) || 0,
       },
-      data: technicians,
+      data: resolvedTechnicians,
     };
   }
 
@@ -2804,7 +2886,57 @@ export class D2cAdminJobsService {
       throw new NotFoundException(`D2C Technician "${id}" not found.`);
     }
 
-    return tech;
+    return this.resolveD2cTechnicianUrls(tech);
+  }
+
+  async getTechnicianKycDocumentMeta(
+    id: string,
+    docType: string,
+  ): Promise<{ objectKey: string | null; rawRef: string; filename: string }> {
+    const normalized = (docType || '').trim().toLowerCase();
+    const fieldMap: Record<string, 'profilePhotoUrl' | 'aadhaarPhotoUrl' | 'drivingLicenseUrl'> = {
+      profile: 'profilePhotoUrl',
+      profilephoto: 'profilePhotoUrl',
+      aadhaar: 'aadhaarPhotoUrl',
+      license: 'drivingLicenseUrl',
+      drivinglicense: 'drivingLicenseUrl',
+    };
+    const field = fieldMap[normalized];
+    if (!field) {
+      throw new BadRequestException(
+        `Unsupported KYC document type "${docType}". Expected profile, aadhaar, or license.`,
+      );
+    }
+
+    const tech = await this.prisma.d2cTechnicianProfile.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        fullName: true,
+        profilePhotoUrl: true,
+        aadhaarPhotoUrl: true,
+        drivingLicenseUrl: true,
+      },
+    });
+
+    if (!tech) {
+      throw new NotFoundException(`D2C Technician "${id}" not found.`);
+    }
+
+    const rawRef = tech[field];
+    if (!rawRef) {
+      throw new NotFoundException(`D2C Technician "${id}" has no ${normalized} document on file.`);
+    }
+
+    const objectKey = extractCanonicalKey(rawRef);
+    const ext = (objectKey || rawRef).split('?')[0].split('.').pop()?.toLowerCase() || 'jpg';
+    const filename = formatStandardDocumentFilename(tech.fullName || id, normalized, ext);
+
+    return {
+      objectKey,
+      rawRef,
+      filename,
+    };
   }
 
   /**

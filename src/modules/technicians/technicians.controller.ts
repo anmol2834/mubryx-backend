@@ -233,6 +233,43 @@ export class TechniciansController {
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
+  @Post('profile/photo')
+  @ApiOperation({ summary: 'Self-service update for technician profile picture' })
+  async updateOwnProfilePhoto(
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const userId = getUserIdFromUser(user);
+
+    if (!req.isMultipart || !req.isMultipart()) {
+      throw new BadRequestException('Request must be multipart/form-data');
+    }
+
+    try {
+      const data = await req.file();
+      if (!data) {
+        throw new BadRequestException('No photo file was uploaded');
+      }
+
+      const buffer = await data.toBuffer();
+      return await this.techniciansService.uploadProfilePhoto(
+        userId,
+        {
+          buffer,
+          filename: data.filename,
+          mimetype: data.mimetype,
+        },
+        { allowSelfServiceUpdate: true },
+      );
+    } catch (err: any) {
+      console.error(`[UpdateProfilePhoto Error] User: ${userId}`, err);
+      if (err instanceof HttpException) throw err;
+      throw new BadRequestException(`Profile photo update failed: ${err?.message || 'Unknown error'}`);
+    }
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @Put('onboarding/skills')
   @ApiOperation({ summary: 'Update selected skills (services)' })
   async updateSkills(@CurrentUser() user: any, @Body() dto: UpdateSkillsDto) {

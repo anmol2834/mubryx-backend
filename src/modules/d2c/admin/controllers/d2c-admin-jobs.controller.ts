@@ -5,6 +5,9 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Inject,
+  NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -20,7 +23,15 @@ import {
 } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 import { createReadStream, existsSync, statSync } from 'fs';
-import { join } from 'path';
+import { extname } from 'path';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../../../infrastructure/storage/storage.provider';
+import {
+  extractCanonicalKey,
+  resolveSafeLocalUploadPath,
+} from '../../../../infrastructure/storage/media-key.util';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../../common/guards/roles.guard';
 import { Roles } from '../../../../common/decorators/roles.decorator';
@@ -58,7 +69,12 @@ function getAdminId(user: any): string {
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @Controller('d2c/admin')
 export class D2cAdminJobsController {
-  constructor(private readonly adminJobsService: D2cAdminJobsService) {}
+  constructor(
+    private readonly adminJobsService: D2cAdminJobsService,
+    @Optional()
+    @Inject(STORAGE_PROVIDER)
+    private readonly storageProvider?: StorageProvider,
+  ) {}
 
   // ─── 1. Inquiries & Job Management ────────────────────────────────────────
 
@@ -328,55 +344,38 @@ export class D2cAdminJobsController {
     reply.header('Content-Disposition', `attachment; filename="${meta.filename}"`);
     reply.header('Content-Type', meta.mimeType || 'application/octet-stream');
     reply.header('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length');
-    reply.header('Access-Control-Allow-Origin', '*');
+    reply.header('Cache-Control', 'private, no-store');
 
-    // If local relative upload path
-    if (!meta.fileUrl.startsWith('http://') && !meta.fileUrl.startsWith('https://')) {
-      const marker = '/public/uploads/';
-      const idx = meta.fileUrl.indexOf(marker);
-      const subPath = idx !== -1 ? meta.fileUrl.substring(idx + marker.length) : meta.fileUrl;
-      const cleanSub = subPath.replace(/\.\./g, '');
-      const fullDiskPath = join(process.cwd(), 'public', 'uploads', cleanSub);
+    const objectKey = extractCanonicalKey(meta.objectKey || meta.fileUrl);
+    if (objectKey) {
+      if (this.storageProvider?.getObjectStream) {
+        const obj = await this.storageProvider.getObjectStream(objectKey);
+        if (obj) {
+          if (obj.contentType) {
+            reply.header('Content-Type', meta.mimeType || obj.contentType);
+          }
+          if (typeof obj.contentLength === 'number') {
+            reply.header('Content-Length', obj.contentLength);
+          }
+          return reply.send(obj.stream);
+        }
+      } else if (this.storageProvider?.getObjectBuffer) {
+        const buf = await this.storageProvider.getObjectBuffer(objectKey);
+        if (buf) {
+          reply.header('Content-Length', buf.length);
+          return reply.send(buf);
+        }
+      }
 
-      if (existsSync(fullDiskPath)) {
+      const fullDiskPath = resolveSafeLocalUploadPath(objectKey);
+      if (fullDiskPath && existsSync(fullDiskPath)) {
         const stat = statSync(fullDiskPath);
         reply.header('Content-Length', stat.size);
         return reply.send(createReadStream(fullDiskPath));
       }
-
-      // If missing on local disk, pull from live production mirror
-      try {
-        const remoteUrl = `https://api.mubryx.com/public/uploads/${cleanSub}`;
-        const remoteRes = await fetch(remoteUrl);
-        if (remoteRes.ok) {
-          const buffer = Buffer.from(await remoteRes.arrayBuffer());
-          reply.header('Content-Length', buffer.length);
-          return reply.send(buffer);
-        }
-      } catch {
-        // Fallback to redirect
-      }
-
-      return reply.redirect(meta.fileUrl);
     }
 
-    if (meta.fileUrl.startsWith('http://') || meta.fileUrl.startsWith('https://')) {
-      // Stream remote S3/Wasabi file to preserve Content-Disposition header
-      try {
-        const fetchRes = await fetch(meta.fileUrl);
-        if (!fetchRes.ok) {
-          return reply.status(fetchRes.status).send('Failed to fetch document from storage.');
-        }
-        const buffer = await fetchRes.arrayBuffer();
-        const buf = Buffer.from(buffer);
-        reply.header('Content-Length', buf.length);
-        return reply.send(buf);
-      } catch {
-        return reply.redirect(meta.fileUrl);
-      }
-    } else {
-      return reply.redirect(meta.fileUrl);
-    }
+    throw new NotFoundException(`Document file "${meta.filename}" is unavailable in storage.`);
   }
 
   // ─── 6. Immutable Audit Trail ─────────────────────────────────────────────
@@ -405,6 +404,58 @@ export class D2cAdminJobsController {
   @ApiResponse({ status: 200, description: 'Technician profile retrieved' })
   async getTechnicianById(@Param('id') id: string) {
     return this.adminJobsService.getTechnicianById(id);
+  }
+
+  @Get('technicians/:id/documents/:docType/file')
+  @ApiOperation({ summary: 'Stream a D2C technician KYC/profile image directly from storage' })
+  async getTechnicianKycFile(
+    @Param('id') id: string,
+    @Param('docType') docType: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const meta = await this.adminJobsService.getTechnicianKycDocumentMeta(id, docType);
+    const ext = extname(meta.filename).toLowerCase();
+    const contentType =
+      ext === '.pdf'
+        ? 'application/pdf'
+        : ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+
+    reply.header('Content-Type', contentType);
+    reply.header('Content-Disposition', `inline; filename="${meta.filename}"`);
+    reply.header('Cache-Control', 'private, no-store');
+
+    const key = meta.objectKey || extractCanonicalKey(meta.rawRef);
+    if (key) {
+      if (this.storageProvider?.getObjectStream) {
+        const obj = await this.storageProvider.getObjectStream(key);
+        if (obj) {
+          if (obj.contentType) reply.header('Content-Type', obj.contentType);
+          if (typeof obj.contentLength === 'number') {
+            reply.header('Content-Length', obj.contentLength);
+          }
+          return reply.send(obj.stream);
+        }
+      } else if (this.storageProvider?.getObjectBuffer) {
+        const buf = await this.storageProvider.getObjectBuffer(key);
+        if (buf) {
+          reply.header('Content-Length', buf.length);
+          return reply.send(buf);
+        }
+      }
+
+      const diskPath = resolveSafeLocalUploadPath(key);
+      if (diskPath && existsSync(diskPath)) {
+        const stat = statSync(diskPath);
+        reply.header('Content-Length', stat.size);
+        return reply.send(createReadStream(diskPath));
+      }
+    }
+
+    throw new NotFoundException(`KYC file "${meta.filename}" is unavailable in storage.`);
   }
 
   @Patch('technicians/:id/status')

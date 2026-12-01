@@ -146,24 +146,12 @@ async function bootstrap() {
     maxAge: '30d',
   });
 
-  // Register static serving for uploads at /uploads/ and /api/v1/uploads/
+  // Ensure local legacy upload root exists; /uploads/* and /api/v1/uploads/* are served
+  // through D2cPublicFilesController (S3-first + local disk fallback) after uploadsAccessHook.
   const uploadsDir = join(process.cwd(), 'public', 'uploads');
   if (!existsSync(uploadsDir)) {
     mkdirSync(uploadsDir, { recursive: true });
   }
-  await app.register(fastifyStatic as any, {
-    root: uploadsDir,
-    prefix: '/uploads/',
-    decorateReply: false,
-    maxAge: '30d',
-  });
-
-  await app.register(fastifyStatic as any, {
-    root: uploadsDir,
-    prefix: '/api/v1/uploads/',
-    decorateReply: false,
-    maxAge: '30d',
-  });
 
   // Register static serving for images at /images/, /api/images/, and /api/v1/images/
   await app.register(fastifyStatic as any, {
@@ -271,7 +259,15 @@ async function bootstrap() {
 
   const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';
   app.setGlobalPrefix(apiPrefix, {
-    exclude: ['public/(.*)', 'images/(.*)', 'uploads/(.*)'],
+    exclude: [
+      'public/(.*)',
+      'images/(.*)',
+      'uploads/(.*)',
+      'd2c/documents/(.*)',
+      'api/v1/public/(.*)',
+      'api/v1/uploads/(.*)',
+      'api/v1/d2c/documents/(.*)',
+    ],
   });
 
   app.useGlobalPipes(
