@@ -1101,10 +1101,15 @@ export class TechniciansService {
         isOnline: true,
         currentCity: true,
         currentState: true,
+        workforceMode: true,
         skills: { select: { id: true } },
       },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+    if (profile.workforceMode === 'JOB_BASED') {
+      // Dedicated B2B engineers see no retail leads.
+      return { data: [], items: [], nextCursor: null, hasMore: false };
+    }
 
     // If live GPS coordinates are provided in query, update profile only if moved significantly (> ~10 meters)
     if (

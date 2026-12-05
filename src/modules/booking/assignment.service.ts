@@ -62,6 +62,12 @@ export class AssignmentService {
       throw new NotFoundException('Technician profile not found');
     }
 
+    // Mode gate: dedicated job-based engineers cannot claim retail work by ID
+    // (covers stale offers, deep links and the self-healing path below).
+    if ((technician as any).workforceMode === 'JOB_BASED') {
+      throw new NotFoundException('Dispatch offer not found for this service');
+    }
+
     // Resolve dispatch offer: either by bookingItemId or bookingId
     let dispatch = null;
     if (bookingItemIdParam) {

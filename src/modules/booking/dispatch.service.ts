@@ -338,6 +338,9 @@ export class DispatchService {
       where: {
         onboardingStatus: OnboardingStatus.APPROVED,
         isOnline: true,
+        // Job-based (dedicated B2B) engineers never receive retail offers,
+        // including reminder re-dispatch rounds that reuse this query.
+        workforceMode: 'TASK_BASED',
         user: {
           isActive: true,
         },

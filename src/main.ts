@@ -1,45 +1,6 @@
-import dns from 'dns';
+import { installCloudDnsFallback } from './prisma/cloud-dns';
 
-// Ensure resilient DNS resolution across all cellular/hotspot networks for cloud services (Neon DB, FCM, Wasabi)
-try {
-  const originalLookup = dns.lookup;
-  const resolver = new dns.promises.Resolver();
-  resolver.setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
-
-  dns.lookup = function (hostname: any, options: any, callback: any) {
-    if (typeof options === 'function') {
-      callback = options;
-      options = {};
-    }
-    if (
-      hostname &&
-      hostname !== 'localhost' &&
-      hostname !== '127.0.0.1' &&
-      !/^10\./.test(hostname) &&
-      !/^192\.168\./.test(hostname)
-    ) {
-      resolver
-        .resolve4(hostname)
-        .then((addresses) => {
-          if (addresses && addresses.length > 0) {
-            if (options && options.all) {
-              return callback(
-                null,
-                addresses.map((a) => ({ address: a, family: 4 })),
-              );
-            }
-            return callback(null, addresses[0], 4);
-          }
-          return originalLookup(hostname, options, callback);
-        })
-        .catch(() => originalLookup(hostname, options, callback));
-    } else {
-      originalLookup(hostname, options, callback);
-    }
-  } as any;
-} catch {
-  // Graceful fallback
-}
+installCloudDnsFallback();
 
 import { NestFactory } from '@nestjs/core';
 import {
@@ -57,6 +18,8 @@ import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
+import { registerB2bOriginPolicy } from './modules/b2b/b2b-origin.policy';
+import { B2bConfig } from './modules/b2b/b2b.config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ReviewAccountService } from './modules/auth/services/review-account.service';
 import { JwtService } from '@nestjs/jwt';
@@ -256,6 +219,9 @@ async function bootstrap() {
       'baggage',
     ],
   });
+
+  // B2B routes: only exact business-web origins may read/mutate with credentials.
+  registerB2bOriginPolicy(app.getHttpAdapter().getInstance(), app.get(B2bConfig));
 
   const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';
   app.setGlobalPrefix(apiPrefix, {

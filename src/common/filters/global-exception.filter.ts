@@ -72,6 +72,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           details = r['message'] as unknown[];
         } else {
           message = (r['message'] as string) ?? exception.message;
+          // Field-level domain errors, e.g. new BadRequestException({ field, message }).
+          if (typeof r['field'] === 'string') {
+            details = [{ field: r['field'], message }];
+          }
         }
       } else {
         message = exception.message;

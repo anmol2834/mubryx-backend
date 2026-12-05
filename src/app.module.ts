@@ -1,3 +1,5 @@
+import { B2bModule } from './modules/b2b/b2b.module';
+import { B2bAccessGuard } from './modules/b2b/guards/b2b-access.guard';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -54,6 +56,10 @@ import configuration from './config/configuration';
           paths: [
             'req.headers.authorization',
             'req.headers.cookie',
+            // Session cookies issued in responses (B2B HTTP-only session).
+            'res.headers["set-cookie"]',
+            'req.body.challengeToken',
+            'res.body.challengeToken',
             'req.headers["x-refresh-token"]',
             'req.headers["x-access-token"]',
             'req.body.password',
@@ -98,6 +104,7 @@ import configuration from './config/configuration';
     AccountDeletionModule,
     D2cModule,
     CoverageModule,
+    B2bModule,
   ],
   controllers: [AppController],
   providers: [
@@ -106,6 +113,9 @@ import configuration from './config/configuration';
     // unless marked @Public(); @Roles() is enforced everywhere it is declared.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    // B2B surface: exact-origin policy + cookie session for routes marked
+    // @B2bRoute (JwtAuthGuard/RolesGuard defer to it only for those routes).
+    { provide: APP_GUARD, useClass: B2bAccessGuard },
   ],
 })
 export class AppModule {}

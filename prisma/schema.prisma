@@ -161,6 +161,12 @@ model TechnicianProfile {
   isOnline              Boolean                @default(false)
   lastLocationUpdatedAt DateTime?
 
+  /// Operating mode. TASK_BASED = existing retail offers. JOB_BASED = only
+  /// admin-assigned B2B work; excluded from every retail offer path.
+  workforceMode          TechnicianWorkforceMode @default(TASK_BASED)
+  workforceModeVersion   Int                     @default(1)
+  workforceModeChangedAt DateTime?
+
   rating       Float? @default(0.0)
   totalRatings Int    @default(0)
 
@@ -177,8 +183,10 @@ model TechnicianProfile {
   externalAuthorizations ExternalEngineerAuthorization[]
   partRequests           PartRequest[]
   inventoryLocations     InventoryLocation[]
+  b2bAssignments         B2bTechnicianAssignment[]
 
   @@index([onboardingStatus])
+  @@index([workforceMode])
   @@index([isOnline])
   @@index([isOnline, onboardingStatus])
   @@index([currentCity])
@@ -400,9 +408,9 @@ model CartItem {
 }
 
 model CustomerAddress {
-  id              String   @id @default(cuid())
+  id              String  @id @default(cuid())
   customerId      String
-  label           String   @default("Home")
+  label           String  @default("Home")
   completeAddress String
   landmark        String?
   city            String?
@@ -411,19 +419,19 @@ model CustomerAddress {
   latitude        Float?
   longitude       Float?
   placeId         String?
-  provider        String?  @default("GOOGLE")
-  isDefault       Boolean  @default(false)
+  provider        String? @default("GOOGLE")
+  isDefault       Boolean @default(false)
 
   // Authoritative Coverage Snapshot (Phase A/B)
-  addressVersion                Int                           @default(1)
-  verifiedPostalCode            String?                       @db.VarChar(10)
-  verifiedCityId                String?
-  serviceabilityStatus          ServiceabilityStatus?
-  resolutionProvenance          CoverageResolutionProvenance?
-  lastResolvedAt                DateTime?
+  addressVersion       Int                           @default(1)
+  verifiedPostalCode   String?                       @db.VarChar(10)
+  verifiedCityId       String?
+  serviceabilityStatus ServiceabilityStatus?
+  resolutionProvenance CoverageResolutionProvenance?
+  lastResolvedAt       DateTime?
 
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   customer User      @relation(fields: [customerId], references: [id], onDelete: Cascade)
   bookings Booking[]
@@ -536,11 +544,11 @@ model Booking {
   happyCode   String?
 
   // Authoritative Coverage Snapshot (Phase A/B)
-  servicePostalCode             String?                       @db.VarChar(10)
-  serviceCityId                 String?
-  coverageRevisionId            String?
-  coverageStatus                ServiceabilityStatus?
-  coverageResolutionProvenance  CoverageResolutionProvenance?
+  servicePostalCode            String?                       @db.VarChar(10)
+  serviceCityId                String?
+  coverageRevisionId           String?
+  coverageStatus               ServiceabilityStatus?
+  coverageResolutionProvenance CoverageResolutionProvenance?
 
   // Invoice
   invoiceNumber      String?   @unique
@@ -610,10 +618,10 @@ model BookingItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
 
-  booking    Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  service    Service            @relation(fields: [serviceId], references: [id])
-  dispatches BookingDispatch[]
-  diagnostic ServiceDiagnostic?
+  booking      Booking              @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  service      Service              @relation(fields: [serviceId], references: [id])
+  dispatches   BookingDispatch[]
+  diagnostic   ServiceDiagnostic?
   extraCharges BookingExtraCharge[]
 
   @@index([bookingId])
@@ -1015,12 +1023,12 @@ model ServiceDiagnostic {
   brand          Brand           @relation(fields: [brandId], references: [id])
 
   // One-to-Many Normalized Child Dimensions
-  symptoms    DiagnosticSymptom[]
-  findings    DiagnosticFinding[]
-  evidences   DiagnosticEvidence[]
-  faults      DiagnosticFault[]
-  resolutions DiagnosticResolution[]
-  revisions   ServiceDiagnosticRevision[]
+  symptoms     DiagnosticSymptom[]
+  findings     DiagnosticFinding[]
+  evidences    DiagnosticEvidence[]
+  faults       DiagnosticFault[]
+  resolutions  DiagnosticResolution[]
+  revisions    ServiceDiagnosticRevision[]
   extraCharges BookingExtraCharge[]
 
   @@index([bookingId])
@@ -1965,18 +1973,18 @@ enum CoverageResolutionProvenance {
 }
 
 model CityDirectory {
-  id          String              @id @default(cuid())
-  country     String              @default("IN") @db.VarChar(5)
-  state       String              @db.VarChar(100)
-  name        String              @db.VarChar(100)
-  slug        String              @unique @db.VarChar(120)
-  aliases     String[]            @default([])
-  status      CityDirectoryStatus @default(ACTIVE)
-  centerLat   Float?
-  centerLng   Float?
-  metadata    Json?
-  createdAt   DateTime            @default(now())
-  updatedAt   DateTime            @updatedAt
+  id        String              @id @default(cuid())
+  country   String              @default("IN") @db.VarChar(5)
+  state     String              @db.VarChar(100)
+  name      String              @db.VarChar(100)
+  slug      String              @unique @db.VarChar(120)
+  aliases   String[]            @default([])
+  status    CityDirectoryStatus @default(ACTIVE)
+  centerLat Float?
+  centerLng Float?
+  metadata  Json?
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
 
   cityRules     CoverageCityRule[]
   postalRecords PostalDirectory[]
@@ -2128,11 +2136,11 @@ model BookingEstimateRevision {
   customerCharge  Float                  @default(0)
   warrantyCharge  Float                  @default(0)
   oemCharge       Float                  @default(0)
-  itemsSnapshot   Json                   // Full snapshot of line items at revision time
-  createdBy       String                 // Tech ID or Admin/User ID
-  actorRole       String                 // TECHNICIAN, ADMIN, SYSTEM
+  itemsSnapshot   Json // Full snapshot of line items at revision time
+  createdBy       String // Tech ID or Admin/User ID
+  actorRole       String // TECHNICIAN, ADMIN, SYSTEM
   changeReason    String?
-  approvedBy      String?                // User ID of customer or admin
+  approvedBy      String? // User ID of customer or admin
   approvedAt      DateTime?
   rejectedBy      String?
   rejectedAt      DateTime?
@@ -2140,8 +2148,8 @@ model BookingEstimateRevision {
   createdAt       DateTime               @default(now())
   updatedAt       DateTime               @updatedAt
 
-  booking         Booking                @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  charges         BookingExtraCharge[]
+  booking Booking              @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  charges BookingExtraCharge[]
 
   @@unique([bookingId, revisionNumber])
   @@index([bookingId])
@@ -2150,56 +2158,405 @@ model BookingEstimateRevision {
 }
 
 model BookingExtraCharge {
-  id                    String              @id @default(cuid())
-  bookingId             String
-  bookingItemId         String?
-  diagnosticId          String?
-  estimateRevisionId    String?
-  revisionNumber        Int                 @default(1)
+  id                 String  @id @default(cuid())
+  bookingId          String
+  bookingItemId      String?
+  diagnosticId       String?
+  estimateRevisionId String?
+  revisionNumber     Int     @default(1)
 
-  issueType             DiagnosticIssueType @default(OTHER)
-  title                 String
-  description           String?
-  evidenceNotes         String?
-  requiredSkill         String?             // e.g. "VRV_AC", "WIRING"
+  issueType     DiagnosticIssueType @default(OTHER)
+  title         String
+  description   String?
+  evidenceNotes String?
+  requiredSkill String? // e.g. "VRV_AC", "WIRING"
 
   // Financial Breakdown (authoritative server-calculated, integer paise precision)
-  rate                  Float               @default(0)
-  quantity              Int                 @default(1)
-  laborCost             Float               @default(0)
-  partsCost             Float               @default(0)
-  discount              Float               @default(0)
-  taxableAmount         Float               @default(0)
-  tax                   Float               @default(0)
-  totalAmount           Float               @default(0)
+  rate          Float @default(0)
+  quantity      Int   @default(1)
+  laborCost     Float @default(0)
+  partsCost     Float @default(0)
+  discount      Float @default(0)
+  taxableAmount Float @default(0)
+  tax           Float @default(0)
+  totalAmount   Float @default(0)
 
-  rateAdjusted          Boolean             @default(false)
-  rateAdjustmentReason  String?
+  rateAdjusted         Boolean @default(false)
+  rateAdjustmentReason String?
 
-  payer                 EstimatePayer       @default(CUSTOMER)
-  status                EstimateItemStatus  @default(ESTIMATED)
+  payer  EstimatePayer      @default(CUSTOMER)
+  status EstimateItemStatus @default(ESTIMATED)
 
   // Single posting ledger invariant: unique key ensures a charge is never double-posted
-  postingKey            String?             @unique // e.g. `${bookingId}:${id}:${revisionNumber}`
-  postedToInvoiceAt     DateTime?
+  postingKey        String?   @unique // e.g. `${bookingId}:${id}:${revisionNumber}`
+  postedToInvoiceAt DateTime?
 
-  recordedByTechId      String
-  approvedBy            String?
-  approvedAt            DateTime?
-  rejectedAt            DateTime?
-  rejectionReason       String?
+  recordedByTechId String
+  approvedBy       String?
+  approvedAt       DateTime?
+  rejectedAt       DateTime?
+  rejectionReason  String?
 
-  createdAt             DateTime            @default(now())
-  updatedAt             DateTime            @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  booking               Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  bookingItem           BookingItem?        @relation(fields: [bookingItemId], references: [id], onDelete: SetNull)
-  diagnostic            ServiceDiagnostic?  @relation(fields: [diagnosticId], references: [id], onDelete: SetNull)
-  estimateRevision      BookingEstimateRevision? @relation(fields: [estimateRevisionId], references: [id], onDelete: SetNull)
+  booking          Booking                  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingItem      BookingItem?             @relation(fields: [bookingItemId], references: [id], onDelete: SetNull)
+  diagnostic       ServiceDiagnostic?       @relation(fields: [diagnosticId], references: [id], onDelete: SetNull)
+  estimateRevision BookingEstimateRevision? @relation(fields: [estimateRevisionId], references: [id], onDelete: SetNull)
 
   @@index([bookingId])
   @@index([bookingItemId])
   @@index([status])
   @@index([payer])
   @@map("booking_extra_charges")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// B2B identity (Mubryx Business). A business credential identifies the
+// organization; a verified member identifies the person. Organization-scoped
+// roles never grant platform-admin privileges.
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum TechnicianWorkforceMode {
+  TASK_BASED
+  JOB_BASED
+}
+
+enum B2bOrganizationStatus {
+  PENDING_ACTIVATION
+  ACTIVE
+  SUSPENDED
+}
+
+enum B2bBusinessType {
+  HOSTEL
+  PG
+  HOSPITAL
+  OFFICE_BUILDING
+  COLLEGE
+  COMMERCIAL_SPACE
+  OTHER
+}
+
+enum B2bMemberRole {
+  MEMBER
+  COORDINATOR
+  BILLING_CONTACT
+  ADMIN
+}
+
+enum B2bMemberStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  REMOVED
+}
+
+enum B2bOtpStatus {
+  ACTIVE
+  SUPERSEDED
+  CONSUMED
+  LOCKED
+  FAILED_DELIVERY
+}
+
+enum B2bSessionTransport {
+  WEB
+  MOBILE
+}
+
+enum B2bAssignmentStatus {
+  ACTIVE
+  ENDED
+}
+
+model B2bOrganization {
+  id                    String                @id @default(cuid())
+  internalCode          String                @unique
+  legalName             String
+  displayName           String
+  businessType          B2bBusinessType       @default(OTHER)
+  /// As entered by the admin (display). Login uses the normalized form.
+  loginId               String
+  /// trim + lower-case; unique across organizations.
+  loginIdNormalized     String                @unique
+  /// Optional email sign-in alias (not collected at onboarding).
+  loginEmail            String?
+  loginEmailNormalized  String?               @unique
+  passwordHash          String
+  /// Incremented on login-ID change, password reset or suspension. Stage-one
+  /// challenges carry the version they were issued under.
+  credentialVersion     Int                   @default(1)
+  status                B2bOrganizationStatus @default(ACTIVE)
+  coordinatorName       String
+  /// Normalized 10-digit number. Never returned unmasked to the portal.
+  coordinatorPhone      String
+  /// Explicit designated owner (one per organization).
+  ownerMemberId         String?               @unique
+  activationTokenDigest String?               @unique
+  activationExpiresAt   DateTime?
+  activatedAt           DateTime?
+  suspendedAt           DateTime?
+  suspendedReason       String?
+  /// Idempotency key of the admin onboarding request that created this row.
+  onboardingKey         String?               @unique
+  onboardingFingerprint String?
+  createdByAdminId      String
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  owner                 B2bMember?                @relation("B2bOrganizationOwner", fields: [ownerMemberId], references: [id], onDelete: Restrict)
+  branches              B2bBranch[]
+  members               B2bMember[]               @relation("B2bOrganizationMembers")
+  loginChallenges       B2bLoginChallenge[]
+  sessions              B2bSession[]
+  technicianAssignments B2bTechnicianAssignment[]
+  recoveryRequests      B2bRecoveryRequest[]
+
+  @@index([status])
+  @@map("b2b_organizations")
+}
+
+enum B2bBranchStatus {
+  IN_REVIEW
+  APPROVED
+  REJECTED
+}
+
+model B2bBranch {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  code           String
+  addressLine    String
+  city           String
+  state          String
+  pinCode        String   @db.VarChar(6)
+  buildings      String[] @default([])
+  isActive       Boolean  @default(true)
+  /// Coverage snapshot taken when the branch was registered (no per-request lookups).
+  isPinCovered   Boolean  @default(false)
+  policyVersion  String   @default("B2B-2026.12")
+  /// Branches requested by the business owner start IN_REVIEW (inactive, no
+  /// member grants) until a Mubryx admin approves them. Admin-created
+  /// branches are APPROVED immediately.
+  status              B2bBranchStatus @default(APPROVED)
+  requestedByMemberId String?
+  reviewedByAdminId   String?
+  reviewedAt          DateTime?
+  reviewNote          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  memberGrants B2bMemberBranch[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, code])
+  @@index([organizationId, isActive])
+  @@index([status, createdAt])
+  @@map("b2b_branches")
+}
+
+model B2bMember {
+  id                   String          @id @default(cuid())
+  organizationId       String
+  fullName             String
+  email                String
+  emailNormalized      String
+  identifier           String?
+  identifierNormalized String?
+  designation          String?
+  /// Normalized 10-digit OTP destination.
+  phone                String
+  roles                B2bMemberRole[] @default([MEMBER])
+  status               B2bMemberStatus @default(ACTIVE)
+  /// Incremented on removal, suspension, phone or role change: invalidates
+  /// this member's sessions and OTP challenges only.
+  authVersion          Int             @default(1)
+  createdByAdminId     String?
+  createdByMemberId    String?
+  removedAt            DateTime?
+  removedByMemberId    String?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  organization  B2bOrganization   @relation("B2bOrganizationMembers", fields: [organizationId], references: [id], onDelete: Cascade)
+  ownerOf       B2bOrganization?  @relation("B2bOrganizationOwner")
+  branchGrants  B2bMemberBranch[]
+  otpChallenges B2bOtpChallenge[]
+  sessions      B2bSession[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, status])
+  @@index([phone])
+  @@map("b2b_members")
+}
+
+/// Member ↔ branch grant. Composite tenant-aware foreign keys make it
+/// impossible to attach another organization's branch by ID.
+model B2bMemberBranch {
+  memberId       String
+  branchId       String
+  organizationId String
+  grantedAt      DateTime @default(now())
+
+  member B2bMember @relation(fields: [memberId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  branch B2bBranch @relation(fields: [branchId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@id([memberId, branchId])
+  @@index([branchId])
+  @@index([organizationId])
+  @@map("b2b_member_branches")
+}
+
+/// Stage one: proof of the organization credential. Grants only member
+/// discovery + OTP request. Token stored as an HMAC digest.
+model B2bLoginChallenge {
+  id                String    @id @default(cuid())
+  tokenDigest       String    @unique
+  organizationId    String
+  credentialVersion Int
+  purpose           String    @default("B2B_MEMBER_LOGIN")
+  selectedMemberId  String?
+  expiresAt         DateTime
+  consumedAt        DateTime?
+  sourceIpDigest    String?
+  createdAt         DateTime  @default(now())
+
+  organization  B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  otpChallenges B2bOtpChallenge[]
+  session       B2bSession?
+
+  @@index([organizationId, createdAt])
+  @@index([expiresAt])
+  @@map("b2b_login_challenges")
+}
+
+/// One OTP generation. Bound to organization + member + stage-one challenge
+/// + purpose + generation. At most one ACTIVE per stage-one challenge
+/// (partial unique index in the migration).
+model B2bOtpChallenge {
+  id                String       @id @default(cuid())
+  loginChallengeId  String
+  organizationId    String
+  memberId          String
+  memberAuthVersion Int
+  generation        Int
+  purpose           String       @default("B2B_MEMBER_LOGIN")
+  otpDigest         String
+  /// HMAC of the destination phone, for per-destination send limits.
+  destinationDigest String
+  status            B2bOtpStatus @default(ACTIVE)
+  attempts          Int          @default(0)
+  maxAttempts       Int          @default(5)
+  expiresAt         DateTime
+  deliveryProvider  String?
+  deliveryStatus    String?
+  consumedAt        DateTime?
+  createdAt         DateTime     @default(now())
+
+  loginChallenge B2bLoginChallenge @relation(fields: [loginChallengeId], references: [id], onDelete: Cascade)
+  member         B2bMember         @relation(fields: [memberId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([loginChallengeId, generation])
+  @@index([loginChallengeId, memberId, status])
+  @@index([destinationDigest, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([expiresAt])
+  @@map("b2b_otp_challenges")
+}
+
+/// Authenticated B2B session. Web: opaque token in an HTTP-only cookie,
+/// stored here only as a digest. One session per consumed stage-one challenge.
+model B2bSession {
+  id                String              @id @default(cuid())
+  tokenDigest       String              @unique
+  organizationId    String
+  memberId          String
+  memberAuthVersion Int
+  credentialVersion Int
+  loginChallengeId  String              @unique
+  transport         B2bSessionTransport @default(WEB)
+  audience          String              @default("mubryx-b2b")
+  lastSeenAt        DateTime            @default(now())
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  revokedAt         DateTime?
+  revokedReason     String?
+  userAgent         String?
+  createdAt         DateTime            @default(now())
+
+  organization   B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member         B2bMember         @relation(fields: [memberId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  loginChallenge B2bLoginChallenge @relation(fields: [loginChallengeId], references: [id], onDelete: Cascade)
+
+  @@index([memberId, revokedAt])
+  @@index([organizationId, revokedAt])
+  @@index([absoluteExpiresAt])
+  @@map("b2b_sessions")
+}
+
+/// Dedicated job-based engineer for a business. One ACTIVE row per
+/// organization (partial unique index in the migration); ENDED rows are the
+/// audit history. `version` is copied into queued deliveries and rechecked.
+model B2bTechnicianAssignment {
+  id                String              @id @default(cuid())
+  organizationId    String
+  technicianId      String
+  status            B2bAssignmentStatus @default(ACTIVE)
+  version           Int
+  /// Territory explicitly authorized by the admin (whole PINs).
+  coveredPinCodes   String[]            @default([])
+  effectiveFrom     DateTime            @default(now())
+  endedAt           DateTime?
+  assignedByAdminId String
+  assignReason      String?
+  endedByAdminId    String?
+  endReason         String?
+  createdAt         DateTime            @default(now())
+
+  organization B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  technician   TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, version])
+  @@index([organizationId, status])
+  @@index([technicianId, status])
+  @@map("b2b_technician_assignments")
+}
+
+enum B2bRecoveryStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+/// Public "can't sign in" requests from the business portal. Resolved by a
+/// platform admin (owner recovery / password reset happen through the admin
+/// commands, never here). The organization is matched server-side; the
+/// submitter is never told whether it matched.
+model B2bRecoveryRequest {
+  id                  String            @id @default(cuid())
+  organizationId      String?
+  /// What the visitor typed (login ID or email), trimmed and truncated.
+  identifierSubmitted String
+  reason              String
+  /// Optional callback number, normalized 10-digit. Shown masked to admins.
+  contactPhone        String?
+  status              B2bRecoveryStatus @default(OPEN)
+  /// HMAC of the source IP (abuse correlation without storing the IP).
+  ipDigest            String?
+  userAgent           String?
+  resolvedByAdminId   String?
+  resolutionNote      String?
+  resolvedAt          DateTime?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  organization B2bOrganization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([organizationId, status])
+  @@map("b2b_recovery_requests")
 }

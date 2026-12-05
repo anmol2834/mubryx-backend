@@ -20,6 +20,11 @@ export class RolesGuard implements CanActivate {
       context.getClass(),
     ]);
     if (isPublic) return true;
+    // B2B authorization is organization-scoped and enforced by
+    // B2bAccessGuard + the B2B services; platform roles never apply there.
+    if (this.reflector.getAllAndOverride('b2b:route', [context.getHandler(), context.getClass()])) {
+      return true;
+    }
 
     const requiredRoles = this.reflector.getAllAndOverride<UserRole[]>(
       ROLES_KEY,
