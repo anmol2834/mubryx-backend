@@ -7,6 +7,7 @@ import {
 import { Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
+import { technicianHasCategorySkill } from '../../../common/utils/skill-match.util';
 
 export interface Recipient {
   technicianId: string;
@@ -23,7 +24,8 @@ type IneligibleReason =
   | 'TECHNICIAN_NOT_APPROVED'
   | 'TECHNICIAN_ACCOUNT_INACTIVE'
   | 'TECHNICIAN_NOT_JOB_BASED'
-  | 'BRANCH_OUT_OF_AREA';
+  | 'BRANCH_OUT_OF_AREA'
+  | 'TECHNICIAN_SKILL_MISMATCH';
 
 export type RecipientResolution =
   | {
@@ -96,38 +98,52 @@ export class B2bTechnicianService {
   async resolveRecipient(args: {
     organizationId: string;
     branchId: string;
+    categorySlug?: string | null;
+    serviceId?: string | null;
   }): Promise<RecipientResolution> {
-    const branch = await this.prisma.b2bBranch.findFirst({
-      where: { id: args.branchId, organizationId: args.organizationId },
-      select: {
-        isActive: true,
-        status: true,
-        pinCode: true,
-        organization: {
-          select: {
-            status: true,
-            technicianAssignments: {
-              where: { status: 'ACTIVE' },
-              orderBy: [{ effectiveFrom: 'asc' }, { id: 'asc' }],
-              select: {
-                id: true,
-                version: true,
-                coveredPinCodes: true,
-                technician: {
-                  select: {
-                    id: true,
-                    userId: true,
-                    onboardingStatus: true,
-                    workforceMode: true,
-                    user: { select: { isActive: true } },
+    const [branch, serviceMeta] = await Promise.all([
+      this.prisma.b2bBranch.findFirst({
+        where: { id: args.branchId, organizationId: args.organizationId },
+        select: {
+          isActive: true,
+          status: true,
+          pinCode: true,
+          organization: {
+            select: {
+              status: true,
+              technicianAssignments: {
+                where: { status: 'ACTIVE' },
+                orderBy: [{ effectiveFrom: 'asc' }, { id: 'asc' }],
+                select: {
+                  id: true,
+                  version: true,
+                  coveredPinCodes: true,
+                  technician: {
+                    select: {
+                      id: true,
+                      userId: true,
+                      onboardingStatus: true,
+                      workforceMode: true,
+                      user: { select: { isActive: true } },
+                      skills: { select: { id: true, slug: true } },
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+      args.serviceId
+        ? this.prisma.service.findUnique({
+            where: { id: args.serviceId },
+            select: {
+              categoryId: true,
+              Category: { select: { id: true, slug: true, parentId: true } },
+            },
+          })
+        : Promise.resolve(null),
+    ]);
     const pending = (reason: IneligibleReason): RecipientResolution => ({
       eligible: false,
       reason,
@@ -140,6 +156,12 @@ export class B2bTechnicianService {
       return pending('BRANCH_INACTIVE');
     const assignments = branch.organization.technicianAssignments;
     if (assignments.length === 0) return pending('NO_DEDICATED_TECHNICIAN');
+
+    const targetCategoryId = serviceMeta?.categoryId ?? null;
+    const targetParentCategoryId = serviceMeta?.Category?.parentId ?? null;
+    const targetCategorySlug =
+      args.categorySlug?.trim() || serviceMeta?.Category?.slug || null;
+    const requireSkill = Boolean(targetCategoryId || targetCategorySlug);
 
     const recipients: Recipient[] = [];
     let firstReason: IneligibleReason | null = null;
@@ -154,7 +176,14 @@ export class B2bTechnicianService {
               ? 'TECHNICIAN_NOT_JOB_BASED'
               : !a.coveredPinCodes.includes(branch.pinCode)
                 ? 'BRANCH_OUT_OF_AREA'
-                : null;
+                : requireSkill &&
+                    !technicianHasCategorySkill(t.skills, {
+                      categoryId: targetCategoryId,
+                      parentCategoryId: targetParentCategoryId,
+                      categorySlug: targetCategorySlug,
+                    })
+                  ? 'TECHNICIAN_SKILL_MISMATCH'
+                  : null;
       if (reason) {
         firstReason ??= reason;
         continue;
@@ -179,6 +208,8 @@ export class B2bTechnicianService {
     branchId: string;
     technicianId: string;
     assignmentVersion: number;
+    categorySlug?: string | null;
+    serviceId?: string | null;
   }): Promise<boolean> {
     const now = await this.resolveRecipient(args);
     return (

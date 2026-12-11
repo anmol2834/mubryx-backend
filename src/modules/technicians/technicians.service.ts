@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Inject,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OtpService } from '../auth/services/otp.service';
@@ -19,9 +20,13 @@ import {
 } from '../../common/utils/geo.util';
 import {
   DISPATCH_REMINDER_INTERVAL_SECONDS,
+  DispatchService,
   TECHNICIAN_DISPATCH_RADIUS_KM,
 } from '../booking/dispatch.service';
-import { readNearbyVersion } from '../booking/nearby-cache.util';
+import { bumpNearbyVersion, readNearbyVersion } from '../booking/nearby-cache.util';
+import { RealtimeService } from '../../realtime/services/realtime.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { technicianHasCategorySkill } from '../../common/utils/skill-match.util';
 import {
   STORAGE_PROVIDER,
   StorageProvider,
@@ -47,6 +52,9 @@ export class TechniciansService {
     private readonly reviewAccountService: ReviewAccountService,
     private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
+    @Optional() private readonly realtimeService?: RealtimeService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional() private readonly dispatchService?: DispatchService,
   ) {}
 
   async requestOtp(phone: string) {
@@ -907,14 +915,44 @@ export class TechniciansService {
   async updateSkills(userId: string, dto: UpdateSkillsDto) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
+      include: {
+        skills: { select: { id: true, slug: true } },
+      },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
-    return this.prisma.technicianProfile.update({
+    const requestedIds = Array.from(
+      new Set(
+        (dto.categoryIds || [])
+          .map((id) => String(id ?? '').trim())
+          .filter(Boolean),
+      ),
+    );
+    if (requestedIds.length === 0) {
+      throw new BadRequestException('Select at least one service skill.');
+    }
+
+    const validCategories = await this.prisma.category.findMany({
+      where: { id: { in: requestedIds }, isActive: true },
+      select: { id: true, slug: true },
+    });
+    if (validCategories.length === 0) {
+      throw new BadRequestException('No valid active service categories selected.');
+    }
+
+    const nextSkillIds = validCategories.map((c) => c.id);
+    const nextSkillIdSet = new Set(nextSkillIds);
+    const prevSkillIdSet = new Set((profile.skills || []).map((s) => s.id));
+    const addedCategories = validCategories.filter((c) => !prevSkillIdSet.has(c.id));
+    const removedSkillIds = (profile.skills || [])
+      .map((s) => s.id)
+      .filter((id) => !nextSkillIdSet.has(id));
+
+    const updated = await this.prisma.technicianProfile.update({
       where: { userId },
       data: {
         skills: {
-          set: dto.categoryIds.map((id) => ({ id })),
+          set: nextSkillIds.map((id) => ({ id })),
         },
       },
       include: {
@@ -923,6 +961,323 @@ export class TechniciansService {
         skills: true,
       },
     });
+
+    // Invalidate all profile, dashboard, admin, and nearby-leads caches immediately
+    await Promise.allSettled([
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`tech:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`cache:admin:technician:${profile.id}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+      bumpNearbyVersion(this.redis, profile.id),
+    ]);
+
+    // Clean up pending dispatches & notifications for any removed skills so
+    // the technician never sees or receives alerts for categories they dropped.
+    if (removedSkillIds.length > 0) {
+      void this.reconcileRemovedSkills(
+        profile.id,
+        userId,
+        nextSkillIds,
+        updated.skills || [],
+      );
+    }
+
+    // Notify / discover open requests for newly added skills right away
+    if (addedCategories.length > 0 && updated.onboardingStatus === 'APPROVED') {
+      if (updated.workforceMode === 'TASK_BASED') {
+        if (updated.isOnline && updated.latitude && updated.longitude) {
+          void this.runBackgroundLeadDiscovery(updated, nextSkillIds)
+            .then(() =>
+              this.notifyAddedTaskSkills(
+                updated,
+                addedCategories.map((c) => c.id),
+              ),
+            )
+            .catch((err) =>
+              this.logger.warn(
+                `Skill-update retail discovery failed for tech=${profile.id}: ${err?.message}`,
+              ),
+            );
+        }
+      } else if (updated.workforceMode === 'JOB_BASED') {
+        void this.notifyAddedB2bSkills(
+          profile.id,
+          userId,
+          addedCategories.map((c) => String(c.slug).trim().toLowerCase()),
+        );
+      }
+    } else if (
+      updated.workforceMode === 'JOB_BASED' &&
+      removedSkillIds.length > 0 &&
+      this.realtimeService
+    ) {
+      // Prompt B2B dashboard to drop open jobs from removed categories
+      this.realtimeService.emitToRooms(
+        [`technician:${profile.id}`, `technician:${userId}`],
+        'b2b:job',
+        { action: 'UPDATED', at: new Date().toISOString() },
+      );
+    }
+
+    return updated;
+  }
+
+  private async reconcileRemovedSkills(
+    technicianId: string,
+    userId: string,
+    nextSkillIds: string[],
+    nextSkills: Array<{ id: string; slug?: string | null }>,
+  ) {
+    try {
+      const pendingOffers = await this.prisma.bookingDispatch.findMany({
+        where: {
+          technicianId,
+          status: { in: ['OFFERED', 'VIEWED'] },
+        },
+        select: {
+          id: true,
+          bookingId: true,
+          bookingItemId: true,
+          bookingItem: {
+            select: {
+              service: {
+                select: {
+                  categoryId: true,
+                  Category: { select: { id: true, slug: true, parentId: true } },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const invalidDispatches = pendingOffers.filter((d) => {
+        const svc = d.bookingItem?.service;
+        if (!svc) return false;
+        return !technicianHasCategorySkill(nextSkills, {
+          categoryId: svc.categoryId,
+          parentCategoryId: svc.Category?.parentId ?? null,
+          categorySlug: svc.Category?.slug ?? null,
+        });
+      });
+
+      if (invalidDispatches.length > 0) {
+        await this.prisma.bookingDispatch.updateMany({
+          where: {
+            id: { in: invalidDispatches.map((d) => d.id) },
+            status: { in: ['OFFERED', 'VIEWED'] },
+          },
+          data: { status: 'CANCELLED' },
+        });
+
+        const rooms = [`technician:${userId}`, `technician:${technicianId}`];
+        for (const d of invalidDispatches) {
+          const payload = {
+            bookingId: d.bookingId,
+            bookingItemId: d.bookingItemId,
+            reason: 'SKILL_UPDATED',
+          };
+          this.realtimeService?.emitToRooms(
+            rooms,
+            'booking:no-longer-available',
+            payload,
+          );
+          this.realtimeService?.emitToRooms(rooms, 'booking:removed', payload);
+        }
+      }
+
+      // Remove persisted booking:incoming notifications for removed skills
+      const incoming = await this.prisma.notification.findMany({
+        where: { recipientId: userId, type: 'booking:incoming' },
+        select: { id: true, bookingId: true, metadata: true },
+      });
+      if (incoming.length > 0) {
+        const itemIds = incoming
+          .map((n) => (n.metadata as any)?.bookingItemId)
+          .filter(Boolean) as string[];
+        const items = itemIds.length
+          ? await this.prisma.bookingItem.findMany({
+              where: { id: { in: itemIds } },
+              select: {
+                id: true,
+                service: {
+                  select: {
+                    categoryId: true,
+                    Category: { select: { id: true, slug: true, parentId: true } },
+                  },
+                },
+              },
+            })
+          : [];
+        const itemMap = new Map(items.map((i) => [i.id, i]));
+        for (const n of incoming) {
+          const meta = (n.metadata || {}) as any;
+          const item = meta?.bookingItemId ? itemMap.get(meta.bookingItemId) : null;
+          if (!item?.service) continue;
+          const stillMatches = technicianHasCategorySkill(nextSkills, {
+            categoryId: item.service.categoryId,
+            parentCategoryId: item.service.Category?.parentId ?? null,
+            categorySlug: item.service.Category?.slug ?? null,
+          });
+          if (!stillMatches) {
+            await this.prisma.notification
+              .delete({ where: { id: n.id } })
+              .catch(() => null);
+            this.realtimeService?.emitToRooms(
+              [`technician:${userId}`],
+              'notification:removed',
+              {
+                notificationId: n.id,
+                bookingId: n.bookingId,
+                bookingItemId: meta?.bookingItemId,
+              },
+            );
+          }
+        }
+      }
+      void nextSkillIds;
+    } catch (err: any) {
+      this.logger.warn(
+        `[reconcileRemovedSkills] Cleanup failed for tech=${technicianId}: ${err?.message}`,
+      );
+    }
+  }
+
+  private async notifyAddedTaskSkills(
+    profile: any,
+    addedCategoryIds: string[],
+  ) {
+    if (!this.dispatchService || addedCategoryIds.length === 0) return;
+    const RADIUS_KM = TECHNICIAN_DISPATCH_RADIUS_KM;
+    const lat0 = profile.latitude;
+    const lng0 = profile.longitude;
+    if (typeof lat0 !== 'number' || typeof lng0 !== 'number') return;
+
+    const deltaLat = RADIUS_KM / 110.574;
+    const safeCos = Math.max(0.01, Math.abs(Math.cos((lat0 * Math.PI) / 180)));
+    const deltaLng = RADIUS_KM / (111.32 * safeCos);
+
+    const waitingBookings = await this.prisma.booking.findMany({
+      where: {
+        status: {
+          in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING', 'PARTIALLY_ASSIGNED'],
+        },
+        serviceLatitude: { gte: lat0 - deltaLat, lte: lat0 + deltaLat },
+        serviceLongitude: { gte: lng0 - deltaLng, lte: lng0 + deltaLng },
+        items: {
+          some: {
+            status: { in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'] },
+            service: {
+              OR: [
+                { categoryId: { in: addedCategoryIds } },
+                { Category: { parentId: { in: addedCategoryIds } } },
+              ],
+            },
+          },
+        },
+      },
+      select: { id: true },
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+    });
+
+    for (const b of waitingBookings) {
+      await this.dispatchService
+        .dispatchBooking(b.id, { reason: 'manual' })
+        .catch(() => null);
+    }
+  }
+
+  private async notifyAddedB2bSkills(
+    technicianId: string,
+    userId: string,
+    addedSlugs: string[],
+  ) {
+    try {
+      const rooms = [`technician:${technicianId}`, `technician:${userId}`];
+      this.realtimeService?.emitToRooms(rooms, 'b2b:job', {
+        action: 'UPDATED',
+        at: new Date().toISOString(),
+      });
+      if (addedSlugs.length === 0) return;
+
+      const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
+        where: { technicianId, status: 'ACTIVE' },
+        select: { organizationId: true, coveredPinCodes: true },
+      });
+      const orgPinClauses = assignments
+        .filter((a) => a.coveredPinCodes.length > 0)
+        .map((a) => ({
+          organizationId: a.organizationId,
+          branchPinCode: { in: a.coveredPinCodes },
+        }));
+      if (orgPinClauses.length === 0) return;
+
+      const waitingJobs = await this.prisma.b2bWorkOrder.findMany({
+        where: {
+          status: 'PENDING_ASSIGNMENT',
+          assignedTechnicianId: null,
+          categorySlug: { in: addedSlugs },
+          OR: orgPinClauses,
+          organization: { status: 'ACTIVE' },
+          branch: { isActive: true, status: 'APPROVED' },
+        },
+        select: {
+          id: true,
+          requestNumber: true,
+          status: true,
+          version: true,
+          serviceTitle: true,
+          branchName: true,
+          branchPinCode: true,
+          urgency: true,
+          organization: { select: { displayName: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      });
+
+      for (const job of waitingJobs) {
+        const data = {
+          action: 'AVAILABLE',
+          workOrderId: job.id,
+          requestNumber: job.requestNumber,
+          status: job.status,
+          version: job.version,
+          serviceTitle: job.serviceTitle,
+          organizationName: job.organization.displayName,
+          branchName: job.branchName,
+          branchPinCode: job.branchPinCode,
+          urgency: job.urgency,
+          at: new Date().toISOString(),
+        };
+        this.realtimeService?.emitToRooms(rooms, 'b2b:job', data);
+        if (this.notificationsService) {
+          const urgent = job.urgency === 'URGENT' ? 'URGENT · ' : '';
+          await this.notificationsService
+            .sendB2bJobPush(userId, 'alert', {
+              title: `🚨 ${urgent}New business job`,
+              body: `${job.serviceTitle} · ${job.organization.displayName}, ${job.branchName} (${job.branchPinCode})`,
+              data: {
+                type: 'B2B_JOB_AVAILABLE',
+                action: 'AVAILABLE',
+                workOrderId: job.id,
+                requestNumber: job.requestNumber,
+                status: job.status,
+                serviceTitle: job.serviceTitle,
+                organizationName: job.organization.displayName,
+                branchName: job.branchName,
+              },
+            })
+            .catch(() => null);
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `[notifyAddedB2bSkills] Failed for tech=${technicianId}: ${err?.message}`,
+      );
+    }
   }
 
   async updateExperience(userId: string, dto: UpdateExperienceDto) {
@@ -1166,6 +1521,10 @@ export class TechniciansService {
 
     const techSkills = profile.skills || [];
     const skillCategoryIds = techSkills.map((s: any) => s.id);
+    if (skillCategoryIds.length === 0) {
+      // Technicians with no skills selected never receive retail leads.
+      return { data: [], items: [], nextCursor: null, hasMore: false };
+    }
 
     // Discover eligible open leads matching skills & location (<=25km) asynchronously in background (throttled to once per 15s)
     if (profile.latitude && profile.longitude) {
@@ -1213,18 +1572,28 @@ export class TechniciansService {
         status: {
           in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'],
         },
+        service: {
+          OR: [
+            { categoryId: { in: skillCategoryIds } },
+            { Category: { parentId: { in: skillCategoryIds } } },
+          ],
+        },
       },
     };
 
     if (category) {
       whereCondition.bookingItem = {
-        ...whereCondition.bookingItem,
-        OR: [
-          { categoryNameSnapshot: { contains: category, mode: 'insensitive' } },
+        AND: [
+          whereCondition.bookingItem,
           {
-            service: {
-              Category: { name: { contains: category, mode: 'insensitive' } },
-            },
+            OR: [
+              { categoryNameSnapshot: { contains: category, mode: 'insensitive' } },
+              {
+                service: {
+                  Category: { name: { contains: category, mode: 'insensitive' } },
+                },
+              },
+            ],
           },
         ],
       };
@@ -1436,6 +1805,13 @@ export class TechniciansService {
     skillCategoryIds: string[],
   ) {
     try {
+      // Strictly never discover leads for a technician with no skills or JOB_BASED mode.
+      if (!Array.isArray(skillCategoryIds) || skillCategoryIds.length === 0) {
+        return;
+      }
+      if (profile.workforceMode === 'JOB_BASED') {
+        return;
+      }
       if (
         typeof profile.latitude !== 'number' ||
         typeof profile.longitude !== 'number' ||
@@ -1468,20 +1844,27 @@ export class TechniciansService {
             gte: lng0 - deltaLng,
             lte: lng0 + deltaLng,
           },
-          ...(skillCategoryIds.length > 0
-            ? {
-                items: {
-                  some: {
-                    service: {
-                      categoryId: { in: skillCategoryIds },
-                    },
-                  },
-                },
-              }
-            : {}),
+          items: {
+            some: {
+              service: {
+                OR: [
+                  { categoryId: { in: skillCategoryIds } },
+                  { Category: { parentId: { in: skillCategoryIds } } },
+                ],
+              },
+            },
+          },
         },
         include: {
-          items: { include: { service: true } },
+          items: {
+            include: {
+              service: {
+                include: {
+                  Category: { select: { id: true, slug: true, parentId: true } },
+                },
+              },
+            },
+          },
         },
       });
 
@@ -1501,14 +1884,16 @@ export class TechniciansService {
           continue;
         }
 
+        const skillObjs = skillCategoryIds.map((id) => ({ id }));
         const matchingItems = booking.items.filter((item) => {
           const isUnassigned =
             item.status === 'PENDING_MATCHING' ||
             item.status === 'TECHNICIAN_SEARCHING';
-          const matchesSkill =
-            skillCategoryIds.length === 0 ||
-            (item.service?.categoryId &&
-              skillCategoryIds.includes(item.service.categoryId));
+          const matchesSkill = technicianHasCategorySkill(skillObjs, {
+            categoryId: item.service?.categoryId ?? null,
+            parentCategoryId: (item.service as any)?.Category?.parentId ?? null,
+            categorySlug: (item.service as any)?.Category?.slug ?? null,
+          });
           return isUnassigned && matchesSkill;
         });
 
@@ -1601,7 +1986,14 @@ export class TechniciansService {
         (n) => n.bookingId as string,
       );
 
-      const [bookings, bookingItems] = await Promise.all([
+      const [techProfile, bookings, bookingItems] = await Promise.all([
+        this.prisma.technicianProfile.findUnique({
+          where: { userId },
+          select: {
+            workforceMode: true,
+            skills: { select: { id: true, slug: true } },
+          },
+        }),
         this.prisma.booking.findMany({
           where: { id: { in: bookingIds } },
           select: { id: true, status: true },
@@ -1609,7 +2001,16 @@ export class TechniciansService {
         itemIds.length > 0
           ? this.prisma.bookingItem.findMany({
               where: { id: { in: itemIds } },
-              select: { id: true, status: true },
+              select: {
+                id: true,
+                status: true,
+                service: {
+                  select: {
+                    categoryId: true,
+                    Category: { select: { id: true, slug: true, parentId: true } },
+                  },
+                },
+              },
             })
           : [],
       ]);
@@ -1625,22 +2026,36 @@ export class TechniciansService {
           .map((b) => b.id),
       );
 
-      const activeItemIds = new Set(
-        bookingItems
-          .filter(
-            (i) =>
-              i.status === 'TECHNICIAN_SEARCHING' ||
-              i.status === 'PENDING_MATCHING',
-          )
-          .map((i) => i.id),
-      );
+      const itemById = new Map(bookingItems.map((i) => [i.id, i]));
+      const techSkills = techProfile?.skills ?? [];
+      const isJobBased = techProfile?.workforceMode === 'JOB_BASED';
 
-      // Identify stale notifications
+      // Identify stale or skill-mismatched incoming booking notifications
       const staleNotifIds = incomingBookingNotifs
         .filter((n) => {
+          if (isJobBased) return true;
           if (!activeBookingIds.has(n.bookingId as string)) return true;
           const itemId = (n.metadata as any)?.bookingItemId;
-          if (itemId && !activeItemIds.has(itemId)) return true;
+          if (itemId) {
+            const item = itemById.get(itemId);
+            if (
+              !item ||
+              (item.status !== 'TECHNICIAN_SEARCHING' &&
+                item.status !== 'PENDING_MATCHING')
+            ) {
+              return true;
+            }
+            if (
+              item.service &&
+              !technicianHasCategorySkill(techSkills, {
+                categoryId: item.service.categoryId,
+                parentCategoryId: item.service.Category?.parentId ?? null,
+                categorySlug: item.service.Category?.slug ?? null,
+              })
+            ) {
+              return true;
+            }
+          }
           return false;
         })
         .map((n) => n.id);

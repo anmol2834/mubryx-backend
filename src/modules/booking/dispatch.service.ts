@@ -11,6 +11,7 @@ import {
   isCityMatch,
   isStateMatch,
 } from '../../common/utils/geo.util';
+import { technicianHasCategorySkill } from '../../common/utils/skill-match.util';
 
 export const TECHNICIAN_DISPATCH_RADIUS_KM = 25.0; // Strictly 25 km radius
 export const TECHNICIAN_LOCATION_MAX_AGE_SECONDS = 7200; // 2 hours max location staleness (background GPS tracks every 10 min)
@@ -230,7 +231,12 @@ export class DispatchService {
         items: {
           include: {
             service: {
-              include: { subCategory: true },
+              include: {
+                subCategory: true,
+                Category: {
+                  select: { id: true, slug: true, parentId: true },
+                },
+              },
             },
           },
         },
@@ -356,7 +362,10 @@ export class DispatchService {
 
     for (const item of unassignedItems) {
       const categoryId = item.service?.categoryId;
-      if (!categoryId) {
+      const categoryObj = (item.service as any)?.Category ?? (item.service as any)?.category;
+      const parentCategoryId = categoryObj?.parentId ?? null;
+      const categorySlug = categoryObj?.slug ?? null;
+      if (!categoryId && !categorySlug) {
         this.logger.warn(
           `[DispatchService] BookingItem ${item.id} (${item.serviceTitleSnapshot}) has no resolvable categoryId. Skipping item dispatch.`,
         );
@@ -377,11 +386,10 @@ export class DispatchService {
       const targetPin = (booking.servicePostalCode || booking.snapshotPostalCode || booking.snapshotAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1] || '').trim();
       const targetCity = (booking.snapshotCity || '').toLowerCase().trim();
 
-      // Multi-Tier Never-Fail Evaluator
+      // Strict Skill + Geo Evaluator (never cross-skills to unrelated categories)
       const evaluateTech = (
         tech: any,
         maxRadiusKm: number,
-        requireSkill: boolean,
         allowCoordHeal: boolean,
       ) => {
         const techAny = tech as any;
@@ -403,16 +411,16 @@ export class DispatchService {
           if (!hasVrvCapability) return null;
         }
 
-        // Strict skill check in Tier 1 (technicians without skills only match Tier 2 fallback)
-        if (requireSkill) {
-          const hasSkill =
-            Array.isArray(techAny.skills) &&
-            techAny.skills.length > 0 &&
-            techAny.skills.some((s: any) => s.id === categoryId);
-          if (!hasSkill) {
-            result.excludedBreakdown.skillMismatch++;
-            return null;
-          }
+        // Strict mandatory skill check: only technicians who explicitly hold
+        // this service category skill may receive offers or notifications.
+        const hasSkill = technicianHasCategorySkill(techAny.skills, {
+          categoryId,
+          parentCategoryId,
+          categorySlug,
+        });
+        if (!hasSkill) {
+          result.excludedBreakdown.skillMismatch++;
+          return null;
         }
 
         // Reject missing or stale GPS fixes (> 2 hours old)
@@ -462,22 +470,11 @@ export class DispatchService {
         return { tech, distance };
       };
 
-      // Tier 1: Strictly within 25 km radius with Skill Match
+      // Strictly within 25 km radius AND strict Skill Match (no cross-category fallback)
       const matches: Array<{ tech: any; distance: number }> = [];
       for (const tech of eligibleTechnicians) {
-        const m = evaluateTech(tech, TECHNICIAN_DISPATCH_RADIUS_KM, true, false);
+        const m = evaluateTech(tech, TECHNICIAN_DISPATCH_RADIUS_KM, false);
         if (m) matches.push(m);
-      }
-
-      // Tier 2: Within 25 km radius - Generalist / Cross-Skilling Fallback (if no strict skill match)
-      if (matches.length === 0 && !isVrvService) {
-        this.logger.log(
-          `[DispatchService] Tier 1 found 0 candidates. Checking Tier 2 generalist technicians within ${TECHNICIAN_DISPATCH_RADIUS_KM} km for itemId=${item.id}`,
-        );
-        for (const tech of eligibleTechnicians) {
-          const m = evaluateTech(tech, TECHNICIAN_DISPATCH_RADIUS_KM, false, false);
-          if (m) matches.push(m);
-        }
       }
 
       // Sort by nearest technician

@@ -24,6 +24,8 @@ interface JobSnapshot {
   requestNumber: string;
   status: string;
   version: number;
+  serviceId: string;
+  categorySlug: string;
   serviceTitle: string;
   branchName: string;
   branchPinCode: string;
@@ -38,6 +40,8 @@ const SNAPSHOT_SELECT = {
   requestNumber: true,
   status: true,
   version: true,
+  serviceId: true,
+  categorySlug: true,
   serviceTitle: true,
   branchName: true,
   branchPinCode: true,
@@ -161,6 +165,8 @@ export class B2bJobNotifierService {
       const res = await this.technicians.resolveRecipient({
         organizationId: job.organizationId,
         branchId: job.branchId,
+        categorySlug: job.categorySlug,
+        serviceId: job.serviceId,
       });
       if (!res.eligible) {
         this.logger.log(
@@ -200,6 +206,8 @@ export class B2bJobNotifierService {
       const res = await this.technicians.resolveRecipient({
         organizationId: job.organizationId,
         branchId: job.branchId,
+        categorySlug: job.categorySlug,
+        serviceId: job.serviceId,
       });
       if (!res.eligible) return;
       const data = this.payload(job, 'WITHDRAWN');

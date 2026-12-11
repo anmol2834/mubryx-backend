@@ -76,6 +76,8 @@ interface Tech {
   fullName: string;
   phone: string | null;
   workforceMode: 'TASK_BASED' | 'JOB_BASED';
+  skillIds: string[];
+  skillSlugs: string[];
 }
 
 interface Scope {
@@ -273,6 +275,7 @@ export class B2bJobService {
         workforceMode: true,
         onboardingStatus: true,
         user: { select: { isActive: true, phone: true } },
+        skills: { select: { id: true, slug: true } },
       },
     });
     if (!t) throw new ForbiddenException('Technician profile not found.');
@@ -283,12 +286,17 @@ export class B2bJobService {
         'TECHNICIAN_INACTIVE',
       );
     }
+    const skillRows = Array.isArray(t.skills) ? t.skills : [];
     return {
       id: t.id,
       userId: t.userId,
       fullName: t.fullName ?? 'Technician',
       phone: t.user.phone ?? null,
       workforceMode: t.workforceMode,
+      skillIds: skillRows.map((s) => s.id),
+      skillSlugs: skillRows
+        .map((s) => String(s.slug ?? '').trim().toLowerCase())
+        .filter(Boolean),
     };
   }
 
@@ -308,12 +316,13 @@ export class B2bJobService {
     }));
   }
 
-  /** Open jobs this technician may accept (job-based, covered PIN, live branch). */
+  /** Open jobs this technician may accept (job-based, covered PIN, live branch, matching skill). */
   private availableWhere(
     tech: Tech,
     scopes: Scope[],
   ): Prisma.B2bWorkOrderWhereInput | null {
     if (tech.workforceMode !== 'JOB_BASED') return null;
+    if (tech.skillSlugs.length === 0) return null;
     const or = scopes
       .filter((s) => s.pins.length > 0)
       .map((s) => ({
@@ -324,6 +333,7 @@ export class B2bJobService {
     return {
       status: 'PENDING_ASSIGNMENT',
       assignedTechnicianId: null,
+      categorySlug: { in: tech.skillSlugs },
       OR: or,
       organization: { status: 'ACTIVE' },
       branch: { isActive: true, status: 'APPROVED' },
@@ -622,6 +632,8 @@ export class B2bJobService {
         id: true,
         organizationId: true,
         branchId: true,
+        serviceId: true,
+        categorySlug: true,
         status: true,
         version: true,
         assignedTechnicianId: true,
@@ -637,6 +649,8 @@ export class B2bJobService {
     const res = await this.technicians.resolveRecipient({
       organizationId: wo.organizationId,
       branchId: wo.branchId,
+      categorySlug: wo.categorySlug,
+      serviceId: wo.serviceId,
     });
     if (
       !res.eligible ||
@@ -1994,6 +2008,8 @@ export class B2bJobService {
         id: true,
         organizationId: true,
         branchId: true,
+        serviceId: true,
+        categorySlug: true,
         assignedTechnicianId: true,
       },
     });
@@ -2001,6 +2017,8 @@ export class B2bJobService {
     const res = await this.technicians.resolveRecipient({
       organizationId: wo.organizationId,
       branchId: wo.branchId,
+      categorySlug: wo.categorySlug,
+      serviceId: wo.serviceId,
     });
     if (!res.eligible)
       return { eligible: false, reason: res.reason, items: [] };
@@ -2063,6 +2081,8 @@ export class B2bJobService {
         id: true,
         organizationId: true,
         branchId: true,
+        serviceId: true,
+        categorySlug: true,
         status: true,
         version: true,
         assignedTechnicianId: true,
@@ -2096,6 +2116,8 @@ export class B2bJobService {
     const res = await this.technicians.resolveRecipient({
       organizationId: wo.organizationId,
       branchId: wo.branchId,
+      categorySlug: wo.categorySlug,
+      serviceId: wo.serviceId,
     });
     if (
       !res.eligible ||
@@ -2103,7 +2125,7 @@ export class B2bJobService {
     ) {
       throw err(
         HttpStatus.UNPROCESSABLE_ENTITY,
-        'That technician is not eligible for this branch (dedicated, job-based and covering its PIN).',
+        'That technician is not eligible for this request (must be dedicated, job-based, covering the branch PIN, and skilled in this service category).',
         'TECHNICIAN_NOT_ELIGIBLE',
         'technicianId',
       );

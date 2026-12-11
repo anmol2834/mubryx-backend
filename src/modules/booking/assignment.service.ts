@@ -2,6 +2,7 @@ import {
   Injectable,
   Logger,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   BadRequestException,
   Inject,
@@ -17,6 +18,7 @@ import {
 } from '../../infrastructure/storage/storage.provider';
 import { RedisService } from '../../infrastructure/redis/redis.service';
 import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
+import { technicianHasCategorySkill } from '../../common/utils/skill-match.util';
 import { ApplianceCategory } from '../../generated/prisma/client';
 import { withdrawDispatchOffers } from './offer-withdrawal.util';
 import { bumpNearbyVersion } from './nearby-cache.util';
@@ -55,7 +57,10 @@ export class AssignmentService {
 
     const technician = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      include: { user: true },
+      include: {
+        user: true,
+        skills: { select: { id: true, slug: true } },
+      },
     });
 
     if (!technician) {
@@ -112,12 +117,39 @@ export class AssignmentService {
             { bookingId: targetId, status: { in: ['TECHNICIAN_SEARCHING', 'PENDING_MATCHING'] } },
           ],
         },
-        include: { booking: true },
+        include: {
+          booking: true,
+          service: {
+            select: {
+              categoryId: true,
+              Category: { select: { id: true, slug: true, parentId: true } },
+            },
+          },
+        },
       });
 
       if (openItem) {
         // Self-heal a missing offer ONLY for an approved, online technician
-        // with a fresh GPS fix inside the 25 km dispatch radius.
+        // with a matching category skill and fresh GPS fix inside 25 km.
+        const openCategoryId = openItem.service?.categoryId ?? null;
+        const openParentCategoryId = openItem.service?.Category?.parentId ?? null;
+        const openCategorySlug = openItem.service?.Category?.slug ?? null;
+        if (
+          (openCategoryId || openCategorySlug) &&
+          !technicianHasCategorySkill((technician as any).skills, {
+            categoryId: openCategoryId,
+            parentCategoryId: openParentCategoryId,
+            categorySlug: openCategorySlug,
+          })
+        ) {
+          this.logger.warn(
+            `[AssignmentService] Refused self-heal offer due to skill mismatch tech=${technician.id} item=${openItem.id} categoryId=${openCategoryId}`,
+          );
+          throw new ForbiddenException(
+            'This service category is not in your selected skills.',
+          );
+        }
+
         const eligibleStatuses = ['APPROVED'];
         const lat0 = openItem.booking.serviceLatitude;
         const lng0 = openItem.booking.serviceLongitude;
@@ -228,7 +260,15 @@ export class AssignmentService {
           // 1. Lock the booking item and verify availability
           const item = await tx.bookingItem.findUnique({
             where: { id: bookingItemId },
-            include: { booking: true },
+            include: {
+              booking: true,
+              service: {
+                select: {
+                  categoryId: true,
+                  Category: { select: { id: true, slug: true, parentId: true } },
+                },
+              },
+            },
           });
 
           if (
@@ -238,6 +278,25 @@ export class AssignmentService {
           ) {
             throw new ConflictException(
               'This service item is no longer available',
+            );
+          }
+
+          // Enforce current skill match even if a stale dispatch existed prior
+          // to a skill removal from the technician's profile.
+          const itemCategoryId = (item as any).service?.categoryId ?? null;
+          const itemParentCategoryId = (item as any).service?.Category?.parentId ?? null;
+          const itemCategorySlug = (item as any).service?.Category?.slug ?? null;
+          if (
+            (itemCategoryId || itemCategorySlug) &&
+            Array.isArray((technician as any).skills) &&
+            !technicianHasCategorySkill((technician as any).skills, {
+              categoryId: itemCategoryId,
+              parentCategoryId: itemParentCategoryId,
+              categorySlug: itemCategorySlug,
+            })
+          ) {
+            throw new ForbiddenException(
+              'This service category is not in your selected skills.',
             );
           }
 
