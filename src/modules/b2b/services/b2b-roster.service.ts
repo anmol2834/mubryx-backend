@@ -243,7 +243,7 @@ export class B2bRosterService {
         const isOwnerTarget = org?.ownerMemberId === current.id;
 
         const nextPhone = v.phone ?? current.phone; // omitted phone is preserved
-        const nextStatus = (v.status ?? current.status) as string;
+        const nextStatus = v.status ?? current.status;
         const currentBranchIds = current.branchGrants
           .map((g) => g.branchId)
           .sort();

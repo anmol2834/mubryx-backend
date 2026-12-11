@@ -1,0 +1,274 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { B2bTechnicianService } from './b2b-technician.service';
+
+/** Single socket event for every B2B job change a technician should see. */
+export const B2B_JOB_EVENT = 'b2b:job';
+
+export type B2bJobAction =
+  /** New job the technician may accept (rings). */
+  | 'AVAILABLE'
+  /** No longer open to them: taken by someone else, cancelled, held. */
+  | 'WITHDRAWN'
+  /** Assigned to this technician (accepted or by an admin). */
+  | 'ASSIGNED'
+  /** Removed from this technician (reassigned, released, cancelled). */
+  | 'UNASSIGNED'
+  /** Anything else on their job changed (codes regenerated, admin note...). */
+  | 'UPDATED';
+
+interface JobSnapshot {
+  id: string;
+  requestNumber: string;
+  status: string;
+  version: number;
+  serviceTitle: string;
+  branchName: string;
+  branchPinCode: string;
+  urgency: string;
+  organizationId: string;
+  branchId: string;
+  organization: { displayName: string };
+}
+
+const SNAPSHOT_SELECT = {
+  id: true,
+  requestNumber: true,
+  status: true,
+  version: true,
+  serviceTitle: true,
+  branchName: true,
+  branchPinCode: true,
+  urgency: true,
+  organizationId: true,
+  branchId: true,
+  organization: { select: { displayName: true } },
+} as const;
+
+/**
+ * Delivers B2B job changes to dedicated technicians: a socket event to both
+ * technician rooms (profile id and user id) plus an FCM push, which rings on
+ * the alarm channel for new jobs even when the app is closed.
+ *
+ * Guarantees:
+ *  - Only technicians the resolver allows (active dedicated assignment to
+ *    that business, job-based, approved, PIN covered) ever hear about a job.
+ *  - Deliveries for one job run in order (a "withdrawn" can never overtake
+ *    the "available" it cancels).
+ *  - Fire-and-forget: a delivery failure never fails the business action;
+ *    clients resync from the API on reconnect, so a lost packet heals.
+ */
+@Injectable()
+export class B2bJobNotifierService {
+  private readonly logger = new Logger(B2bJobNotifierService.name);
+  private readonly chains = new Map<string, Promise<void>>();
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly realtime: RealtimeService,
+    private readonly push: NotificationsService,
+    private readonly technicians: B2bTechnicianService,
+  ) {}
+
+  /** Queue work for one job behind any earlier delivery for the same job. */
+  private enqueue(
+    workOrderId: string,
+    task: () => Promise<void>,
+  ): Promise<void> {
+    const prev = this.chains.get(workOrderId) ?? Promise.resolve();
+    const next = prev
+      .then(task)
+      .catch((err: unknown) =>
+        this.logger.warn(
+          `B2B job delivery failed for ${workOrderId}: ${(err as Error)?.message}`,
+        ),
+      );
+    this.chains.set(workOrderId, next);
+    void next.finally(() => {
+      if (this.chains.get(workOrderId) === next)
+        this.chains.delete(workOrderId);
+    });
+    return next;
+  }
+
+  private payload(job: JobSnapshot, action: B2bJobAction) {
+    return {
+      action,
+      workOrderId: job.id,
+      requestNumber: job.requestNumber,
+      status: job.status,
+      version: job.version,
+      serviceTitle: job.serviceTitle,
+      organizationName: job.organization.displayName,
+      branchName: job.branchName,
+      branchPinCode: job.branchPinCode,
+      urgency: job.urgency,
+      at: new Date().toISOString(),
+    };
+  }
+
+  private emit(
+    tech: { technicianId: string; technicianUserId: string },
+    data: object,
+  ) {
+    this.realtime.emitToRooms(
+      [
+        `technician:${tech.technicianId}`,
+        `technician:${tech.technicianUserId}`,
+      ],
+      B2B_JOB_EVENT,
+      data,
+    );
+  }
+
+  private pushData(
+    data: ReturnType<B2bJobNotifierService['payload']>,
+    type: string,
+  ): Record<string, string> {
+    return {
+      type,
+      action: data.action,
+      workOrderId: data.workOrderId,
+      requestNumber: data.requestNumber,
+      status: data.status,
+      serviceTitle: data.serviceTitle,
+      organizationName: data.organizationName,
+      branchName: data.branchName,
+    };
+  }
+
+  private load(workOrderId: string) {
+    return this.prisma.b2bWorkOrder.findUnique({
+      where: { id: workOrderId },
+      select: SNAPSHOT_SELECT,
+    });
+  }
+
+  /**
+   * A job is open (new, resumed or released): ring every eligible dedicated
+   * technician, optionally skipping one (the technician who released it) or
+   * limited to `only` (technicians just added to the business).
+   */
+  announce(
+    workOrderId: string,
+    opts: { exclude?: string; only?: string[] } = {},
+  ): Promise<void> {
+    return this.enqueue(workOrderId, async () => {
+      const job = await this.load(workOrderId);
+      if (!job || job.status !== 'PENDING_ASSIGNMENT') return;
+      const res = await this.technicians.resolveRecipient({
+        organizationId: job.organizationId,
+        branchId: job.branchId,
+      });
+      if (!res.eligible) {
+        this.logger.log(
+          `No technician alerted for ${job.requestNumber}: ${res.reason}`,
+        );
+        return;
+      }
+      const data = this.payload(job, 'AVAILABLE');
+      const urgent = job.urgency === 'URGENT' ? 'URGENT · ' : '';
+      await Promise.all(
+        res.recipients
+          .filter(
+            (r) =>
+              r.technicianId !== opts.exclude &&
+              (!opts.only || opts.only.includes(r.technicianId)),
+          )
+          .map(async (r) => {
+            this.emit(r, data);
+            await this.push.sendB2bJobPush(r.technicianUserId, 'alert', {
+              title: `🚨 ${urgent}New business job`,
+              body: `${job.serviceTitle} · ${job.organization.displayName}, ${job.branchName} (${job.branchPinCode})`,
+              data: this.pushData(data, 'B2B_JOB_AVAILABLE'),
+            });
+          }),
+      );
+    });
+  }
+
+  /**
+   * The job stopped being open (taken, cancelled, put on hold): silence the
+   * alarm for everyone who may still be ringing, except `keep` (the new owner).
+   */
+  withdraw(workOrderId: string, opts: { keep?: string } = {}): Promise<void> {
+    return this.enqueue(workOrderId, async () => {
+      const job = await this.load(workOrderId);
+      if (!job) return;
+      const res = await this.technicians.resolveRecipient({
+        organizationId: job.organizationId,
+        branchId: job.branchId,
+      });
+      if (!res.eligible) return;
+      const data = this.payload(job, 'WITHDRAWN');
+      await Promise.all(
+        res.recipients
+          .filter((r) => r.technicianId !== opts.keep)
+          .map(async (r) => {
+            this.emit(r, data);
+            await this.push.sendB2bJobPush(r.technicianUserId, 'withdraw', {
+              title: 'Job no longer available',
+              body: `${job.serviceTitle} · ${job.organization.displayName}`,
+              data: this.pushData(data, 'B2B_JOB_WITHDRAWN'),
+            });
+          }),
+      );
+    });
+  }
+
+  /** A change on one technician's own job. `push` adds a notification. */
+  toTechnician(
+    workOrderId: string,
+    technicianId: string,
+    action: B2bJobAction,
+    push?: { title: string; body: string; ring?: boolean },
+  ): Promise<void> {
+    return this.enqueue(workOrderId, async () => {
+      const [job, tech] = await Promise.all([
+        this.load(workOrderId),
+        this.prisma.technicianProfile.findUnique({
+          where: { id: technicianId },
+          select: { id: true, userId: true },
+        }),
+      ]);
+      if (!job || !tech) return;
+      const data = this.payload(job, action);
+      const target = { technicianId: tech.id, technicianUserId: tech.userId };
+      this.emit(target, data);
+      if (push) {
+        await this.push.sendB2bJobPush(
+          tech.userId,
+          push.ring ? 'alert' : 'update',
+          {
+            title: push.title,
+            body: push.body,
+            data: this.pushData(
+              data,
+              push.ring ? 'B2B_JOB_ASSIGNED' : 'B2B_JOB_UPDATE',
+            ),
+          },
+        );
+      }
+    });
+  }
+
+  /** Lets operations screens refresh (admins already poll; this makes it instant). */
+  toAdmins(workOrderId: string, action: string): void {
+    this.realtime.emitToRooms(
+      ['role:ADMIN', 'role:SUPER_ADMIN'],
+      'b2b:work-order',
+      {
+        workOrderId,
+        action,
+        at: new Date().toISOString(),
+      },
+    );
+  }
+
+  /** Wait for queued deliveries (tests and graceful shutdown). */
+  async drain(): Promise<void> {
+    await Promise.all([...this.chains.values()]);
+  }
+}

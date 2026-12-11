@@ -50,7 +50,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       message = exception.message;
       details = exception.details;
 
-    // -- 2. NestJS / Fastify HttpException ----------------------------
+      // -- 2. NestJS / Fastify HttpException ----------------------------
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const response = exception.getResponse();
@@ -73,7 +73,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         } else {
           message = (r['message'] as string) ?? exception.message;
           // Field-level domain errors, e.g. new BadRequestException({ field, message }).
-          if (typeof r['field'] === 'string') {
+          if (Array.isArray(r['details'])) {
+            // Multi-field domain errors, e.g. { message, errorCode, details: [{ field, message }] }.
+            details = r['details'] as unknown[];
+          } else if (typeof r['field'] === 'string') {
             details = [{ field: r['field'], message }];
           }
         }
@@ -81,7 +84,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = exception.message;
       }
 
-    // -- 3. Prisma known errors --------------------------------------
+      // -- 3. Prisma known errors --------------------------------------
     } else if (exception instanceof PrismaClientKnownRequestError) {
       const prismaResult = this.mapPrismaError(exception);
       status = prismaResult.status;
@@ -93,10 +96,17 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         { requestId, method, url },
       );
 
-    // -- 4. Generic Error (catch-all) --------------------------------
+      // -- 4. Generic Error (catch-all) --------------------------------
     } else if (exception instanceof Error) {
       this.logger.error(
-        'Unhandled error [' + requestId + '] ' + method + ' ' + url + ': ' + exception.message,
+        'Unhandled error [' +
+          requestId +
+          '] ' +
+          method +
+          ' ' +
+          url +
+          ': ' +
+          exception.message,
         exception.stack,
       );
       // In production, never leak internal error messages to the client.
@@ -106,17 +116,38 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = exception.message;
       }
 
-    // -- 5. Unknown thrown value --------------------------------------
+      // -- 5. Unknown thrown value --------------------------------------
     } else {
       this.logger.error(
-        'Non-Error thrown [' + requestId + '] ' + method + ' ' + url + ': ' + String(exception),
+        'Non-Error thrown [' +
+          requestId +
+          '] ' +
+          method +
+          ' ' +
+          url +
+          ': ' +
+          String(exception),
       );
     }
 
     // Log all server errors (5xx) with full stack trace
-    if (status >= HttpStatus.INTERNAL_SERVER_ERROR && exception instanceof Error) {
+    if (
+      status >= HttpStatus.INTERNAL_SERVER_ERROR &&
+      exception instanceof Error
+    ) {
       this.logger.error(
-        '[' + requestId + '] ' + method + ' ' + url + ' -> ' + status + ' ' + errorCode + ': ' + exception.message,
+        '[' +
+          requestId +
+          '] ' +
+          method +
+          ' ' +
+          url +
+          ' -> ' +
+          status +
+          ' ' +
+          errorCode +
+          ': ' +
+          exception.message,
         exception.stack,
       );
     }
@@ -129,7 +160,18 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       !(status === HttpStatus.NOT_FOUND && /^\/(health|favicon)/.test(url))
     ) {
       this.logger.warn(
-        '[' + requestId + '] ' + method + ' ' + url + ' -> ' + status + ' ' + errorCode + ': ' + message,
+        '[' +
+          requestId +
+          '] ' +
+          method +
+          ' ' +
+          url +
+          ' -> ' +
+          status +
+          ' ' +
+          errorCode +
+          ': ' +
+          message,
       );
     }
 
@@ -182,7 +224,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         return {
           status: HttpStatus.CONFLICT,
           errorCode: 'TRANSACTION_CONFLICT',
-          message: 'This operation could not be completed due to a concurrent conflict. Please retry.',
+          message:
+            'This operation could not be completed due to a concurrent conflict. Please retry.',
         };
       case 'P2025': // Record not found
         return {

@@ -14,6 +14,8 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { TechnicianBookingService } from './technician-booking.service';
 import { ReviewsService } from '../reviews/reviews.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { PartCatalogService } from '../parts-catalog/part-catalog.service';
+import { BookingPartsPricingService } from '../booking/booking-parts-pricing.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { WalletService } from '../wallet/wallet.service';
@@ -171,6 +173,11 @@ describe('Mubryx Enterprise Service Lifecycle & Security Gate Tests', () => {
         { provide: InvoiceService, useValue: invoiceService },
         { provide: RedisService, useValue: redis },
         { provide: STORAGE_PROVIDER, useValue: storageProvider },
+        { provide: PartCatalogService, useValue: {} },
+        {
+          provide: BookingPartsPricingService,
+          useValue: { recalculate: jest.fn().mockResolvedValue(undefined), invalidate: jest.fn().mockResolvedValue(undefined) },
+        },
       ],
     }).compile();
 

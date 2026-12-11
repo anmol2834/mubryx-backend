@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Patch,
+  Post,
   Param,
   Query,
   Body,
@@ -70,6 +71,19 @@ export class AdminBookingsController {
     @Res() res: any,
   ) {
     return this.customerBookingService.streamInvoice(id, res, { authorization });
+  }
+
+  @Post(':id/spare-parts/:partId/decision')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Confirm (with the selling price per unit) or reject a part waiting for verification' })
+  async decideSparePart(
+    @Param('id') id: string,
+    @Param('partId') partId: string,
+    @Body() body: { decision?: string; unitPrice?: number; reason?: string },
+    @CurrentUser() user: any,
+  ) {
+    const adminUserId = user?.userId || user?.sub || user?.id;
+    return this.bookingsService.decideSparePart(adminUserId, id, partId, body ?? {});
   }
 
   @Patch(':id/status')

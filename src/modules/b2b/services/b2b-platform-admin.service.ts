@@ -21,6 +21,7 @@ import {
   normalizeLoginId,
 } from '../b2b-crypto.util';
 import { ACTIVATION_TTL_SECONDS, B2B_POLICY_VERSION } from '../b2b.constants';
+import { B2bWorkOrderMediaService } from './b2b-work-order-media.service';
 import {
   BRANCH_DTO_SELECT,
   MEMBER_DTO_SELECT,
@@ -91,6 +92,7 @@ export class B2bPlatformAdminService {
     private readonly technicians: B2bTechnicianService,
     private readonly coverage: CoverageService,
     private readonly audit: AuditLogService,
+    private readonly workOrderMedia: B2bWorkOrderMediaService,
   ) {}
 
   // ── Onboarding (idempotent, single transaction) ────────────────────────
@@ -263,9 +265,9 @@ export class B2bPlatformAdminService {
 
   private async freeLoginId(displayName: string): Promise<string> {
     for (let round = 0; round < 5; round++) {
-      const candidates = Array.from(new Set(
-        Array.from({ length: 8 }, () => generateLoginId(displayName)),
-      ));
+      const candidates = Array.from(
+        new Set(Array.from({ length: 8 }, () => generateLoginId(displayName))),
+      );
       const taken = await this.prisma.b2bOrganization.findMany({
         where: {
           OR: [
@@ -276,13 +278,18 @@ export class B2bPlatformAdminService {
         select: { loginIdNormalized: true, internalCode: true },
       });
       const used = new Set(
-        taken.flatMap((t) => [t.loginIdNormalized, t.internalCode.toLowerCase()]),
+        taken.flatMap((t) => [
+          t.loginIdNormalized,
+          t.internalCode.toLowerCase(),
+        ]),
       );
       const free = candidates.find((c) => !used.has(c));
       if (free) return free;
     }
     // 40 straight collisions in a ~887M space means something is wrong.
-    throw new ConflictException('Could not generate a free login ID. Try again.');
+    throw new ConflictException(
+      'Could not generate a free login ID. Try again.',
+    );
   }
 
   private assertGeneratedLoginId(loginIdNormalized: string) {
@@ -471,7 +478,9 @@ export class B2bPlatformAdminService {
     });
     if (!org) throw new NotFoundException('Organization not found.');
     const limit = Math.min(50, Math.max(1, Number(params.limit) || 20));
-    const q = String(params.search ?? '').trim().slice(0, 80);
+    const q = String(params.search ?? '')
+      .trim()
+      .slice(0, 80);
     const digits = q.replace(/\D/g, '');
     const live = { organizationId: id, status: { not: 'REMOVED' as const } };
     const searchWhere = q
@@ -541,7 +550,10 @@ export class B2bPlatformAdminService {
       this.prisma.b2bBranch.count({ where }),
       this.prisma.b2bBranch.findMany({
         where,
-        orderBy: [{ createdAt: status === 'IN_REVIEW' ? 'asc' : 'desc' }, { id: 'asc' }],
+        orderBy: [
+          { createdAt: status === 'IN_REVIEW' ? 'asc' : 'desc' },
+          { id: 'asc' },
+        ],
         skip: (page - 1) * limit,
         take: limit,
         select: {
@@ -579,7 +591,10 @@ export class B2bPlatformAdminService {
     branchId: string,
     body: { decision: 'APPROVE' | 'REJECT'; note?: string },
   ) {
-    const note = String(body.note ?? '').trim().slice(0, 500) || null;
+    const note =
+      String(body.note ?? '')
+        .trim()
+        .slice(0, 500) || null;
     if (body.decision === 'REJECT' && (!note || note.length < 4)) {
       throw new BadRequestException({
         field: 'note',
@@ -621,7 +636,9 @@ export class B2bPlatformAdminService {
               },
       });
       if (res.count === 0)
-        throw new ConflictException('This branch request was already reviewed.');
+        throw new ConflictException(
+          'This branch request was already reviewed.',
+        );
       if (body.decision === 'APPROVE') {
         const org = await tx.b2bOrganization.findUnique({
           where: { id },
@@ -629,7 +646,9 @@ export class B2bPlatformAdminService {
         });
         if (org?.ownerMemberId)
           await tx.b2bMemberBranch.createMany({
-            data: [{ memberId: org.ownerMemberId, branchId, organizationId: id }],
+            data: [
+              { memberId: org.ownerMemberId, branchId, organizationId: id },
+            ],
             skipDuplicates: true,
           });
       }
@@ -683,8 +702,20 @@ export class B2bPlatformAdminService {
         message: 'Type the business login ID exactly to confirm.',
       });
     }
+    const photoKeys: string[] = [];
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "b2b_organizations" WHERE id = ${id} FOR UPDATE`;
+      // Service-request photos are removed from storage after the commit.
+      const photos = await tx.b2bWorkOrderAttachment.findMany({
+        where: { organizationId: id },
+        select: { storageKey: true },
+      });
+      photoKeys.push(...photos.map((p) => p.storageKey));
+      const jobPhotos = await tx.b2bJobPhoto.findMany({
+        where: { organizationId: id },
+        select: { storageKey: true },
+      });
+      photoKeys.push(...jobPhotos.map((p) => p.storageKey));
       // The owner pointer is RESTRICT; clear it so the cascade can run.
       await tx.b2bOrganization.update({
         where: { id },
@@ -692,6 +723,7 @@ export class B2bPlatformAdminService {
       });
       await tx.b2bOrganization.delete({ where: { id } });
     });
+    if (photoKeys.length) void this.workOrderMedia.removeMany(photoKeys);
     void this.audit.log({
       userId: adminId,
       action: 'B2B_ORGANIZATION_DELETED',
@@ -1220,7 +1252,7 @@ export class B2bPlatformAdminService {
       // Repair owner access: grant every active branch.
       await tx.b2bMemberBranch.createMany({
         data: org.branches.map((b) => ({
-          memberId: ownerId!,
+          memberId: ownerId,
           branchId: b.id,
           organizationId: id,
         })),

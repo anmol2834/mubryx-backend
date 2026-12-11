@@ -5,12 +5,24 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  HttpStatus,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RealtimeService } from '../../realtime/services/realtime.service';
 import { REALTIME_EVENTS } from '../../realtime/constants/realtime-events.constant';
-import { BookingStatus, BookingSparePart, ApplianceCategory } from '../../generated/prisma/client';
+import { BookingStatus, BookingSparePart, ApplianceCategory, Prisma } from '../../generated/prisma/client';
+import { BookingPartsPricingService } from '../booking/booking-parts-pricing.service';
+import { PartCatalogService } from '../parts-catalog/part-catalog.service';
+import {
+  BILLABLE_BOOKING_PART,
+  checkIdempotencyKey,
+  checkQuantity,
+  checkUnit,
+  lineTotalOf,
+  sumBilled,
+  usageError,
+} from '../parts-catalog/part-usage.util';
 import { WalletService } from '../wallet/wallet.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
@@ -38,6 +50,8 @@ export class TechnicianBookingService {
     private readonly invoiceService: InvoiceService,
     private readonly redis: RedisService,
     @Inject(STORAGE_PROVIDER) private readonly storageProvider: StorageProvider,
+    private readonly partCatalog: PartCatalogService,
+    private readonly partsPricing: BookingPartsPricingService,
   ) {}
 
   private async getTechnicianProfile(userId: string) {
@@ -138,7 +152,7 @@ export class TechnicianBookingService {
             (item: any) => item.technicianId === technician.id,
           );
         if (hasAccess) {
-          return parsed;
+          return this.withMine(parsed, technician.id);
         }
       } catch {}
     }
@@ -159,7 +173,7 @@ export class TechnicianBookingService {
           },
         },
         statusHistory: { orderBy: { createdAt: 'asc' } },
-        spareParts: true,
+        spareParts: { where: { removedAt: null }, orderBy: { createdAt: 'asc' } },
       },
     });
 
@@ -219,7 +233,15 @@ export class TechnicianBookingService {
       .set(cacheKey, JSON.stringify(enrichedBooking), 30)
       .catch(() => {});
 
-    return enrichedBooking;
+    return this.withMine(enrichedBooking, technician.id);
+  }
+
+  /** Marks the items the caller holds; the cache is shared, so this is per request. */
+  private withMine<T extends { items?: any[] }>(booking: T, technicianId: string): T {
+    return {
+      ...booking,
+      items: (booking.items ?? []).map((i: any) => ({ ...i, isMine: i.technicianId === technicianId })),
+    };
   }
 
   private resolveApplianceCategory(item: any): ApplianceCategory | null {
@@ -472,7 +494,7 @@ export class TechnicianBookingService {
           ...(isCompleting
             ? {
                 include: {
-                  spareParts: true,
+                  spareParts: { where: BILLABLE_BOOKING_PART },
                   extraCharges: {
                     where: {
                       status: { in: ['APPROVED', 'POSTED_TO_INVOICE'] },
@@ -489,11 +511,7 @@ export class TechnicianBookingService {
         if (isCompleting) {
           const fullBooking = b as any;
 
-          const sparePartsTotal =
-            fullBooking?.spareParts?.reduce(
-              (sum: number, part: any) => sum + part.unitPrice * part.quantity,
-              0,
-            ) || 0;
+          const sparePartsTotal = sumBilled(fullBooking?.spareParts);
           const customerExtraChargesTotal =
             fullBooking?.extraCharges?.reduce(
               (sum: number, c: any) => sum + c.taxableAmount,
@@ -957,206 +975,216 @@ export class TechnicianBookingService {
     return { happyCode };
   }
 
+  // ─── Spare parts (retail) ─────────────────────────────────────────────────
+  // Every write re-checks: the technician holds the service item, the job is
+  // still editable, and a catalogue part fits that item's category.
+
+  private static readonly LOCKED_BOOKING = ['SERVICE_COMPLETED', 'PAYMENT_PENDING', 'COMPLETED', 'CANCELLED', 'FAILED'];
+  private static readonly LOCKED_ITEM = ['SERVICE_COMPLETED', 'CANCELLED'];
+
+  /** The booking and (when given) the service item, if this technician may change parts on it. */
+  private async partsContext(technicianId: string, bookingId: string, bookingItemId?: string | null) {
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      select: {
+        id: true,
+        status: true,
+        isFinalized: true,
+        invoiceNumber: true,
+        technicianId: true,
+        items: {
+          select: { id: true, technicianId: true, status: true, serviceId: true, serviceTitleSnapshot: true },
+        },
+      },
+    });
+    const mine = booking?.items.filter((i) => i.technicianId === technicianId) ?? [];
+    if (!booking || (booking.technicianId !== technicianId && !mine.length)) {
+      throw new ForbiddenException('You do not have access to this booking');
+    }
+    if (booking.isFinalized || booking.invoiceNumber || TechnicianBookingService.LOCKED_BOOKING.includes(booking.status)) {
+      throw new ConflictException(`Cannot modify spare parts when booking is ${booking.status}`);
+    }
+    let item: (typeof booking.items)[number] | null = null;
+    if (bookingItemId) {
+      item = booking.items.find((i) => i.id === bookingItemId) ?? null;
+      if (!item) throw new NotFoundException('This service item is not part of the booking.');
+      if (item.technicianId !== technicianId) {
+        throw new ForbiddenException('This service item is assigned to another technician.');
+      }
+      if (TechnicianBookingService.LOCKED_ITEM.includes(item.status)) {
+        throw new ConflictException('This service item is already closed.');
+      }
+    }
+    return { booking, item, mine };
+  }
+
+  /** Parts that fit one service item of the booking, searchable. */
+  async searchSpareParts(
+    userId: string,
+    bookingId: string,
+    bookingItemId: string,
+    query: { q?: string; cursor?: string; limit?: number },
+  ) {
+    const technician = await this.getTechnicianProfile(userId);
+    const { item } = await this.partsContext(technician.id, bookingId, bookingItemId);
+    const scope = await this.partCatalog.scopeForService(item!.serviceId, { title: item!.serviceTitleSnapshot });
+    const page = await this.partCatalog.search(scope, { ...query, channel: 'RETAIL' });
+    return {
+      item: {
+        id: item!.id,
+        serviceTitle: item!.serviceTitleSnapshot,
+        category: scope.categoryName,
+        subCategory: scope.subCategoryName,
+      },
+      available: scope.available,
+      reason: scope.reason ?? null,
+      ...page,
+    };
+  }
+
   async addSparePart(
     userId: string,
     bookingId: string,
-    item: {
-      name: string;
+    body: {
+      bookingItemId?: string;
+      partId?: string;
+      name?: string;
       category?: string;
-      unitPrice: number;
-      quantity: number;
+      unitPrice?: number;
+      quantity: number | string;
+      unit?: string;
+      idempotencyKey?: string;
     },
   ) {
     const technician = await this.getTechnicianProfile(userId);
+    const key = checkIdempotencyKey(body.idempotencyKey);
+    const { item, mine } = await this.partsContext(technician.id, bookingId, body.bookingItemId);
 
-    const booking = await this.prisma.booking.findUnique({
-      where: { id: bookingId },
-      include: { items: true },
-    });
-    if (
-      !booking ||
-      (booking.technicianId !== technician.id &&
-        !booking.items?.some((i: any) => i.technicianId === technician.id))
-    ) {
-      throw new ForbiddenException('You do not have access to this booking');
+    if (key) {
+      const prior = await this.prisma.bookingSparePart.findUnique({
+        where: { bookingId_idempotencyKey: { bookingId, idempotencyKey: key } },
+      });
+      if (prior) return this.replayed(prior, body);
     }
 
-    if (
-      booking.isFinalized ||
-      ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(
-        booking.status,
-      )
-    ) {
-      throw new ConflictException(
-        `Cannot modify spare parts when booking is ${booking.status}`,
-      );
-    }
-
-    const newPart = await this.prisma.bookingSparePart.create({
-      data: {
+    let data: Prisma.BookingSparePartUncheckedCreateInput;
+    if (body.partId) {
+      if (!item) {
+        throw usageError(HttpStatus.BAD_REQUEST, 'Choose the service item the part was used on.', 'ITEM_REQUIRED', 'bookingItemId');
+      }
+      const scope = await this.partCatalog.scopeForService(item.serviceId, { title: item.serviceTitleSnapshot });
+      const resolved = await this.partCatalog.resolveForUse(scope, body.partId, 'RETAIL');
+      const unit = resolved.entry.unit;
+      const quantity = checkQuantity(body.quantity, unit);
+      const unitPrice = resolved.confirm ? (resolved.unitPrice as number) : 0;
+      data = {
         bookingId,
-        name: item.name,
-        category: item.category,
-        unitPrice: item.unitPrice,
-        quantity: item.quantity,
-      },
-    });
+        bookingItemId: item.id,
+        partId: resolved.entry.id,
+        partCode: resolved.entry.partCode,
+        name: resolved.entry.name,
+        category: resolved.entry.subsystem ?? resolved.entry.familyName ?? null,
+        unit,
+        quantity,
+        unitPrice,
+        lineTotal: lineTotalOf(unitPrice, quantity),
+        status: resolved.confirm ? 'CONFIRMED' : 'PENDING_VERIFICATION',
+      };
+    } else {
+      // Free text (older app versions, or a part not in the list): recorded for
+      // verification. The typed price is kept for the admin and never billed.
+      const name = String(body.name ?? '').trim();
+      if (name.length < 2 || name.length > 120) {
+        throw usageError(HttpStatus.BAD_REQUEST, 'Enter the part name (2–120 characters).', 'INVALID_NAME', 'name');
+      }
+      const unit = checkUnit(body.unit);
+      const quantity = checkQuantity(body.quantity, unit);
+      const typed = Number(body.unitPrice);
+      data = {
+        bookingId,
+        bookingItemId: item?.id ?? (mine.length === 1 ? mine[0].id : null),
+        name,
+        category: body.category ? String(body.category).slice(0, 60) : null,
+        unit,
+        quantity,
+        unitPrice: 0,
+        lineTotal: 0,
+        status: 'PENDING_VERIFICATION',
+        requestedUnitPrice: Number.isFinite(typed) && typed > 0 ? Math.round(typed * 100) / 100 : null,
+      };
+    }
 
-    await this.recalculateBookingPricing(bookingId, technician.id);
-    return newPart;
+    let created;
+    try {
+      created = await this.prisma.bookingSparePart.create({
+        data: {
+          ...data,
+          technicianId: technician.id,
+          technicianName: technician.fullName ?? technician.user?.name ?? null,
+          idempotencyKey: key,
+        },
+      });
+    } catch (e: any) {
+      // Same key sent twice at once: the first write wins, the replay returns it.
+      if (key && e?.code === 'P2002') {
+        const prior = await this.prisma.bookingSparePart.findUnique({
+          where: { bookingId_idempotencyKey: { bookingId, idempotencyKey: key } },
+        });
+        if (prior) return this.replayed(prior, body);
+      }
+      throw e;
+    }
+    await this.partsPricing.recalculate(bookingId, technician.id);
+    return created;
+  }
+
+  /** A retry of the same add returns the line already recorded. */
+  private replayed(prior: BookingSparePart, body: { partId?: string; bookingItemId?: string; name?: string }) {
+    const same =
+      (body.partId ? prior.partId === body.partId : !prior.partId && prior.name === String(body.name ?? '').trim()) &&
+      (!body.bookingItemId || prior.bookingItemId === body.bookingItemId);
+    if (!same) {
+      throw usageError(HttpStatus.CONFLICT, 'This request key was already used for a different part.', 'IDEMPOTENCY_MISMATCH');
+    }
+    return prior;
+  }
+
+  /** A line this technician may change: on their item (or an older line without one). */
+  private async ownLine(technicianId: string, bookingId: string, partId: string) {
+    const part = await this.prisma.bookingSparePart.findUnique({ where: { id: partId } });
+    if (!part || part.bookingId !== bookingId || part.removedAt) {
+      throw new NotFoundException('This spare part is not on the booking.');
+    }
+    await this.partsContext(technicianId, bookingId, part.bookingItemId);
+    if (part.status === 'REJECTED') throw new ConflictException('This part was rejected and cannot be changed.');
+    return part;
   }
 
   async removeSparePart(userId: string, bookingId: string, partId: string) {
     const technician = await this.getTechnicianProfile(userId);
-
-    const part = await this.prisma.bookingSparePart.findUnique({
+    await this.ownLine(technician.id, bookingId, partId);
+    // Kept on record (who used what), but no longer billed or shown on the job.
+    await this.prisma.bookingSparePart.update({
       where: { id: partId },
-      include: { booking: { include: { items: true } } },
+      data: { removedAt: new Date(), removedReason: 'Removed by technician' },
     });
-    const hasAccess =
-      part &&
-      part.bookingId === bookingId &&
-      (part.booking.technicianId === technician.id ||
-        part.booking.items?.some((i: any) => i.technicianId === technician.id));
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this spare part');
-    }
-
-    if (
-      part.booking.isFinalized ||
-      ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(
-        part.booking.status,
-      )
-    ) {
-      throw new ConflictException(
-        `Cannot modify spare parts when booking is ${part.booking.status}`,
-      );
-    }
-
-    await this.prisma.bookingSparePart.delete({ where: { id: partId } });
-    await this.recalculateBookingPricing(bookingId, technician.id);
+    await this.partsPricing.recalculate(bookingId, technician.id);
     return { success: true };
   }
 
-  async updateSparePartQuantity(
-    userId: string,
-    bookingId: string,
-    partId: string,
-    quantity: number,
-  ) {
+  async updateSparePartQuantity(userId: string, bookingId: string, partId: string, quantity: number | string) {
     const technician = await this.getTechnicianProfile(userId);
-
-    const part = await this.prisma.bookingSparePart.findUnique({
-      where: { id: partId },
-      include: { booking: { include: { items: true } } },
-    });
-    const hasAccess =
-      part &&
-      part.bookingId === bookingId &&
-      (part.booking.technicianId === technician.id ||
-        part.booking.items?.some((i: any) => i.technicianId === technician.id));
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this spare part');
-    }
-
-    if (
-      part.booking.isFinalized ||
-      ['SERVICE_COMPLETED', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(
-        part.booking.status,
-      )
-    ) {
-      throw new ConflictException(
-        `Cannot modify spare parts when booking is ${part.booking.status}`,
-      );
-    }
-
+    const part = await this.ownLine(technician.id, bookingId, partId);
+    const q = checkQuantity(quantity, part.unit);
     const updated = await this.prisma.bookingSparePart.update({
       where: { id: partId },
-      data: { quantity },
+      data: {
+        quantity: q,
+        lineTotal: part.status === 'CONFIRMED' ? lineTotalOf(part.unitPrice, q) : 0,
+      },
     });
-
-    await this.recalculateBookingPricing(bookingId, technician.id);
+    await this.partsPricing.recalculate(bookingId, technician.id);
     return updated;
   }
 
-  private async recalculateBookingPricing(
-    bookingId: string,
-    technicianId?: string,
-  ) {
-    const booking = await this.prisma.booking.findUnique({
-      where: { id: bookingId },
-      include: {
-        items: true,
-        spareParts: true,
-        extraCharges: {
-          where: {
-            status: { in: ['APPROVED', 'POSTED_TO_INVOICE'] },
-            payer: 'CUSTOMER',
-          },
-        },
-      },
-    });
-    if (!booking) return;
-
-    const subtotal =
-      Math.round(
-        booking.items.reduce(
-          (sum, item) => sum + item.unitPrice * item.quantity,
-          0,
-        ) * 100,
-      ) / 100;
-    const sparePartsTotal =
-      Math.round(
-        booking.spareParts.reduce(
-          (sum, part) => sum + part.unitPrice * part.quantity,
-          0,
-        ) * 100,
-      ) / 100;
-    const extraChargesTotal =
-      Math.round(
-        (booking.extraCharges || []).reduce(
-          (sum, c) => sum + c.taxableAmount,
-          0,
-        ) * 100,
-      ) / 100;
-
-    const totalTaxable =
-      Math.round((subtotal + sparePartsTotal + extraChargesTotal) * 100) / 100;
-    const tax = Math.round(totalTaxable * 0.18 * 100) / 100;
-    const totalAmount =
-      Math.round((totalTaxable + tax - booking.discount) * 100) / 100;
-
-    await this.prisma.booking.update({
-      where: { id: bookingId },
-      data: { subtotal, tax, totalAmount },
-    });
-
-    this.redis.del(`booking:tech-detail:${bookingId}`).catch(() => {});
-    if (booking.customerId) {
-      this.redis.del(`booking:customer:${booking.customerId}:all`).catch(() => {});
-      this.redis.del(`booking:customer:${booking.customerId}:upcoming`).catch(() => {});
-      this.redis.del(`booking:customer:${booking.customerId}:detail:${bookingId}`).catch(() => {});
-    }
-
-    this.realtimeService.emitBookingEvent(
-      bookingId,
-      REALTIME_EVENTS.BOOKING.STATUS_CHANGED,
-      {
-        bookingId,
-        bookingNumber: booking.bookingNumber,
-        customerId: booking.customerId,
-        technicianId: technicianId || booking.technicianId,
-        status: booking.status,
-        pricing: {
-          subtotal,
-          discount: booking.discount,
-          tax,
-          total: totalAmount,
-        },
-        totalAmount,
-        spareParts: booking.spareParts,
-        updatedAt: new Date().toISOString(),
-      } as any,
-    );
-  }
 }

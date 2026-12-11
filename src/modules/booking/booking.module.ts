@@ -14,6 +14,7 @@ import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
 import { PdfInvoiceService } from './pdf-invoice.service';
 import { InvoiceService } from './invoice.service';
 import { InvoiceProcessor } from './invoice.processor';
+import { BookingPartsPricingService } from './booking-parts-pricing.service';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { InvoiceProcessor } from './invoice.processor';
     PdfInvoiceService,
     InvoiceService,
     InvoiceProcessor,
+    BookingPartsPricingService,
   ],
   exports: [
     BookingService,
@@ -39,6 +41,7 @@ import { InvoiceProcessor } from './invoice.processor';
     AssignmentService,
     PdfInvoiceService,
     InvoiceService,
+    BookingPartsPricingService,
   ],
 })
 export class BookingModule {}

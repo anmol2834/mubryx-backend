@@ -1,3 +1,4 @@
+import { B2bDayReportService } from './services/b2b-day-report.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { AdminModule } from '../admin/admin.module';
@@ -14,16 +15,33 @@ import { B2bRecoveryService } from './services/b2b-recovery.service';
 import { B2bSessionService } from './services/b2b-session.service';
 import { B2bTechnicianService } from './services/b2b-technician.service';
 import { B2bThrottleService } from './services/b2b-throttle.service';
+import { B2bCatalogQueryService } from './services/b2b-catalog.service';
 import { B2bAccessGuard } from './guards/b2b-access.guard';
+import { B2bMediaController } from './controllers/b2b-media.controller';
+import { B2bWorkOrderService } from './services/b2b-work-order.service';
+import { B2bWorkOrderAdminService } from './services/b2b-work-order-admin.service';
+import { B2bWorkOrderMediaService } from './services/b2b-work-order-media.service';
+import { B2bJobService } from './services/b2b-job.service';
+import { B2bJobNotifierService } from './services/b2b-job-notifier.service';
+import { B2bTechnicianJobsController } from './controllers/b2b-technician-jobs.controller';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 /**
  * Mubryx Business identity + authorization. The global B2bAccessGuard is
  * registered in AppModule (after JwtAuthGuard / RolesGuard) and resolves its
  * dependencies from this module's exports.
  */
+import { PartsCatalogModule } from '../parts-catalog/parts-catalog.module';
+
 @Module({
-  imports: [AuthModule, AdminModule, CoverageModule],
-  controllers: [B2bAuthController, B2bPortalController, AdminB2bController],
+  imports: [AuthModule, AdminModule, CoverageModule, NotificationsModule, PartsCatalogModule],
+  controllers: [
+    B2bAuthController,
+    B2bPortalController,
+    AdminB2bController,
+    B2bMediaController,
+    B2bTechnicianJobsController,
+  ],
   providers: [
     B2bConfig,
     B2bAuthService,
@@ -33,7 +51,14 @@ import { B2bAccessGuard } from './guards/b2b-access.guard';
     B2bRecoveryService,
     B2bSessionService,
     B2bTechnicianService,
+    B2bDayReportService,
     B2bThrottleService,
+    B2bCatalogQueryService,
+    B2bWorkOrderService,
+    B2bWorkOrderAdminService,
+    B2bWorkOrderMediaService,
+    B2bJobService,
+    B2bJobNotifierService,
     B2bAccessGuard,
   ],
   exports: [B2bConfig, B2bSessionService, B2bTechnicianService, B2bAccessGuard],

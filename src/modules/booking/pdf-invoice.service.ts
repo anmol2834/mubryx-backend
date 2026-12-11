@@ -1,3 +1,4 @@
+import { billedAmount } from '../parts-catalog/part-usage.util';
 import { Injectable, Logger } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 
@@ -311,7 +312,7 @@ export class PdfInvoiceService {
 
           spareParts.forEach((part: any, idx: number) => {
             const rowBg = idx % 2 === 0 ? '#FFFFFF' : lightBg;
-            const partTotal = (part.unitPrice || 0) * (part.quantity || 1);
+            const partTotal = billedAmount(part);
             doc.rect(40, currentY, 515, 22).fillAndStroke(rowBg, borderSlate);
             doc.fillColor(slateText).fontSize(8.5).font('Helvetica');
             doc.text(String(idx + 1), 48, currentY + 6);
@@ -322,7 +323,11 @@ export class PdfInvoiceService {
               });
             doc
               .font('Helvetica')
-              .text(String(part.quantity || 1), 315, currentY + 6, {
+              .text(
+                `${part.quantity ?? 1}${part.unit && part.unit !== 'each' ? ` ${part.unit}` : ''}`,
+                315,
+                currentY + 6,
+                {
                 width: 30,
                 align: 'center',
               });

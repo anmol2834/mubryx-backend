@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Logger,
   Optional,
 } from '@nestjs/common';
@@ -18,6 +19,8 @@ import { withdrawDispatchOffers } from '../../booking/offer-withdrawal.util';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { InvoiceService } from '../../booking/invoice.service';
 import { signInvoicePath } from '../../../common/security/signed-url.util';
+import { BookingPartsPricingService } from '../../booking/booking-parts-pricing.service';
+import { lineTotalOf } from '../../parts-catalog/part-usage.util';
 @Injectable()
 export class AdminBookingsService {
   private readonly logger = new Logger(AdminBookingsService.name);
@@ -29,6 +32,7 @@ export class AdminBookingsService {
     private readonly redis: RedisService,
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly invoiceService?: InvoiceService,
+    @Optional() private readonly partsPricing?: BookingPartsPricingService,
   ) {}
 
   async getBookings(query: AdminBookingsQueryDto, forceRefresh = false) {
@@ -199,7 +203,14 @@ export class AdminBookingsService {
         address: true,
         items: { include: { service: true } },
         statusHistory: { orderBy: { createdAt: 'asc' } },
-        spareParts: true,
+        // Every line, removed and pending included: the admin sees the full record.
+        spareParts: {
+          orderBy: { createdAt: 'asc' },
+          include: {
+            bookingItem: { select: { id: true, serviceTitleSnapshot: true, categoryNameSnapshot: true } },
+            part: { select: { kind: true, partCode: true, familyKey: true, oemNumbers: true } },
+          },
+        },
         dispatches: {
           include: { technician: { include: { user: true } } },
         },
@@ -451,5 +462,80 @@ export class AdminBookingsService {
 
     return items;
   }
-}
 
+  /**
+   * Confirms a retail part line waiting for verification at an authorised
+   * price per unit, or rejects it. Bills that are already issued never change.
+   */
+  async decideSparePart(
+    adminUserId: string,
+    bookingId: string,
+    partId: string,
+    body: { decision?: string; unitPrice?: unknown; reason?: unknown },
+  ) {
+    const decision = body?.decision;
+    if (decision !== 'CONFIRM' && decision !== 'REJECT') {
+      throw new BadRequestException({ message: 'decision must be CONFIRM or REJECT.', field: 'decision' });
+    }
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      select: { id: true, status: true, isFinalized: true, invoiceNumber: true, customerId: true },
+    });
+    if (!booking) throw new NotFoundException('Booking not found.');
+    if (booking.isFinalized || booking.invoiceNumber || ['COMPLETED', 'CANCELLED', 'FAILED'].includes(booking.status)) {
+      throw new ConflictException({
+        message: 'The bill for this booking is already final; its parts can no longer change.',
+        errorCode: 'BOOKING_FINAL',
+      });
+    }
+    const part = await this.prisma.bookingSparePart.findFirst({ where: { id: partId, bookingId } });
+    if (!part) throw new NotFoundException('Part not found.');
+    if (part.removedAt || part.status !== 'PENDING_VERIFICATION') {
+      throw new ConflictException({ message: 'Only parts waiting for verification can be decided.', errorCode: 'PART_STATE' });
+    }
+    let data: Prisma.BookingSparePartUpdateManyMutationInput;
+    if (decision === 'CONFIRM') {
+      const price = Number(body.unitPrice);
+      if (!Number.isFinite(price) || price <= 0 || price > 1_000_000 || Math.round(price * 100) !== price * 100) {
+        throw new BadRequestException({ message: 'Enter the selling price per unit in rupees (e.g. 450 or 450.50).', field: 'unitPrice' });
+      }
+      data = {
+        status: 'CONFIRMED',
+        unitPrice: price,
+        lineTotal: lineTotalOf(price, part.quantity),
+        verifiedAt: new Date(),
+        verifiedByAdminId: adminUserId,
+      };
+    } else {
+      const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+      if (reason.length < 3 || reason.length > 300) {
+        throw new BadRequestException({ message: 'Add a reason (3–300 characters).', field: 'reason' });
+      }
+      data = {
+        status: 'REJECTED',
+        removedAt: new Date(),
+        removedReason: `Rejected by Mubryx: ${reason}`,
+        verifiedAt: new Date(),
+        verifiedByAdminId: adminUserId,
+      };
+    }
+    // Compare-and-set: two admins deciding at once cannot both win.
+    const res = await this.prisma.bookingSparePart.updateMany({
+      where: { id: part.id, status: 'PENDING_VERIFICATION', removedAt: null },
+      data,
+    });
+    if (res.count !== 1) {
+      throw new ConflictException({ message: 'Someone else already decided this part.', errorCode: 'PART_STATE' });
+    }
+    await this.auditLogService.log({
+      userId: adminUserId,
+      action: decision === 'CONFIRM' ? 'BOOKING_PART_CONFIRMED' : 'BOOKING_PART_REJECTED',
+      resourceType: 'BOOKING',
+      resourceId: bookingId,
+      details: { partId: part.id, name: part.name, quantity: part.quantity, unit: part.unit, unitPrice: (data as any).unitPrice ?? null },
+    });
+    if (this.partsPricing) await this.partsPricing.recalculate(bookingId);
+    else await this.redis.del(`cache:admin:booking:${bookingId}`).catch(() => undefined);
+    return this.getBookingById(bookingId, true);
+  }
+}

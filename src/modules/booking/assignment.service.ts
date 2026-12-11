@@ -540,7 +540,7 @@ export class AssignmentService {
         },
         technician: { include: { user: true } },
         statusHistory: { orderBy: { createdAt: 'asc' } },
-        spareParts: true,
+        spareParts: { where: { removedAt: null }, orderBy: { createdAt: 'asc' } },
       },
     });
 
@@ -595,7 +595,7 @@ export class AssignmentService {
         },
         technician: { include: { user: true } },
         statusHistory: { orderBy: { createdAt: 'asc' } },
-        spareParts: true,
+        spareParts: { where: { removedAt: null }, orderBy: { createdAt: 'asc' } },
       },
     });
     if (!full) throw new NotFoundException('Booking not found');

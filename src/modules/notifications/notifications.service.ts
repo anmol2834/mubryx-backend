@@ -17,9 +17,19 @@ export function offerNotificationTag(bookingId: unknown): string | undefined {
   return id ? `offer-${id}` : undefined;
 }
 
+/** Tag for a B2B job alert: a later push with the same tag replaces (and silences) it. */
+export function b2bJobNotificationTag(
+  workOrderId: unknown,
+): string | undefined {
+  const id = String(workOrderId || '').trim();
+  return id ? `b2bjob-${id}` : undefined;
+}
+
 /** Deliver an offer only while it can still be accepted (FCM drops it afterwards). */
 export function offerTtlSeconds(expiresAt: unknown): number {
-  const ms = expiresAt ? new Date(String(expiresAt)).getTime() - Date.now() : NaN;
+  const ms = expiresAt
+    ? new Date(String(expiresAt)).getTime() - Date.now()
+    : NaN;
   if (!Number.isFinite(ms)) return 15 * 60;
   return Math.max(30, Math.min(15 * 60, Math.round(ms / 1000)));
 }
@@ -65,7 +75,13 @@ export class NotificationsService {
     } else {
       appType = 'TECHNICIAN';
     }
-    const role = data.role || (appType === 'CUSTOMER' ? 'CUSTOMER' : appType === 'D2C' ? 'D2C_TECHNICIAN' : 'TECHNICIAN');
+    const role =
+      data.role ||
+      (appType === 'CUSTOMER'
+        ? 'CUSTOMER'
+        : appType === 'D2C'
+          ? 'D2C_TECHNICIAN'
+          : 'TECHNICIAN');
 
     try {
       const existingToken = await this.prisma.devicePushToken.findUnique({
@@ -585,6 +601,106 @@ export class NotificationsService {
   }
 
   /**
+   * Mubryx Business job pushes for a dedicated technician.
+   *
+   * `alert`: rings on the booking alarm channel (30 s ringtone, lock screen,
+   * bypasses DND) even when the app is closed. `withdraw`: same tag on the
+   * silent channel, which replaces the ringing notification and stops it.
+   * `update`: normal lifecycle notification. Never throws.
+   */
+  async sendB2bJobPush(
+    technicianUserId: string,
+    kind: 'alert' | 'withdraw' | 'update',
+    message: { title: string; body: string; data: Record<string, string> },
+  ): Promise<void> {
+    try {
+      const workOrderId = message.data.workOrderId;
+      const dedupKey = `fcm:dedup:b2bjob:${technicianUserId}:${workOrderId}:${kind}:${message.data.action ?? ''}`;
+      if (workOrderId && this.redisService?.isReady()) {
+        const isNew = await this.redisService.setNx(dedupKey, '1', 20);
+        if (!isNew) return;
+      }
+      const tokens = await this.prisma.devicePushToken.findMany({
+        where: {
+          userId: technicianUserId,
+          appType: 'TECHNICIAN',
+          isActive: true,
+        },
+      });
+      if (!tokens.length) return;
+      const native = tokens
+        .filter((t) => !Expo.isExpoPushToken(t.pushToken))
+        .map((t) => t.pushToken);
+      const expoTokens = tokens
+        .filter((t) => Expo.isExpoPushToken(t.pushToken))
+        .map((t) => t.pushToken);
+      const tag = b2bJobNotificationTag(workOrderId);
+
+      if (native.length) {
+        const result = await this.firebaseAdmin.sendToMultipleDevices(native, {
+          title: message.title,
+          body: message.body,
+          data: message.data,
+          priority: 'high',
+          ...(kind === 'alert'
+            ? {
+                channelId: BOOKING_ALARM_CHANNEL,
+                sound: 'booking_alarm',
+                tag,
+                ttlSeconds: 60 * 60,
+              }
+            : kind === 'withdraw'
+              ? { channelId: BOOKING_SILENT_CHANNEL, tag, ttlSeconds: 60 * 60 }
+              : { channelId: 'booking_updates' }),
+        });
+        if (result.invalidTokens?.length) {
+          await this.prisma.devicePushToken.updateMany({
+            where: { pushToken: { in: result.invalidTokens } },
+            data: { isActive: false },
+          });
+        }
+      }
+      if (expoTokens.length) {
+        const messages: ExpoPushMessage[] = expoTokens.map(
+          (to) =>
+            ({
+              to,
+              title: message.title,
+              body: message.body,
+              data: message.data,
+              priority: 'high',
+              sound:
+                kind === 'alert'
+                  ? 'booking_alarm.mp3'
+                  : kind === 'update'
+                    ? 'default'
+                    : undefined,
+              channelId:
+                kind === 'alert'
+                  ? BOOKING_ALARM_CHANNEL
+                  : kind === 'withdraw'
+                    ? BOOKING_SILENT_CHANNEL
+                    : 'booking_updates',
+            }) as any,
+        );
+        for (const chunk of this.expo.chunkPushNotifications(messages)) {
+          try {
+            await this.expo.sendPushNotificationsAsync(chunk);
+          } catch (err) {
+            this.logger.warn(
+              `B2B job Expo push failed: ${(err as Error)?.message}`,
+            );
+          }
+        }
+      }
+    } catch (error) {
+      this.logger.error(
+        `[NotificationsService] Non-fatal B2B job push error: ${(error as Error)?.message}`,
+      );
+    }
+  }
+
+  /**
    * Dispatches time-critical D2C OEM service notifications to a specific field technician.
    * Completely isolated to technicianUserId with high-priority Android channel 'd2c_service_jobs'.
    */
@@ -638,7 +754,9 @@ export class NotificationsService {
       const stringifiedData: Record<string, string> = {};
       for (const [key, value] of Object.entries(payload)) {
         stringifiedData[key] =
-          typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
+          typeof value === 'object'
+            ? JSON.stringify(value)
+            : String(value ?? '');
       }
 
       const nativeFcmTokens: string[] = [];
@@ -653,8 +771,12 @@ export class NotificationsService {
       }
 
       const isJobAssignment = payload?.type === 'D2C_JOB_ASSIGNED';
-      const effectiveChannel = channelId === 'd2c_service_jobs' && isJobAssignment ? 'new_job_assignments' : channelId;
-      const effectiveSound = sound || (isJobAssignment ? 'new_job_alert' : undefined);
+      const effectiveChannel =
+        channelId === 'd2c_service_jobs' && isJobAssignment
+          ? 'new_job_assignments'
+          : channelId;
+      const effectiveSound =
+        sound || (isJobAssignment ? 'new_job_alert' : undefined);
 
       // 1. Native Android FCM Dispatch
       if (nativeFcmTokens.length > 0) {
@@ -699,10 +821,14 @@ export class NotificationsService {
 
         for (const chunk of chunks) {
           try {
-            const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+            const ticketChunk =
+              await this.expo.sendPushNotificationsAsync(chunk);
             tickets.push(...ticketChunk);
           } catch (error) {
-            this.logger.error(`Error sending Expo push to technician ${technicianUserId}:`, error);
+            this.logger.error(
+              `Error sending Expo push to technician ${technicianUserId}:`,
+              error,
+            );
           }
         }
 

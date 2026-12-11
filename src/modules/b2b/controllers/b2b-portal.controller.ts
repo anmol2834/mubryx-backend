@@ -3,15 +3,28 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
   Post,
+  Query,
+  Req,
 } from '@nestjs/common';
 import { B2bActor, B2bRoute, CurrentB2bActor } from '../b2b.decorators';
 import { B2bRosterService } from '../services/b2b-roster.service';
+import { B2bCatalogQueryService } from '../services/b2b-catalog.service';
 import { B2bBranchRequestDto, B2bMemberWriteDto } from '../dto/b2b-auth.dto';
+import {
+  B2bWorkOrderService,
+  MultipartRequest,
+} from '../services/b2b-work-order.service';
+import {
+  B2bCancelWorkOrderDto,
+  B2bCreateWorkOrderDto,
+} from '../dto/b2b-work-order.dto';
+import { RegenerateCodeDto } from '../dto/b2b-job.dto';
 
 /**
  * Authenticated business-portal routes. Organization, member and branches are
@@ -21,7 +34,117 @@ import { B2bBranchRequestDto, B2bMemberWriteDto } from '../dto/b2b-auth.dto';
 @B2bRoute({ session: true })
 @Controller('b2b')
 export class B2bPortalController {
-  constructor(private readonly roster: B2bRosterService) {}
+  constructor(
+    private readonly roster: B2bRosterService,
+    private readonly catalog: B2bCatalogQueryService,
+    private readonly workOrders: B2bWorkOrderService,
+  ) {}
+
+  // ── Service requests ─────────────────────────────────────────────────
+  // Static paths are declared before `work-orders/:id` on purpose.
+
+  /** Members see their own requests; the owner and business admins see the branch. */
+  @Get('work-orders')
+  listWorkOrders(
+    @CurrentB2bActor() actor: B2bActor,
+    @Query('branchId') branchId: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.workOrders.list(actor, {
+      branchId,
+      cursor: cursor?.slice(0, 400),
+      limit,
+    });
+  }
+
+  @Get('work-orders/summary')
+  workOrderSummary(
+    @CurrentB2bActor() actor: B2bActor,
+    @Query('branchId') branchId: string,
+  ) {
+    return this.workOrders.summary(actor, { branchId });
+  }
+
+  /** One photo per call (multipart field "file"), staged until the request is submitted. */
+  @Post('work-orders/attachments')
+  @HttpCode(HttpStatus.CREATED)
+  uploadWorkOrderPhoto(
+    @CurrentB2bActor() actor: B2bActor,
+    @Req() req: MultipartRequest,
+  ) {
+    return this.workOrders.upload(actor, req);
+  }
+
+  @Delete('work-orders/attachments/:attachmentId')
+  removeWorkOrderPhoto(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('attachmentId') attachmentId: string,
+  ) {
+    return this.workOrders.removeStaged(actor, attachmentId);
+  }
+
+  @Post('work-orders')
+  @HttpCode(HttpStatus.CREATED)
+  createWorkOrder(
+    @CurrentB2bActor() actor: B2bActor,
+    @Body() body: B2bCreateWorkOrderDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.workOrders.create(actor, body, idempotencyKey);
+  }
+
+  @Get('work-orders/:id')
+  workOrder(@CurrentB2bActor() actor: B2bActor, @Param('id') id: string) {
+    return this.workOrders.detail(actor, id);
+  }
+
+  @Post('work-orders/:id/cancel')
+  @HttpCode(HttpStatus.OK)
+  cancelWorkOrder(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('id') id: string,
+    @Body() body: B2bCancelWorkOrderDto,
+  ) {
+    return this.workOrders.cancel(actor, id, body);
+  }
+
+  /** New start code / happy code (a locked or shared code); resets attempts. */
+  @Post('work-orders/:id/codes')
+  @HttpCode(HttpStatus.OK)
+  regenerateWorkOrderCode(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('id') id: string,
+    @Body() body: RegenerateCodeDto,
+  ) {
+    return this.workOrders.regenerateCode(actor, id, body.which);
+  }
+
+  /** AC, refrigerator, geyser and washing machine, with images (price-free). */
+  @Get('catalog/categories')
+  catalogCategories(
+    @CurrentB2bActor() actor: B2bActor,
+    @Query('branchId') branchId: string,
+  ) {
+    return this.catalog.listCategories(actor, branchId);
+  }
+
+  /** Services in one category, A→Z, in cursor-paged batches. */
+  @Get('catalog/categories/:slug/services')
+  catalogServices(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('slug') slug: string,
+    @Query('branchId') branchId: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.catalog.listServices(actor, {
+      branchId,
+      category: slug,
+      cursor: cursor?.slice(0, 400),
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
 
   @Get('branches')
   branches(@CurrentB2bActor() actor: B2bActor) {

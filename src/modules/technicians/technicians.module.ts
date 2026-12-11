@@ -11,6 +11,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 
 import { BookingModule } from '../booking/booking.module';
 import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
+import { PartsCatalogModule } from '../parts-catalog/parts-catalog.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
     NotificationsModule,
     BookingModule,
     DiagnosticsModule,
+    PartsCatalogModule,
   ],
   controllers: [TechniciansController, TechnicianBookingController],
   providers: [TechniciansService, TechnicianBookingService, ReviewAccountService],

@@ -1,3 +1,4 @@
+import { BILLABLE_BOOKING_PART, sumBilled } from '../parts-catalog/part-usage.util';
 import {
   Injectable,
   Logger,
@@ -459,7 +460,7 @@ export class EstimateRevisionService {
       where: { id: bookingId },
       include: {
         items: true,
-        spareParts: true,
+        spareParts: { where: BILLABLE_BOOKING_PART },
         extraCharges: {
           where: {
             status: { in: [EstimateItemStatus.APPROVED, EstimateItemStatus.POSTED_TO_INVOICE] },
@@ -480,12 +481,7 @@ export class EstimateRevisionService {
       ) * 100,
     ) / 100;
 
-    const sparePartsTotal = Math.round(
-      (booking.spareParts || []).reduce(
-        (sum, p) => sum + p.unitPrice * p.quantity,
-        0,
-      ) * 100,
-    ) / 100;
+    const sparePartsTotal = sumBilled(booking.spareParts);
 
     const extraChargesTotal = Math.round(
       (booking.extraCharges || []).reduce(

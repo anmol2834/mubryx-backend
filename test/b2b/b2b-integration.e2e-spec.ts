@@ -541,3 +541,96 @@ describe('Permanent deletion', () => {
     expect((await del(body.loginId)).status).toBe(404);
   });
 });
+
+describe('Business service catalog', () => {
+  const SLUGS = ['ac-repair', 'refrigerator', 'geyser-repair', 'washing-machine'];
+
+  it('lists the four appliance categories and pages their services without prices', async () => {
+    for (const slug of [...SLUGS, 'plumbing']) {
+      await prisma.category.upsert({
+        where: { slug },
+        // Another suite may have created the row without an image (disposable test DB).
+        update: { isActive: true, image: `https://img.example/${slug}.webp` },
+        create: { slug, name: `${slug} name`, image: `https://img.example/${slug}.webp` },
+      });
+    }
+    const ac = await prisma.category.findUniqueOrThrow({ where: { slug: 'ac-repair' } });
+    const tag = uniq('svc');
+    for (let i = 0; i < 7; i++) {
+      await prisma.service.create({
+        data: {
+          categoryId: ac.id,
+          title: `AC ${tag} ${String.fromCharCode(71 - i)}`,
+          description: 'Test service',
+          price: 499,
+          image: 'https://img.example/ac-svc.webp',
+        },
+      });
+    }
+    // Inactive and child services never show.
+    const parent = await prisma.service.create({
+      data: { categoryId: ac.id, title: `AC ${tag} Parent`, description: 'p', price: 1 },
+    });
+    await prisma.service.create({
+      data: { categoryId: ac.id, title: `AC ${tag} Child`, description: 'c', price: 1, parentId: parent.id },
+    });
+    await prisma.service.create({
+      data: { categoryId: ac.id, title: `AC ${tag} Off`, description: 'o', price: 1, isActive: false },
+    });
+
+    const { body, org } = await onboard();
+    const { cookie } = await signInOwner(body);
+    const branchId = org.branches[0].id;
+
+    const cats = await call('GET', `/b2b/catalog/categories?branchId=${branchId}`, { cookie });
+    expect(cats.status).toBe(200);
+    expect(cats.json.map((c: any) => c.slug)).toEqual(SLUGS);
+    expect(cats.json[0]).toMatchObject({ name: 'AC', image: expect.stringContaining('http') });
+    expect(cats.json[0].serviceCount).toBeGreaterThanOrEqual(8);
+
+    // Batch through every AC service: no repeats, A→Z, no prices, none hidden.
+    const seen: any[] = [];
+    let cursor: string | null = null;
+    let total = 0;
+    do {
+      const qs: string = `branchId=${branchId}&limit=3${cursor ? `&cursor=${cursor}` : ''}`;
+      const page = await call('GET', `/b2b/catalog/categories/ac-repair/services?${qs}`, { cookie });
+      expect(page.status).toBe(200);
+      expect(page.json.items.length).toBeLessThanOrEqual(3);
+      seen.push(...page.json.items);
+      cursor = page.json.nextCursor;
+      total = page.json.total;
+    } while (cursor);
+    expect(seen).toHaveLength(total);
+    expect(new Set(seen.map((s) => s.id)).size).toBe(total);
+    const titles = seen.map((s) => s.title);
+    expect(titles.filter((t) => t.includes(tag))).toEqual(
+      [...'ABCDEFG'].map((l) => `AC ${tag} ${l}`).concat(`AC ${tag} Parent`).sort(),
+    );
+    expect(titles.some((t) => t.includes(`${tag} Child`) || t.includes(`${tag} Off`))).toBe(false);
+    expect(JSON.stringify(seen)).not.toMatch(/price/i);
+    expect(seen.find((s) => s.title === `AC ${tag} Parent`).optionCount).toBe(1);
+
+    // Outside the allowlist, unknown branch, broken cursor.
+    expect(
+      (await call('GET', `/b2b/catalog/categories/plumbing/services?branchId=${branchId}`, { cookie })).status,
+    ).toBe(404);
+    expect((await call('GET', '/b2b/catalog/categories?branchId=nope', { cookie })).status).toBe(403);
+    expect(
+      (await call('GET', `/b2b/catalog/categories/ac-repair/services?branchId=${branchId}&cursor=%%%`, { cookie }))
+        .status,
+    ).toBe(400);
+
+    // A branch still in review cannot order work.
+    const req = await call('POST', '/b2b/admin/branches', {
+      cookie,
+      body: { name: 'Annex', addressLine: '9 New Road', city: 'Ahmedabad', state: 'Gujarat', pinCode: '380054' },
+    });
+    expect(req.status).toBe(201);
+    expect(
+      (await call('GET', `/b2b/catalog/categories?branchId=${req.json.id}`, { cookie })).status,
+    ).toBe(403);
+    // No session, no catalog.
+    expect((await call('GET', `/b2b/catalog/categories?branchId=${branchId}`)).status).toBe(401);
+  });
+});

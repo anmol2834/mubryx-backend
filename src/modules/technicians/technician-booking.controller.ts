@@ -98,23 +98,53 @@ export class TechnicianBookingController {
     return this.technicianBookingService.generateHappyCode(userId, id);
   }
 
+  @Get(':id/items/:itemId/parts')
+  @ApiOperation({ summary: 'Search the parts that fit one service item of the booking' })
+  async searchSpareParts(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Param('itemId') itemId: string,
+    @Query('q') q?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const userId = getUserIdFromUser(user);
+    return this.technicianBookingService.searchSpareParts(userId, id, itemId, {
+      q: typeof q === 'string' ? q.slice(0, 120) : undefined,
+      cursor: typeof cursor === 'string' && cursor ? cursor : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
   @Post(':id/spare-parts')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Add a spare part to the booking' })
+  @ApiOperation({
+    summary:
+      'Record a spare part on a service item: a catalogue part (partId) or a free-text part sent for verification',
+  })
   async addSparePart(
     @CurrentUser() user: any,
     @Param('id') id: string,
     @Body()
     item: {
-      name: string;
+      bookingItemId?: string;
+      partId?: string;
+      name?: string;
       category?: string;
-      unitPrice: number;
+      unitPrice?: number;
       quantity: number;
+      unit?: string;
+      idempotencyKey?: string;
     },
   ) {
     const userId = getUserIdFromUser(user);
-    if (!item.name || item.unitPrice === undefined || !item.quantity) {
+    if (!item || typeof item !== 'object' || (!item.partId && !item.name) || item.quantity === undefined) {
       throw new BadRequestException('Invalid spare part data');
+    }
+    for (const k of ['bookingItemId', 'partId', 'name', 'category', 'unit', 'idempotencyKey'] as const) {
+      if (item[k] !== undefined && item[k] !== null && typeof item[k] !== 'string') {
+        throw new BadRequestException(`Invalid ${k}`);
+      }
     }
     return this.technicianBookingService.addSparePart(userId, id, item);
   }
@@ -128,7 +158,7 @@ export class TechnicianBookingController {
     @Body('quantity') quantity: number,
   ) {
     const userId = getUserIdFromUser(user);
-    if (quantity === undefined || quantity < 1) {
+    if (quantity === undefined || quantity === null) {
       throw new BadRequestException('Invalid quantity');
     }
     return this.technicianBookingService.updateSparePartQuantity(

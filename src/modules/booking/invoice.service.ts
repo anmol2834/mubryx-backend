@@ -1,3 +1,4 @@
+import { BILLABLE_BOOKING_PART, sumBilled } from '../parts-catalog/part-usage.util';
 import {
   Injectable,
   Logger,
@@ -128,7 +129,8 @@ export class InvoiceService {
         include: {
           customer: true,
           items: { include: { service: true } },
-          spareParts: true,
+          // Only confirmed lines are billed; pending or removed ones never are.
+          spareParts: { where: BILLABLE_BOOKING_PART, orderBy: { createdAt: 'asc' } },
           extraCharges: true,
           technician: { include: { user: true } },
         },
@@ -162,10 +164,7 @@ export class InvoiceService {
 
       const invoiceNumber = `INV-MBX-${yyyy}${mm}${dd}-${seq}`;
 
-      const sparePartsTotal = (booking.spareParts || []).reduce(
-        (sum, p) => sum + p.unitPrice * p.quantity,
-        0,
-      );
+      const sparePartsTotal = sumBilled(booking.spareParts);
 
       const approvedExtraCharges = (booking.extraCharges || []).filter(
         (c) => c.status === 'APPROVED' || c.status === 'POSTED_TO_INVOICE',

@@ -184,6 +184,11 @@ model TechnicianProfile {
   partRequests           PartRequest[]
   inventoryLocations     InventoryLocation[]
   b2bAssignments         B2bTechnicianAssignment[]
+  b2bJobs                B2bWorkOrder[]
+  b2bJobParts            B2bJobPart[]
+  bookingSpareParts      BookingSparePart[]
+  b2bJobRemarks          B2bJobRemark[]
+  b2bJobPhotos           B2bJobPhoto[]
 
   @@index([onboardingStatus])
   @@index([workforceMode])
@@ -279,6 +284,7 @@ model Category {
   subCategories      SubCategory[]
   Service            Service[]
   technicianProfiles TechnicianProfile[] @relation("TechnicianSkills")
+  partCategoryMaps   PartCategoryMap[]
 
   @@index([displayOrder])
   @@index([parentId])
@@ -308,8 +314,9 @@ model SubCategory {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
-  category Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  services Service[]
+  category         Category          @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  services         Service[]
+  partCategoryMaps PartCategoryMap[]
 
   @@index([categoryId])
   @@index([displayOrder])
@@ -623,6 +630,7 @@ model BookingItem {
   dispatches   BookingDispatch[]
   diagnostic   ServiceDiagnostic?
   extraCharges BookingExtraCharge[]
+  spareParts   BookingSparePart[]
 
   @@index([bookingId])
   @@index([serviceId])
@@ -724,14 +732,41 @@ model BookingSparePart {
   bookingId String
   name      String
   category  String?
+  /// Per `unit`. Server-resolved for catalogue parts; 0 while pending.
   unitPrice Float
-  quantity  Int
+  /// Count for "each"; up to 3 decimals for measured units (1.5 m, 0.35 kg).
+  quantity  Float
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  /// The service item the part was used on (null on rows recorded before).
+  bookingItemId      String?
+  /// Catalogue entry chosen (family or variant); null for free text.
+  partId             String?
+  partCode           String?
+  unit               String          @default("each")
+  /// unitPrice × quantity, rounded to paise. Null on older rows.
+  lineTotal          Float?
+  status             PartUsageStatus @default(CONFIRMED)
+  /// Price the technician typed (older apps); kept for the admin, never billed.
+  requestedUnitPrice Float?
+  technicianId       String?
+  technicianName     String?
+  idempotencyKey     String?
+  removedAt          DateTime?
+  removedReason      String?
+  verifiedAt         DateTime?
+  verifiedByAdminId  String?
 
+  booking     Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingItem BookingItem?       @relation(fields: [bookingItemId], references: [id], onDelete: SetNull)
+  part        PartMaster?        @relation(fields: [partId], references: [id], onDelete: SetNull)
+  technician  TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+
+  @@unique([bookingId, idempotencyKey])
   @@index([bookingId])
+  @@index([bookingItemId])
+  @@index([partId])
   @@map("booking_spare_parts")
 }
 
@@ -1242,15 +1277,95 @@ model PartMaster {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // ── Catalogue (families, variants, applicability) ─────────────────────
+  /// SKU = a stocked/purchasable record (every row that existed before the
+  /// catalogue); FAMILY = a part type used to identify what was fitted
+  /// ("Indoor fan motor"); VARIANT = an approved, priceable member of a family.
+  kind              PartKind          @default(SKU)
+  /// Stable key of an imported family (e.g. FAM-884C8A4D661A).
+  familyKey         String?           @unique
+  /// For a VARIANT: the family it belongs to.
+  familyId          String?
+  family            PartMaster?       @relation("PartFamilyVariants", fields: [familyId], references: [id], onDelete: SetNull)
+  variants          PartMaster[]      @relation("PartFamilyVariants")
+  /// DRAFT entries can be searched to identify a part or request
+  /// verification, never charged. Existing SKUs keep APPROVED.
+  approvalState     PartApprovalState @default(APPROVED)
+  /// Unit the part is used and priced in: each, m or kg.
+  unit              String            @default("each")
+  /// Authorised retail selling price per `unit`, in paise. Required to
+  /// charge a retail customer; never taken from the technician.
+  sellingPricePaise Int?
+  aliases           String[]          @default([])
+  /// Verified OEM part numbers (searchable).
+  oemNumbers        String[]          @default([])
+  subsystem         String?
+  itemKind          String?
+  applicableDesign  String?
+  selectionChecks   String?
+  referenceKeys     String?
+  evidenceLevel     String?
+  /// Lower-cased name + aliases + codes, for search inside the eligible set.
+  searchText        String            @default("")
+  /// The imported source row, verbatim (all columns, incl. source IDs).
+  importSource      Json?
+  /// Hash of the imported fields: an unchanged re-import writes nothing.
+  importHash        String?
+
   compatibilities       PartCompatibility[]
   requestItems          PartRequestItem[]
   inventoryBalances     InventoryBalance[]
   inventoryTransactions InventoryTransaction[]
+  categoryMaps          PartCategoryMap[]
+  bookingUsages         BookingSparePart[]
+  b2bUsages             B2bJobPart[]
 
   @@index([category])
   @@index([brandId])
   @@index([isActive])
+  @@index([kind, approvalState, isActive])
+  @@index([familyId])
   @@map("part_masters")
+}
+
+enum PartKind {
+  SKU
+  FAMILY
+  VARIANT
+}
+
+enum PartApprovalState {
+  DRAFT
+  APPROVED
+  RETIRED
+}
+
+/// Usage of a part on a job: CONFIRMED lines may be billed; lines waiting
+/// for verification never reach a bill until an admin confirms them.
+enum PartUsageStatus {
+  CONFIRMED
+  PENDING_VERIFICATION
+  REJECTED
+}
+
+/// Which service categories (and optionally one subcategory) a catalogue
+/// entry applies to. subCategoryId null = the whole category.
+model PartCategoryMap {
+  id            String   @id @default(cuid())
+  partId        String
+  categoryId    String
+  subCategoryId String?
+  /// subCategoryId, or "*" for category-wide (unique even without NULLs).
+  scopeKey      String
+  createdAt     DateTime @default(now())
+
+  part        PartMaster   @relation(fields: [partId], references: [id], onDelete: Cascade)
+  category    Category     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  subCategory SubCategory? @relation(fields: [subCategoryId], references: [id], onDelete: Cascade)
+
+  @@unique([partId, categoryId, scopeKey])
+  @@index([categoryId, scopeKey, partId])
+  @@map("part_category_maps")
 }
 
 model PartCompatibility {
@@ -2313,6 +2428,8 @@ model B2bOrganization {
   sessions              B2bSession[]
   technicianAssignments B2bTechnicianAssignment[]
   recoveryRequests      B2bRecoveryRequest[]
+  workOrders            B2bWorkOrder[]
+  workOrderAttachments  B2bWorkOrderAttachment[]
 
   @@index([status])
   @@map("b2b_organizations")
@@ -2325,19 +2442,19 @@ enum B2bBranchStatus {
 }
 
 model B2bBranch {
-  id             String   @id @default(cuid())
-  organizationId String
-  name           String
-  code           String
-  addressLine    String
-  city           String
-  state          String
-  pinCode        String   @db.VarChar(6)
-  buildings      String[] @default([])
-  isActive       Boolean  @default(true)
+  id                  String          @id @default(cuid())
+  organizationId      String
+  name                String
+  code                String
+  addressLine         String
+  city                String
+  state               String
+  pinCode             String          @db.VarChar(6)
+  buildings           String[]        @default([])
+  isActive            Boolean         @default(true)
   /// Coverage snapshot taken when the branch was registered (no per-request lookups).
-  isPinCovered   Boolean  @default(false)
-  policyVersion  String   @default("B2B-2026.12")
+  isPinCovered        Boolean         @default(false)
+  policyVersion       String          @default("B2B-2026.12")
   /// Branches requested by the business owner start IN_REVIEW (inactive, no
   /// member grants) until a Mubryx admin approves them. Admin-created
   /// branches are APPROVED immediately.
@@ -2346,11 +2463,12 @@ model B2bBranch {
   reviewedByAdminId   String?
   reviewedAt          DateTime?
   reviewNote          String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
 
   organization B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   memberGrants B2bMemberBranch[]
+  workOrders   B2bWorkOrder[]
 
   @@unique([id, organizationId])
   @@unique([organizationId, code])
@@ -2382,11 +2500,13 @@ model B2bMember {
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 
-  organization  B2bOrganization   @relation("B2bOrganizationMembers", fields: [organizationId], references: [id], onDelete: Cascade)
-  ownerOf       B2bOrganization?  @relation("B2bOrganizationOwner")
+  organization  B2bOrganization          @relation("B2bOrganizationMembers", fields: [organizationId], references: [id], onDelete: Cascade)
+  ownerOf       B2bOrganization?         @relation("B2bOrganizationOwner")
   branchGrants  B2bMemberBranch[]
   otpChallenges B2bOtpChallenge[]
   sessions      B2bSession[]
+  workOrders    B2bWorkOrder[]
+  uploads       B2bWorkOrderAttachment[]
 
   @@unique([id, organizationId])
   @@index([organizationId, status])
@@ -2559,4 +2679,350 @@ model B2bRecoveryRequest {
   @@index([status, createdAt])
   @@index([organizationId, status])
   @@map("b2b_recovery_requests")
+}
+
+// ─── B2B service requests (work orders) ──────────────────────────────────────
+
+enum B2bWorkOrderStatus {
+  PENDING_ASSIGNMENT
+  ASSIGNED
+  IN_PROGRESS
+  ON_HOLD
+  WORK_SUBMITTED
+  VERIFIED
+  DISPUTED
+  CLOSED
+  CANCELLED
+}
+
+enum B2bWorkOrderUrgency {
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum B2bWorkOrderActor {
+  MEMBER
+  ADMIN
+  SYSTEM
+  TECHNICIAN
+}
+
+/// What the technician found to be the root cause (drives billing: damage
+/// caused on site is usually chargeable, a technical fault may be covered).
+enum B2bIssueCause {
+  TECHNICAL_FAULT
+  WEAR_AND_TEAR
+  RAT_BITE
+  PHYSICAL_DAMAGE
+  WATER_DAMAGE
+  ELECTRICAL_SURGE
+  INSTALLATION_DEFECT
+  USAGE_ERROR
+  NO_FAULT_FOUND
+  OTHER
+}
+
+enum B2bPartSource {
+  MUBRYX_STOCK
+  PURCHASED_LOCALLY
+  CUSTOMER_PROVIDED
+}
+
+/// Why a job is still open at the end of a working day (day report).
+enum B2bRemarkProgress {
+  ON_TRACK
+  WAITING_FOR_PARTS
+  WAITING_FOR_ACCESS
+  NEEDS_REVISIT
+  WORK_DONE
+  WAITING_FOR_APPROVAL
+  NEEDS_MORE_TIME
+  NOT_VISITED
+  OTHER
+}
+
+/// SUBMITTED on the day; MISSED when the India day ended without one
+/// (written by the server); LATE once a missed day is filed afterwards.
+enum B2bDayReportStatus {
+  SUBMITTED
+  LATE
+  MISSED
+}
+
+enum B2bJobResolution {
+  RESOLVED
+  PARTIALLY_RESOLVED
+  NOT_REPAIRABLE
+  REPLACEMENT_RECOMMENDED
+}
+
+enum B2bJobPhotoKind {
+  DIAGNOSIS
+  PART
+  COMPLETION
+}
+
+enum B2bAttachmentStatus {
+  STAGED
+  ATTACHED
+}
+
+/// A price-free service request raised by a member for one branch. Branch,
+/// requester and service are snapshotted at booking time so later catalog or
+/// branch edits never rewrite history. Every status change bumps `version`
+/// (optimistic concurrency) and appends a B2bWorkOrderEvent.
+model B2bWorkOrder {
+  id                String              @id @default(cuid())
+  /// Global sequence → human reference (e.g. MBX-WO-000123).
+  seq               Int                 @unique @default(autoincrement())
+  requestNumber     String              @unique
+  organizationId    String
+  branchId          String
+  requesterMemberId String
+  status            B2bWorkOrderStatus  @default(PENDING_ASSIGNMENT)
+  urgency           B2bWorkOrderUrgency @default(NORMAL)
+  version           Int                 @default(1)
+
+  serviceId     String
+  serviceTitle  String
+  categorySlug  String
+  categoryName  String
+  categoryImage String?
+  serviceImage  String?
+
+  issueSummary        String
+  preferredWindow     String?
+  contactAvailability String?
+  building            String?
+  floor               String?
+  room                String?
+  assetRef            String?
+  notes               String?
+
+  branchName    String
+  branchCode    String
+  branchAddress String
+  branchCity    String
+  branchState   String
+  branchPinCode String @db.VarChar(6)
+  policyVersion String
+  requesterName String
+
+  holdReason          String?
+  cancelReason        String?
+  cancelledAt         DateTime?
+  cancelledByMemberId String?
+  cancelledByAdminId  String?
+
+  // ── Job (field work by the dedicated technician) ────────────────────────
+  /// Technician who accepted or was assigned the job. Name is snapshotted so
+  /// history survives a deleted profile.
+  assignedTechnicianId   String?
+  assignedTechnicianName String?
+  assignedAt             DateTime?
+  /// Set when an admin assigned it (null = the technician accepted it).
+  assignedByAdminId      String?
+  /// Codes the business reads out on site: start OTP before work begins,
+  /// happy code when satisfied. Never sent to technicians; wrong attempts
+  /// are counted and lock the code until the business regenerates it.
+  startOtp               String?           @db.VarChar(6)
+  startOtpAttempts       Int               @default(0)
+  happyCode              String?           @db.VarChar(6)
+  happyCodeAttempts      Int               @default(0)
+  startedAt              DateTime?
+  startLat               Float?
+  startLng               Float?
+  issueCause             B2bIssueCause?
+  diagnosisNotes         String?
+  diagnosedAt            DateTime?
+  /// Explicit "no spare parts were used" (so a forgotten parts list is never
+  /// mistaken for none).
+  noPartsUsed            Boolean           @default(false)
+  resolution             B2bJobResolution?
+  workSummary            String?
+  completedAt            DateTime?
+  completeLat            Float?
+  completeLng            Float?
+  verifiedAt             DateTime?
+
+  /// Client idempotency key (scoped per organization) and a fingerprint of
+  /// the request body: a retry with the same key returns the same order; the
+  /// same key with a different body is rejected.
+  idempotencyKey     String
+  requestFingerprint String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization       B2bOrganization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch             B2bBranch                @relation(fields: [branchId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  requester          B2bMember                @relation(fields: [requesterMemberId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  events             B2bWorkOrderEvent[]
+  attachments        B2bWorkOrderAttachment[]
+  assignedTechnician TechnicianProfile?       @relation(fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
+  parts              B2bJobPart[]
+  remarks            B2bJobRemark[]
+  jobPhotos          B2bJobPhoto[]
+
+  @@unique([organizationId, idempotencyKey])
+  @@unique([id, organizationId])
+  @@index([organizationId, branchId, createdAt(sort: Desc), id])
+  @@index([organizationId, branchId, requesterMemberId, createdAt(sort: Desc), id])
+  @@index([status, createdAt(sort: Desc), id])
+  @@index([createdAt(sort: Desc), id])
+  @@index([assignedTechnicianId, status, updatedAt(sort: Desc), id])
+  @@index([organizationId, status, branchPinCode])
+  @@map("b2b_work_orders")
+}
+
+/// Append-only audit trail of a work order. `internal` notes are visible to
+/// Mubryx admins only, never to the business.
+model B2bWorkOrderEvent {
+  id                String              @id @default(cuid())
+  workOrderId       String
+  organizationId    String
+  type              String
+  fromStatus        B2bWorkOrderStatus?
+  toStatus          B2bWorkOrderStatus?
+  actorType         B2bWorkOrderActor
+  actorMemberId     String?
+  actorAdminId      String?
+  actorTechnicianId String?
+  actorName         String
+  note              String?
+  internal          Boolean             @default(false)
+  createdAt         DateTime            @default(now())
+
+  workOrder B2bWorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([workOrderId, createdAt])
+  @@map("b2b_work_order_events")
+}
+
+/// Photo evidence. Uploaded first (STAGED, owned by the uploading member),
+/// then bound to exactly one work order of the same organization at
+/// submission (ATTACHED). Bytes live in private object storage (S3).
+model B2bWorkOrderAttachment {
+  id                 String              @id @default(cuid())
+  organizationId     String
+  uploadedByMemberId String
+  workOrderId        String?
+  status             B2bAttachmentStatus @default(STAGED)
+  storageKey         String              @unique
+  mimeType           String
+  sizeBytes          Int
+  sha256             String
+  originalName       String?
+  createdAt          DateTime            @default(now())
+  attachedAt         DateTime?
+
+  organization B2bOrganization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  uploadedBy   B2bMember       @relation(fields: [uploadedByMemberId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  workOrder    B2bWorkOrder?   @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([workOrderId])
+  @@index([uploadedByMemberId, status, createdAt])
+  @@map("b2b_work_order_attachments")
+}
+
+/// Evidence photos the technician takes during a job (diagnosis, a fitted
+/// part, the working demo at the end). Same private storage as request
+/// photos; immutable once the job is completed.
+model B2bJobPhoto {
+  id             String          @id @default(cuid())
+  workOrderId    String
+  organizationId String
+  technicianId   String?
+  kind           B2bJobPhotoKind
+  storageKey     String          @unique
+  mimeType       String
+  sizeBytes      Int
+  sha256         String
+  lat            Float?
+  lng            Float?
+  createdAt      DateTime        @default(now())
+
+  workOrder  B2bWorkOrder       @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  technician TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+  parts      B2bJobPart[]
+
+  @@index([workOrderId, kind, createdAt])
+  @@index([technicianId, sha256])
+  @@map("b2b_job_photos")
+}
+
+/// A spare part used on a job. Removal is soft (removedAt + reason) so the
+/// billing review sees every change.
+model B2bJobPart {
+  id                String          @id @default(cuid())
+  workOrderId       String
+  organizationId    String
+  technicianId      String?
+  technicianName    String
+  name              String
+  partNumber        String?
+  serialNumber      String?
+  /// Count, or up to 3 decimals for measured units (1.5 m, 0.35 kg).
+  quantity          Float
+  unit              String          @default("pcs")
+  /// Catalogue entry chosen (family or variant); null for free text.
+  partId            String?
+  partCode          String?
+  status            PartUsageStatus @default(CONFIRMED)
+  idempotencyKey    String?
+  verifiedAt        DateTime?
+  verifiedByAdminId String?
+  /// No longer collected (the app stopped asking where a part came from);
+  /// kept nullable so rows recorded earlier are not lost.
+  source            B2bPartSource?
+  notes             String?
+  photoId           String?
+  removedAt         DateTime?
+  removedReason     String?
+  createdAt         DateTime        @default(now())
+
+  workOrder  B2bWorkOrder       @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  technician TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+  photo      B2bJobPhoto?       @relation(fields: [photoId], references: [id], onDelete: SetNull)
+  part       PartMaster?        @relation(fields: [partId], references: [id], onDelete: SetNull)
+
+  @@unique([workOrderId, idempotencyKey])
+  @@index([workOrderId, createdAt])
+  @@index([partId])
+  @@map("b2b_job_parts")
+}
+
+/// The technician's required daily remark: one per job per working day
+/// (India time). Editable only on the same day; missed days stay visible.
+model B2bJobRemark {
+  id             String             @id @default(cuid())
+  workOrderId    String
+  organizationId String
+  technicianId   String?
+  technicianName String
+  workDate       DateTime           @db.Date
+  status         B2bDayReportStatus @default(SUBMITTED)
+  /// Why the job is still pending (null only while MISSED).
+  progress       B2bRemarkProgress?
+  /// What was done that day.
+  note           String
+  pendingNote    String?
+  visitedSite    Boolean?
+  nextVisitOn    DateTime?          @db.Date
+  lat            Float?
+  lng            Float?
+  /// Metres from where the job was started (the site), when both are known.
+  distanceMeters Int?
+  editCount      Int                @default(0)
+  submittedAt    DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  workOrder  B2bWorkOrder       @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  technician TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+
+  @@unique([workOrderId, workDate])
+  @@index([technicianId, status])
+  @@map("b2b_job_remarks")
 }

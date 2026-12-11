@@ -18,6 +18,17 @@ import { UserRole } from '../../../common/enums/user-role.enum';
 import { B2bPlatformAdminService } from '../services/b2b-platform-admin.service';
 import { B2bTechnicianService } from '../services/b2b-technician.service';
 import { B2bRecoveryService } from '../services/b2b-recovery.service';
+import { B2bWorkOrderAdminService } from '../services/b2b-work-order-admin.service';
+import { B2bJobService } from '../services/b2b-job.service';
+import { B2bJobNotifierService } from '../services/b2b-job-notifier.service';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { AdminAssignJobDto } from '../dto/b2b-job.dto';
+import {
+  AdminPartDecisionDto,
+  AdminWorkOrderNoteDto,
+  AdminWorkOrderReasonDto,
+  AdminWorkOrderUrgencyDto,
+} from '../dto/b2b-work-order.dto';
 import {
   AdminB2bBranchInput,
   AdminB2bBranchUpdateDto,
@@ -48,7 +59,131 @@ export class AdminB2bController {
     private readonly admin: B2bPlatformAdminService,
     private readonly technicians: B2bTechnicianService,
     private readonly recovery: B2bRecoveryService,
+    private readonly workOrders: B2bWorkOrderAdminService,
+    private readonly jobs: B2bJobService,
+    private readonly notifier: B2bJobNotifierService,
+    private readonly prisma: PrismaService,
   ) {}
+
+  // ── Service requests (work orders) ───────────────────────────────────
+
+  @Get('work-orders/overview')
+  workOrderOverview(@Query('organizationId') organizationId?: string) {
+    return this.workOrders.overview({ organizationId });
+  }
+
+  @Get('work-orders')
+  workOrderList(
+    @Query('organizationId') organizationId?: string,
+    @Query('branchId') branchId?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.workOrders.list({
+      organizationId,
+      branchId,
+      status: status?.slice(0, 200),
+      search,
+      cursor: cursor?.slice(0, 400),
+      limit,
+    });
+  }
+
+  @Get('work-orders/:id')
+  workOrderDetail(@Param('id') id: string) {
+    return this.workOrders.detail(id);
+  }
+
+  @Post('work-orders/:id/hold')
+  @HttpCode(HttpStatus.OK)
+  holdWorkOrder(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: AdminWorkOrderReasonDto,
+  ) {
+    return this.workOrders.hold(user.sub, id, body);
+  }
+
+  @Post('work-orders/:id/resume')
+  @HttpCode(HttpStatus.OK)
+  resumeWorkOrder(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: AdminWorkOrderReasonDto,
+  ) {
+    return this.workOrders.resume(user.sub, id, body);
+  }
+
+  @Post('work-orders/:id/cancel')
+  @HttpCode(HttpStatus.OK)
+  cancelWorkOrder(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: AdminWorkOrderReasonDto,
+  ) {
+    return this.workOrders.cancel(user.sub, id, body);
+  }
+
+  @Post('work-orders/:id/urgency')
+  @HttpCode(HttpStatus.OK)
+  workOrderUrgency(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: AdminWorkOrderUrgencyDto,
+  ) {
+    return this.workOrders.setUrgency(user.sub, id, body);
+  }
+
+  @Post('work-orders/:id/notes')
+  @HttpCode(HttpStatus.CREATED)
+  workOrderNote(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: AdminWorkOrderNoteDto,
+  ) {
+    return this.workOrders.addNote(user.sub, id, body);
+  }
+
+  /** Confirm a part line for billing, or reject it with a reason. */
+  @Post('work-orders/:id/parts/:partId/decision')
+  @HttpCode(HttpStatus.OK)
+  decidePart(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Param('partId') partId: string,
+    @Body() body: AdminPartDecisionDto,
+  ) {
+    return this.workOrders.decidePart(user.sub, id, partId, body);
+  }
+
+  /** Dedicated technicians eligible for this request (least busy first). */
+  @Get('work-orders/:id/candidates')
+  workOrderCandidates(@Param('id') id: string) {
+    return this.jobs.candidates(id);
+  }
+
+  /** Assign or reassign to an eligible dedicated technician; rings their phone. */
+  @Post('work-orders/:id/assign')
+  @HttpCode(HttpStatus.OK)
+  async assignWorkOrder(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: AdminAssignJobDto,
+  ) {
+    const admin = await this.prisma.user.findUnique({
+      where: { id: user.sub },
+      select: { name: true },
+    });
+    await this.jobs.assignByAdmin(
+      user.sub,
+      admin?.name?.trim() || 'Mubryx admin',
+      id,
+      body,
+    );
+    return this.workOrders.detail(id);
+  }
 
   // Static paths are declared before `organizations/:id` on purpose.
   @Get('recovery-requests')
@@ -254,26 +389,55 @@ export class AdminB2bController {
 
   @Post('organizations/:id/technicians')
   @HttpCode(HttpStatus.OK)
-  assignTechnicians(
+  async assignTechnicians(
     @CurrentUser() user: any,
     @Param('id') id: string,
     @Body() body: AdminB2bAssignTechniciansDto,
   ) {
-    return this.technicians.assignTechnicians(id, body, user.sub);
+    const result = await this.technicians.assignTechnicians(id, body, user.sub);
+    // Newly added (or re-territoried) technicians hear about jobs already waiting.
+    const fresh = [...result.assigned, ...result.updated];
+    if (fresh.length) {
+      const pending = await this.prisma.b2bWorkOrder.findMany({
+        where: {
+          organizationId: id,
+          status: 'PENDING_ASSIGNMENT',
+          assignedTechnicianId: null,
+        },
+        select: { id: true },
+        orderBy: { createdAt: 'asc' },
+        take: 50,
+      });
+      for (const w of pending)
+        void this.notifier.announce(w.id, { only: fresh });
+    }
+    return result;
   }
 
   @Delete('organizations/:id/technicians/:technicianId')
-  unassignTechnician(
+  async unassignTechnician(
     @CurrentUser() user: any,
     @Param('id') id: string,
     @Param('technicianId') technicianId: string,
     @Query('reason') reason?: string,
     @Query('release') release?: string,
   ) {
-    return this.technicians.unassignTechnician(id, technicianId, user.sub, {
-      reason: reason?.trim().slice(0, 300) || undefined,
-      releaseToTaskBased: release === 'true',
-    });
+    const result = await this.technicians.unassignTechnician(
+      id,
+      technicianId,
+      user.sub,
+      {
+        reason: reason?.trim().slice(0, 300) || undefined,
+        releaseToTaskBased: release === 'true',
+      },
+    );
+    // Their open jobs at this business go back to the queue for the others.
+    const releasedJobs = await this.jobs.releaseForRemovedTechnician(
+      id,
+      technicianId,
+      user.sub,
+    );
+    return { ...result, releasedJobs };
   }
 
   @Put('technicians/:technicianId/workforce-mode')
