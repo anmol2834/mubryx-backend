@@ -19,6 +19,7 @@ import {
   MEMBER_DTO_SELECT,
   ORG_DTO_SELECT,
   toBranchDto,
+  toCapabilities,
   toMemberDto,
   toOrganizationDto,
 } from '../b2b.mappers';
@@ -87,18 +88,14 @@ export class B2bRosterService {
         select: { absoluteExpiresAt: true, idleExpiresAt: true },
       }),
     ]);
-    const canReadRoster = actor.isOwner || actor.roles.includes('ADMIN');
+    const capabilities = toCapabilities(actor);
     return {
       accessToken: `b2bref_${actor.sessionId}`,
       organization: toOrganizationDto(org),
       member: toMemberDto(member, org?.ownerMemberId),
       branches: branches.map(toBranchDto),
       activeBranchId: branches[0]?.id ?? null,
-      capabilities: {
-        isOwner: actor.isOwner,
-        canReadRoster,
-        canManageRoster: actor.isOwner,
-      },
+      capabilities,
       session: {
         absoluteExpiresAt: session?.absoluteExpiresAt ?? null,
         idleExpiresAt: session?.idleExpiresAt ?? null,
@@ -236,7 +233,9 @@ export class B2bRosterService {
             phone: true,
             roles: true,
             status: true,
-            branchGrants: { select: { branchId: true } },
+            branchGrants: {
+              select: { branchId: true, branch: { select: { isActive: true } } },
+            },
           },
         });
         if (!current) throw new NotFoundException('Member not found.');
@@ -245,6 +244,7 @@ export class B2bRosterService {
         const nextPhone = v.phone ?? current.phone; // omitted phone is preserved
         const nextStatus = v.status ?? current.status;
         const currentBranchIds = current.branchGrants
+          .filter((g) => g.branch?.isActive !== false)
           .map((g) => g.branchId)
           .sort();
         const nextBranchIds = [...v.branchIds].sort();

@@ -49,6 +49,7 @@ import {
   MEMBER_DTO_SELECT,
   ORG_DTO_SELECT,
   toBranchDto,
+  toCapabilities,
   toMemberDto,
   toOrganizationDto,
 } from '../b2b.mappers';
@@ -568,13 +569,10 @@ export class B2bAuthService {
         activeBranchId: branches[0].id,
         // Additive: explicit authority so the portal never infers ownership
         // from the presentation role array.
-        capabilities: (() => {
-          const isOwner = org!.ownerMemberId === outcome.memberId;
-          const canReadRoster =
-            isOwner ||
-            (member?.roles as string[] | undefined)?.includes('ADMIN') === true;
-          return { isOwner, canReadRoster, canManageRoster: isOwner };
-        })(),
+        capabilities: toCapabilities({
+          isOwner: org!.ownerMemberId === outcome.memberId,
+          roles: member?.roles as string[] | undefined,
+        }),
       },
     };
   }

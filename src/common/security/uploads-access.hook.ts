@@ -92,6 +92,12 @@ export function createUploadsAccessHook(deps: {
     const key = extractUploadKey(request.url);
     if (!key) return;
 
+    // B2B photos and tax invoice PDFs are strictly private and may only be
+    // served through dedicated authenticated/signed B2B endpoints.
+    if (/^b2b\//.test(key)) {
+      return deny(reply);
+    }
+
     const rule = protectedRuleFor(key);
     if (!rule) return; // public asset (service images, profile photos)
 

@@ -15,6 +15,7 @@ import * as crypto from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
 import { B2bActor } from '../b2b.decorators';
+import { toCapabilities } from '../b2b.mappers';
 import { B2B_CATALOG_CATEGORY_SLUGS } from './b2b-catalog.service';
 import { B2bThrottleService } from './b2b-throttle.service';
 import { B2bJobNotifierService } from './b2b-job-notifier.service';
@@ -629,18 +630,32 @@ export class B2bWorkOrderService {
     id: string,
     opts: { allowAnyBranch?: boolean } = {},
   ) {
-    const branchWide = B2bWorkOrderService.seesBranchWide(actor);
+    const caps = toCapabilities(actor);
+    const branchWide =
+      B2bWorkOrderService.seesBranchWide(actor) || caps.canReadBilling;
     const w = await this.prisma.b2bWorkOrder.findFirst({
       where: {
         id,
         organizationId: actor.organizationId,
-        ...(opts.allowAnyBranch ? {} : { branchId: { in: actor.branchIds } }),
+        ...(opts.allowAnyBranch || actor.isOwner
+          ? {}
+          : { branchId: { in: actor.branchIds } }),
         ...(branchWide && !opts.allowAnyBranch
           ? {}
           : { requesterMemberId: actor.memberId }),
       },
       select: {
         ...WORK_ORDER_CORE_SELECT,
+        invoice: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            status: true,
+            totalPaise: true,
+            issuedAt: true,
+            dueDate: true,
+          },
+        },
         attachments: {
           where: { status: 'ATTACHED' },
           orderBy: { createdAt: 'asc' },
@@ -679,19 +694,36 @@ export class B2bWorkOrderService {
       photoUrls: attachments.map((a) => a.url),
       attachments,
       job,
-      timeline: w.events.map((e) => ({
-        id: e.id,
-        type: e.type,
-        fromStatus: e.fromStatus,
-        toStatus: e.toStatus,
-        // Mubryx staff are never named to the business.
-        actorName: e.actorType === 'ADMIN' ? 'Mubryx team' : e.actorName,
-        actorType: e.actorType,
-        isYou: e.actorMemberId === actor.memberId,
-        note: e.note,
-        createdAt: e.createdAt.toISOString(),
-      })),
+      timeline: w.events
+        .filter(
+          (e) =>
+            caps.canReadBilling ||
+            (e.type !== 'INVOICE_ISSUED' && e.type !== 'INVOICE_SETTLED'),
+        )
+        .map((e) => ({
+          id: e.id,
+          type: e.type,
+          fromStatus: e.fromStatus,
+          toStatus: e.toStatus,
+          // Mubryx staff are never named to the business.
+          actorName: e.actorType === 'ADMIN' ? 'Mubryx team' : e.actorName,
+          actorType: e.actorType,
+          isYou: e.actorMemberId === actor.memberId,
+          note: e.note,
+          createdAt: e.createdAt.toISOString(),
+        })),
       canCancel: this.canCancel(actor, w),
+      invoice:
+        caps.canReadBilling && w.invoice
+          ? {
+              id: w.invoice.id,
+              invoiceNumber: w.invoice.invoiceNumber,
+              status: w.invoice.status,
+              totalMinor: w.invoice.totalPaise,
+              issuedAt: w.invoice.issuedAt.toISOString(),
+              dueDate: w.invoice.dueDate.toISOString(),
+            }
+          : null,
     };
   }
 

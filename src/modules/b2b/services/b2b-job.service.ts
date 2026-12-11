@@ -771,7 +771,59 @@ export class B2bJobService {
     expected: string | null,
     attempts: number,
   ) {
-    if (attempts >= MAX_CODE_ATTEMPTS) {
+    const field = which === 'START' ? 'startOtpAttempts' : 'happyCodeAttempts';
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+      }
+      const live = await tx.b2bWorkOrder.findUnique({
+        where: { id: w.id },
+        select: {
+          version: true,
+          startOtp: true,
+          startOtpAttempts: true,
+          happyCode: true,
+          happyCodeAttempts: true,
+        },
+      });
+      const liveAttempts = live
+        ? which === 'START'
+          ? live.startOtpAttempts
+          : live.happyCodeAttempts
+        : attempts;
+      const liveExpected = live
+        ? which === 'START'
+          ? live.startOtp
+          : live.happyCode
+        : expected;
+      if (live && live.version !== w.version) {
+        return { kind: 'CONFLICT' as const };
+      }
+      if (liveAttempts >= MAX_CODE_ATTEMPTS) {
+        return { kind: 'LOCKED' as const };
+      }
+      if (sameCode(given, liveExpected)) {
+        return { kind: 'OK' as const };
+      }
+      await tx.b2bWorkOrder.updateMany({
+        where: { id: w.id, version: w.version },
+        data: { [field]: { increment: 1 } },
+      });
+      return {
+        kind: 'WRONG' as const,
+        left: MAX_CODE_ATTEMPTS - liveAttempts - 1,
+      };
+    });
+
+    if (outcome.kind === 'OK') return;
+    if (outcome.kind === 'CONFLICT') {
+      throw err(
+        HttpStatus.CONFLICT,
+        'This job changed a moment ago. Refresh and try again.',
+        'VERSION_CONFLICT',
+      );
+    }
+    if (outcome.kind === 'LOCKED') {
       throw err(
         HttpStatus.LOCKED,
         'Too many wrong attempts. Ask the business to generate a new code from their dashboard.',
@@ -779,19 +831,12 @@ export class B2bJobService {
         which === 'START' ? 'otp' : 'happyCode',
       );
     }
-    if (sameCode(given, expected)) return;
-    const field = which === 'START' ? 'startOtpAttempts' : 'happyCodeAttempts';
-    await this.prisma.b2bWorkOrder.updateMany({
-      where: { id: w.id },
-      data: { [field]: { increment: 1 } },
-    });
-    const left = MAX_CODE_ATTEMPTS - attempts - 1;
     throw err(
       HttpStatus.BAD_REQUEST,
-      left > 0
-        ? `That code is not correct. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.`
+      outcome.left > 0
+        ? `That code is not correct. ${outcome.left} ${outcome.left === 1 ? 'attempt' : 'attempts'} left.`
         : 'That code is not correct. The code is now locked; ask the business to generate a new one.',
-      left > 0 ? 'WRONG_CODE' : 'CODE_LOCKED',
+      outcome.left > 0 ? 'WRONG_CODE' : 'CODE_LOCKED',
       which === 'START' ? 'otp' : 'happyCode',
     );
   }
@@ -1054,21 +1099,24 @@ export class B2bJobService {
   async setNoPartsUsed(userId: string, id: string, noPartsUsed: boolean) {
     const tech = await this.me(userId);
     const w = await this.lockedJob(tech, id, ['IN_PROGRESS']);
-    if (noPartsUsed) {
-      const active = await this.prisma.b2bJobPart.count({
-        where: { workOrderId: w.id, removedAt: null },
-      });
-      if (active > 0) {
-        throw err(
-          HttpStatus.CONFLICT,
-          'Parts are already listed. Remove them first.',
-          'PARTS_RECORDED',
-        );
-      }
-    }
     if (w.noPartsUsed === noPartsUsed)
       return this.view(w.id, { audience: 'TECHNICIAN', technicianId: tech.id });
     await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+      }
+      if (noPartsUsed) {
+        const active = await tx.b2bJobPart.count({
+          where: { workOrderId: w.id, removedAt: null },
+        });
+        if (active > 0) {
+          throw err(
+            HttpStatus.CONFLICT,
+            'Parts are already listed. Remove them first.',
+            'PARTS_RECORDED',
+          );
+        }
+      }
       await this.touch(tx, tech, w.id, ['IN_PROGRESS'], { noPartsUsed });
       await this.event(
         tx,
@@ -1888,8 +1936,16 @@ export class B2bJobService {
       which === 'START' ? ['ASSIGNED'] : ['ASSIGNED', 'IN_PROGRESS'];
     const data =
       which === 'START'
-        ? { startOtp: newCode(), startOtpAttempts: 0 }
-        : { happyCode: newCode(), happyCodeAttempts: 0 };
+        ? {
+            startOtp: newCode(),
+            startOtpAttempts: 0,
+            version: { increment: 1 },
+          }
+        : {
+            happyCode: newCode(),
+            happyCodeAttempts: 0,
+            version: { increment: 1 },
+          };
     const res = await this.prisma.$transaction(async (tx) => {
       const r = await tx.b2bWorkOrder.updateMany({
         where: {
@@ -2167,6 +2223,8 @@ export class B2bJobService {
             assignedByAdminId: null,
             startOtp: null,
             startOtpAttempts: 0,
+            happyCode: null,
+            happyCodeAttempts: 0,
             startedAt: null,
             version: { increment: 1 },
           },

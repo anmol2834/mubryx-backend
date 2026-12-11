@@ -307,15 +307,12 @@ export class B2bDayReportService
 
   /** Refuses business work while a past day report is unfiled. */
   async assertNotLocked(technicianId: string): Promise<void> {
-    // Fast path (every technician write): settle and count side by side. A
-    // day settled just now always belongs to this technician, so either
-    // result alone proves the lock. Only a locked technician pays for the list.
-    const [settled, missed] = await Promise.all([
-      this.settle({ assignedTechnicianId: technicianId }),
-      this.prisma.b2bJobRemark.count({
-        where: { technicianId, status: 'MISSED' },
-      }),
-    ]);
+    // Settle first, then count — running sequentially prevents a midnight race
+    // where a concurrent sweep creates a MISSED row after count() already read 0.
+    const settled = await this.settle({ assignedTechnicianId: technicianId });
+    const missed = await this.prisma.b2bJobRemark.count({
+      where: { technicianId, status: 'MISSED' },
+    });
     if (!settled.size && !missed) return;
     const missing = await this.overdue(technicianId);
     if (!missing.length) return;
@@ -537,14 +534,28 @@ export class B2bDayReportService
           );
         }
       } else {
-        await tx.b2bJobRemark.create({
-          data: {
-            ...data,
-            workOrderId: job.id,
-            organizationId: job.organizationId,
-            workDate,
-          },
-        });
+        try {
+          await tx.b2bJobRemark.create({
+            data: {
+              ...data,
+              workOrderId: job.id,
+              organizationId: job.organizationId,
+              workDate,
+            },
+          });
+        } catch (e: unknown) {
+          if (
+            e instanceof Prisma.PrismaClientKnownRequestError &&
+            e.code === 'P2002'
+          ) {
+            throw err(
+              HttpStatus.CONFLICT,
+              'Your report changed a moment ago. Refresh and try again.',
+              'VERSION_CONFLICT',
+            );
+          }
+          throw e;
+        }
       }
       const bump = await tx.b2bWorkOrder.updateMany({
         where: {

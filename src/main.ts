@@ -198,6 +198,7 @@ async function bootstrap() {
     },
     credentials: true,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+    exposedHeaders: ['Content-Disposition', 'Content-Length', 'x-request-id'],
     allowedHeaders: [
       'Content-Type',
       'Authorization',

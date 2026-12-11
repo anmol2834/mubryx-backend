@@ -163,3 +163,29 @@ export function toMemberDto(
   if (m.designation) dto.designation = m.designation;
   return dto;
 }
+
+export interface B2bCapabilitiesDto {
+  isOwner: boolean;
+  canReadRoster: boolean;
+  canManageRoster: boolean;
+  canReadBilling: boolean;
+}
+
+/**
+ * Single source of truth for B2B portal UI & API capabilities.
+ * Owners and Admins can manage roster and view bills; Billing Contacts
+ * can view/download issued invoices for their granted branches.
+ */
+export function toCapabilities(opts: {
+  isOwner: boolean;
+  roles: ReadonlyArray<string> | undefined | null;
+}): B2bCapabilitiesDto {
+  const roles = opts.roles ?? [];
+  const isAdmin = opts.isOwner || roles.includes('ADMIN');
+  return {
+    isOwner: opts.isOwner,
+    canReadRoster: isAdmin,
+    canManageRoster: opts.isOwner,
+    canReadBilling: isAdmin || roles.includes('BILLING_CONTACT'),
+  };
+}

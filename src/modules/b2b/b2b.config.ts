@@ -25,12 +25,17 @@ export class B2bConfig {
       .split(',')
       .map((o) => o.trim().replace(/\/$/, ''))
       .filter(Boolean);
-    const devDefaults = isProduction ? [] : ['http://localhost:3000'];
+    const devDefaults = isProduction
+      ? []
+      : ['http://localhost:3000', 'http://localhost:3001', 'http://127.0.0.1:3001'];
     this.webOrigins = new Set([
       ...configured,
       ...(configured.length ? [] : devDefaults),
     ]);
-    this.cookieSecure = process.env.B2B_COOKIE_SECURE !== 'false';
+    this.cookieSecure =
+      process.env.B2B_COOKIE_SECURE !== undefined
+        ? process.env.B2B_COOKIE_SECURE !== 'false'
+        : isProduction;
     const prefix = (process.env.API_PREFIX || 'api/v1').replace(
       /^\/+|\/+$/g,
       '',

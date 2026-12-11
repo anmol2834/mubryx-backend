@@ -96,17 +96,20 @@ export class WasabiStorageProvider implements StorageProvider {
     const cleanKey = options.key.replace(/^\//, '');
     const localAccessibleUrl = `/uploads/${cleanKey}`;
 
-    // 1. Always write to local public/uploads/ FIRST for guaranteed availability & fast delivery
-    try {
-      const localFilePath = join(process.cwd(), 'public', 'uploads', cleanKey);
-      const parentDir = dirname(localFilePath);
-      if (!existsSync(parentDir)) {
-        mkdirSync(parentDir, { recursive: true });
+    // 1. Mirror public assets to local public/uploads/ for fast fallback delivery;
+    //    never mirror private objects (KYC, B2B media, tax invoice PDFs) into public/.
+    if (!options.isPrivate) {
+      try {
+        const localFilePath = join(process.cwd(), 'public', 'uploads', cleanKey);
+        const parentDir = dirname(localFilePath);
+        if (!existsSync(parentDir)) {
+          mkdirSync(parentDir, { recursive: true });
+        }
+        writeFileSync(localFilePath, options.buffer);
+        this.logger.log(`[STORAGE LOCAL MIRROR] File successfully mirrored to ${localFilePath}`);
+      } catch (fsErr: any) {
+        this.logger.warn(`[STORAGE LOCAL MIRROR] Warning writing local mirror: ${fsErr?.message}`);
       }
-      writeFileSync(localFilePath, options.buffer);
-      this.logger.log(`[STORAGE LOCAL MIRROR] File successfully mirrored to ${localFilePath}`);
-    } catch (fsErr: any) {
-      this.logger.warn(`[STORAGE LOCAL MIRROR] Warning writing local mirror: ${fsErr?.message}`);
     }
 
     // 2. Safe bucket check (never blocks upload)

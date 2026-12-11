@@ -11,10 +11,13 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { B2bActor, B2bRoute, CurrentB2bActor } from '../b2b.decorators';
 import { B2bRosterService } from '../services/b2b-roster.service';
 import { B2bCatalogQueryService } from '../services/b2b-catalog.service';
+import { B2bBillingService } from '../services/b2b-billing.service';
 import { B2bBranchRequestDto, B2bMemberWriteDto } from '../dto/b2b-auth.dto';
 import {
   B2bWorkOrderService,
@@ -38,6 +41,7 @@ export class B2bPortalController {
     private readonly roster: B2bRosterService,
     private readonly catalog: B2bCatalogQueryService,
     private readonly workOrders: B2bWorkOrderService,
+    private readonly billing: B2bBillingService,
   ) {}
 
   // ── Service requests ─────────────────────────────────────────────────
@@ -198,5 +202,43 @@ export class B2bPortalController {
   @Delete('admin/members/:id')
   removeMember(@CurrentB2bActor() actor: B2bActor, @Param('id') id: string) {
     return this.roster.removeMember(actor, id);
+  }
+
+  // ── Billing & Official Invoices ──────────────────────────────────────────
+
+  @Get('billing/invoices')
+  listBillingInvoices(
+    @CurrentB2bActor() actor: B2bActor,
+    @Query('branchId') branchId?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.billing.listForPortal(actor, { branchId, status, search });
+  }
+
+  @Get('billing/invoices/:invoiceId')
+  getBillingInvoice(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('invoiceId') invoiceId: string,
+  ) {
+    return this.billing.getForPortal(actor, invoiceId);
+  }
+
+  @Get('billing/invoices/:invoiceId/pdf')
+  async downloadBillingInvoicePdf(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('invoiceId') invoiceId: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const { buffer, fileName } = await this.billing.getPortalPdf(
+      actor,
+      invoiceId,
+    );
+    return reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('Cache-Control', 'private, no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(buffer);
   }
 }

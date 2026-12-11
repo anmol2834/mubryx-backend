@@ -10,7 +10,8 @@ import { B2bConfig } from './b2b.config';
 export function registerB2bOriginPolicy(fastify: any, config: B2bConfig): void {
   const prefix = config.cookiePath; // e.g. /api/v1/b2b
   fastify.addHook('onSend', async (request: any, reply: any, payload: any) => {
-    const url: string = request.raw?.url || request.url || '';
+    const rawUrl: string = request.url || request.raw?.url || '';
+    const url = rawUrl.replace(/\/{2,}/g, '/');
     if (
       url === prefix ||
       url.startsWith(`${prefix}/`) ||
@@ -22,6 +23,7 @@ export function registerB2bOriginPolicy(fastify: any, config: B2bConfig): void {
         reply.removeHeader('access-control-allow-credentials');
         reply.removeHeader('access-control-allow-methods');
         reply.removeHeader('access-control-allow-headers');
+        reply.removeHeader('access-control-expose-headers');
       }
     }
     return payload;

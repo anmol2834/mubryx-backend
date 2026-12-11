@@ -23,6 +23,9 @@ import { B2bWorkOrderAdminService } from './services/b2b-work-order-admin.servic
 import { B2bWorkOrderMediaService } from './services/b2b-work-order-media.service';
 import { B2bJobService } from './services/b2b-job.service';
 import { B2bJobNotifierService } from './services/b2b-job-notifier.service';
+import { B2bBillingService } from './services/b2b-billing.service';
+import { B2bPdfInvoiceService } from './services/b2b-pdf-invoice.service';
+import { B2bAttendanceService } from './services/b2b-attendance.service';
 import { B2bTechnicianJobsController } from './controllers/b2b-technician-jobs.controller';
 import { NotificationsModule } from '../notifications/notifications.module';
 
@@ -59,6 +62,9 @@ import { PartsCatalogModule } from '../parts-catalog/parts-catalog.module';
     B2bWorkOrderMediaService,
     B2bJobService,
     B2bJobNotifierService,
+    B2bPdfInvoiceService,
+    B2bBillingService,
+    B2bAttendanceService,
     B2bAccessGuard,
   ],
   exports: [B2bConfig, B2bSessionService, B2bTechnicianService, B2bAccessGuard],

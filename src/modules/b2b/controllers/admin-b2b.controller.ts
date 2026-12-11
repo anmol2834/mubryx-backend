@@ -11,8 +11,11 @@ import {
   Post,
   Put,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { RawResponse } from '../../../common/decorators/raw-response.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { UserRole } from '../../../common/enums/user-role.enum';
 import { B2bPlatformAdminService } from '../services/b2b-platform-admin.service';
@@ -21,8 +24,18 @@ import { B2bRecoveryService } from '../services/b2b-recovery.service';
 import { B2bWorkOrderAdminService } from '../services/b2b-work-order-admin.service';
 import { B2bJobService } from '../services/b2b-job.service';
 import { B2bJobNotifierService } from '../services/b2b-job-notifier.service';
+import { B2bBillingService } from '../services/b2b-billing.service';
+import { B2bAttendanceService } from '../services/b2b-attendance.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AdminAssignJobDto } from '../dto/b2b-job.dto';
+import {
+  BulkMarkTechnicianAttendanceDto,
+  MarkTechnicianAttendanceDto,
+} from '../dto/b2b-attendance.dto';
+import {
+  IssueB2bInvoiceDto,
+  SettleB2bInvoiceDto,
+} from '../dto/b2b-billing.dto';
 import {
   AdminPartDecisionDto,
   AdminWorkOrderNoteDto,
@@ -62,6 +75,8 @@ export class AdminB2bController {
     private readonly workOrders: B2bWorkOrderAdminService,
     private readonly jobs: B2bJobService,
     private readonly notifier: B2bJobNotifierService,
+    private readonly billing: B2bBillingService,
+    private readonly attendance: B2bAttendanceService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -452,5 +467,144 @@ export class AdminB2bController {
       user.sub,
       body.reason,
     );
+  }
+
+  // ── B2B Billing & Invoicing ──────────────────────────────────────────────
+
+  @Get('billing/overview')
+  billingOverview(@Query('organizationId') organizationId?: string) {
+    return this.billing.overview(organizationId);
+  }
+
+  @Get('billing/queue')
+  billingQueue(
+    @Query('organizationId') organizationId?: string,
+    @Query('branchId') branchId?: string,
+    @Query('stage') stage?: string,
+    @Query('search') search?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.billing.queue({
+      organizationId,
+      branchId,
+      stage,
+      search,
+      cursor,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
+  @Get('billing/work-orders/:id/prepare')
+  prepareWorkOrderBill(@Param('id') id: string) {
+    return this.billing.prepare(id);
+  }
+
+  @Post('billing/work-orders/:id/issue')
+  issueWorkOrderBill(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: IssueB2bInvoiceDto,
+  ) {
+    return this.billing.issue(id, body, user.sub);
+  }
+
+  @Get('billing/invoices/:invoiceId')
+  getBillingInvoice(@Param('invoiceId') invoiceId: string) {
+    return this.billing.getAdminInvoice(invoiceId);
+  }
+
+  @Post('billing/invoices/:invoiceId/settle')
+  @HttpCode(HttpStatus.OK)
+  settleBillingInvoice(
+    @CurrentUser() user: any,
+    @Param('invoiceId') invoiceId: string,
+    @Body() body: SettleB2bInvoiceDto,
+  ) {
+    return this.billing.settleInvoice(invoiceId, body, user.sub);
+  }
+
+  @Get('billing/invoices/:invoiceId/pdf')
+  @RawResponse()
+  async downloadBillingInvoicePdf(
+    @Param('invoiceId') invoiceId: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const { buffer, fileName } =
+      await this.billing.getAdminInvoicePdf(invoiceId);
+    return reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('Cache-Control', 'private, no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(buffer);
+  }
+
+  // ── Job-Based Technician Attendance ─────────────────────────────────────
+
+  @Get('attendance/daily')
+  attendanceDaily(
+    @Query('date') date?: string,
+    @Query('search') search?: string,
+    @Query('status') status?: string,
+    @Query('organizationId') organizationId?: string,
+    @Query('city') city?: string,
+  ) {
+    return this.attendance.getDailyRegister({
+      date,
+      search,
+      status,
+      organizationId,
+      city,
+    });
+  }
+
+  @Put('attendance/mark')
+  @HttpCode(HttpStatus.OK)
+  markTechnicianAttendance(
+    @CurrentUser() user: any,
+    @Body() body: MarkTechnicianAttendanceDto,
+  ) {
+    return this.attendance.markAttendance(body, user.sub);
+  }
+
+  @Delete('attendance/mark')
+  @HttpCode(HttpStatus.OK)
+  clearTechnicianAttendance(
+    @CurrentUser() user: any,
+    @Query('technicianId') technicianId: string,
+    @Query('date') date: string,
+  ) {
+    return this.attendance.clearAttendance(technicianId, date, user.sub);
+  }
+
+  @Post('attendance/bulk-mark')
+  @HttpCode(HttpStatus.OK)
+  bulkMarkTechnicianAttendance(
+    @CurrentUser() user: any,
+    @Body() body: BulkMarkTechnicianAttendanceDto,
+  ) {
+    return this.attendance.bulkMarkAttendance(body, user.sub);
+  }
+
+  @Get('attendance/overview')
+  attendanceOverview(
+    @Query('month') month?: string,
+    @Query('organizationId') organizationId?: string,
+    @Query('city') city?: string,
+  ) {
+    return this.attendance.getMonthlyOverview({
+      month,
+      organizationId,
+      city,
+    });
+  }
+
+  @Get('attendance/technicians/:technicianId/stats')
+  attendanceTechnicianStats(
+    @Param('technicianId') technicianId: string,
+    @Query('month') month?: string,
+  ) {
+    return this.attendance.getTechnicianStats(technicianId, month);
   }
 }

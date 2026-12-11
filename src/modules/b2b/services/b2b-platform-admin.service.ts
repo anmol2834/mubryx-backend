@@ -705,6 +705,14 @@ export class B2bPlatformAdminService {
     const photoKeys: string[] = [];
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "b2b_organizations" WHERE id = ${id} FOR UPDATE`;
+      const invoiceCount = await tx.b2bInvoice.count({
+        where: { organizationId: id },
+      });
+      if (invoiceCount > 0) {
+        throw new ConflictException(
+          'Organizations with issued tax invoices cannot be deleted; suspend the organization instead.',
+        );
+      }
       // Service-request photos are removed from storage after the commit.
       const photos = await tx.b2bWorkOrderAttachment.findMany({
         where: { organizationId: id },

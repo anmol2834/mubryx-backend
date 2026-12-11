@@ -189,6 +189,7 @@ model TechnicianProfile {
   bookingSpareParts      BookingSparePart[]
   b2bJobRemarks          B2bJobRemark[]
   b2bJobPhotos           B2bJobPhoto[]
+  attendances            TechnicianAttendance[]
 
   @@index([onboardingStatus])
   @@index([workforceMode])
@@ -2430,6 +2431,7 @@ model B2bOrganization {
   recoveryRequests      B2bRecoveryRequest[]
   workOrders            B2bWorkOrder[]
   workOrderAttachments  B2bWorkOrderAttachment[]
+  invoices              B2bInvoice[]
 
   @@index([status])
   @@map("b2b_organizations")
@@ -2469,6 +2471,7 @@ model B2bBranch {
   organization B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   memberGrants B2bMemberBranch[]
   workOrders   B2bWorkOrder[]
+  invoices     B2bInvoice[]
 
   @@unique([id, organizationId])
   @@unique([organizationId, code])
@@ -2864,6 +2867,7 @@ model B2bWorkOrder {
   parts              B2bJobPart[]
   remarks            B2bJobRemark[]
   jobPhotos          B2bJobPhoto[]
+  invoice            B2bInvoice?
 
   @@unique([organizationId, idempotencyKey])
   @@unique([id, organizationId])
@@ -3025,4 +3029,150 @@ model B2bJobRemark {
   @@unique([workOrderId, workDate])
   @@index([technicianId, status])
   @@map("b2b_job_remarks")
+}
+
+// ── B2B Billing & Invoicing (admin-verified post-completion invoices) ──────
+
+enum B2bInvoiceStatus {
+  ISSUED
+  SETTLED
+  CANCELLED
+}
+
+enum B2bInvoiceLineType {
+  SERVICE
+  SPARE_PART
+  OTHER_FEE
+}
+
+model B2bInvoice {
+  id                    String            @id @default(cuid())
+  seq                   Int               @unique @default(autoincrement())
+  invoiceNumber         String            @unique
+  organizationId        String
+  branchId              String
+  workOrderId           String            @unique
+  status                B2bInvoiceStatus  @default(ISSUED)
+
+  organizationLegalName String
+  organizationName      String
+  organizationCode      String
+  organizationGstin     String?
+  branchName            String
+  branchCode            String
+  branchAddress         String
+  branchCity            String
+  branchState           String
+  branchPinCode         String            @db.VarChar(6)
+  requestNumber         String
+  serviceId             String
+  serviceTitle          String
+  categoryName          String
+  technicianName        String?
+  issueCause            String?
+  workSummary           String?
+  resolution            String?
+  serviceDate           DateTime?
+  completedAt           DateTime?
+
+  /// Taxable base broken into Admin-editable categories (strictly NO platform/delivery fees).
+  serviceChargePaise    Int               @default(0)
+  sparePartsPaise       Int               @default(0)
+  otherFeesPaise        Int               @default(0)
+  subtotalPaise         Int
+
+  /// Always 18% GST: split CGST 9% + SGST 9% (Gujarat) or IGST 18% (inter-state).
+  gstRatePercent        Int               @default(18)
+  isInterState          Boolean           @default(false)
+  placeOfSupply         String            @default("Gujarat (24)")
+  cgstPaise             Int               @default(0)
+  sgstPaise             Int               @default(0)
+  igstPaise             Int               @default(0)
+  taxPaise              Int
+  totalPaise            Int
+
+  notes                 String?
+  dueDate               DateTime
+  issuedAt              DateTime          @default(now())
+  issuedByAdminId       String
+  issuedByAdminName     String
+  settledAt             DateTime?
+  settledReference      String?
+  settledByAdminId      String?
+  pdfStorageKey         String?
+  pdfGeneratedAt        DateTime?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  organization          B2bOrganization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  branch                B2bBranch         @relation(fields: [branchId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  workOrder             B2bWorkOrder      @relation(fields: [workOrderId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  lines                 B2bInvoiceLine[]
+
+  @@unique([workOrderId, organizationId])
+  @@index([organizationId, issuedAt(sort: Desc), id])
+  @@index([organizationId, branchId, status])
+  @@index([status, issuedAt(sort: Desc), id])
+  @@map("b2b_invoices")
+}
+
+model B2bInvoiceLine {
+  id             String              @id @default(cuid())
+  invoiceId      String
+  sortOrder      Int                 @default(0)
+  lineType       B2bInvoiceLineType
+  description    String
+  partCode       String?
+  sourcePartId   String?
+  hsnSacCode     String?
+  quantity       Float               @default(1)
+  unit           String              @default("service")
+  unitPricePaise Int
+  totalPaise     Int
+  createdAt      DateTime            @default(now())
+
+  invoice        B2bInvoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId, sortOrder])
+  @@map("b2b_invoice_lines")
+}
+
+// ── Job-Based Technician Daily Attendance ──────────────────────────────────
+
+enum TechnicianAttendanceStatus {
+  PRESENT
+  LATE
+  HALF_DAY
+  ABSENT
+  ON_LEAVE
+  WEEK_OFF
+}
+
+/// Daily attendance register for JOB_BASED technicians. Keyed by technician +
+/// IST calendar date (`DATE` column, UTC midnight = YYYY-MM-DD). Tracks shift
+/// timings, hours worked, notes, and full admin attribution.
+model TechnicianAttendance {
+  id                 String                     @id @default(cuid())
+  technicianId       String
+  attendanceDate     DateTime                   @db.Date
+  status             TechnicianAttendanceStatus
+  /// Optional 24-hour IST shift timestamps in "HH:mm" format.
+  checkInTime        String?                    @db.VarChar(5)
+  checkOutTime       String?                    @db.VarChar(5)
+  /// Computed from check-in/out or entered manually (0..24 hours).
+  workHours          Float?
+  notes              String?
+  markedByAdminId    String
+  markedByAdminName  String
+  updatedByAdminId   String?
+  updatedByAdminName String?
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
+
+  technician TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+
+  @@unique([technicianId, attendanceDate])
+  @@index([attendanceDate, status])
+  @@index([technicianId, attendanceDate(sort: Desc)])
+  @@map("technician_attendances")
 }

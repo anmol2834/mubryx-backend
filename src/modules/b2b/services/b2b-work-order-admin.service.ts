@@ -346,6 +346,17 @@ export class B2bWorkOrderAdminService {
             sizeBytes: true,
           },
         },
+        invoice: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            status: true,
+            totalPaise: true,
+            issuedAt: true,
+            dueDate: true,
+            settledAt: true,
+          },
+        },
         events: {
           orderBy: { createdAt: 'asc' },
           take: 500,
@@ -403,6 +414,17 @@ export class B2bWorkOrderAdminService {
           status === 'IN_PROGRESS',
       },
       job,
+      invoice: w.invoice
+        ? {
+            id: w.invoice.id,
+            invoiceNumber: w.invoice.invoiceNumber,
+            status: w.invoice.status,
+            totalPaise: w.invoice.totalPaise,
+            issuedAt: w.invoice.issuedAt.toISOString(),
+            dueDate: w.invoice.dueDate.toISOString(),
+            settledAt: w.invoice.settledAt?.toISOString() ?? null,
+          }
+        : null,
     };
   }
 
