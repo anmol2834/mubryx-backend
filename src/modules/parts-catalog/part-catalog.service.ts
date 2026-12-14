@@ -80,7 +80,6 @@ const ENTRY_SELECT = {
   sellingPricePaise: true,
   family: { select: { name: true } },
   categoryMaps: { select: { categoryId: true, scopeKey: true, subCategory: { select: { slug: true } } } },
-  _count: { select: { compatibilities: true } },
 } satisfies Prisma.PartMasterSelect;
 
 type EntryRow = Prisma.PartMasterGetPayload<{ select: typeof ENTRY_SELECT }>;
@@ -202,7 +201,7 @@ export class PartCatalogService implements OnModuleInit {
   }
 
   private toEntry(p: EntryRow, channel: PartChannel): CatalogEntry {
-    const hasFitment = p.oemNumbers.length > 0 || p._count.compatibilities > 0;
+    const hasFitment = p.oemNumbers.length > 0;
     const placed = p.kind === 'SKU' ? p.categoryMaps.length > 0 : Boolean(p.familyId);
     const approved = p.kind !== 'FAMILY' && p.approvalState === 'APPROVED' && p.isActive && placed && hasFitment;
     const priced = (p.sellingPricePaise ?? 0) > 0;

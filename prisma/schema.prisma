@@ -177,13 +177,10 @@ model TechnicianProfile {
   bookingItems BookingItem[]
   reviews      Review[]
 
-  user                   User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  bankDetails            TechnicianBankDetails?
-  wallet                 TechnicianWallet?
-  externalAuthorizations ExternalEngineerAuthorization[]
-  partRequests           PartRequest[]
-  inventoryLocations     InventoryLocation[]
-  b2bAssignments         B2bTechnicianAssignment[]
+  user           User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bankDetails    TechnicianBankDetails?
+  wallet         TechnicianWallet?
+  b2bAssignments B2bTechnicianAssignment[]
   b2bJobs                B2bWorkOrder[]
   b2bJobParts            B2bJobPart[]
   bookingSpareParts      BookingSparePart[]
@@ -579,14 +576,11 @@ model Booking {
   dispatches            BookingDispatch[]
   spareParts            BookingSparePart[]
   review                Review?
-  applianceAssetId      String?
-  applianceAsset        ApplianceAsset?           @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
-  diagnostics           ServiceDiagnostic[]
-  partRequests          PartRequest[]
-  evidenceRecords       EvidenceRecord[]
-  inventoryTransactions InventoryTransaction[]
-  extraCharges          BookingExtraCharge[]
-  estimateRevisions     BookingEstimateRevision[]
+  applianceAssetId  String?
+  applianceAsset    ApplianceAsset?           @relation(fields: [applianceAssetId], references: [id], onDelete: SetNull)
+  diagnostics       ServiceDiagnostic[]
+  extraCharges      BookingExtraCharge[]
+  estimateRevisions BookingEstimateRevision[]
 
   @@index([customerId])
   @@index([status])
@@ -975,10 +969,9 @@ model Brand {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  assets              ApplianceAsset[]
-  diagnostics         ServiceDiagnostic[]
-  parts               PartMaster[]
-  partCompatibilities PartCompatibility[]
+  assets      ApplianceAsset[]
+  diagnostics ServiceDiagnostic[]
+  parts       PartMaster[]
 
   @@map("brands")
 }
@@ -1162,102 +1155,7 @@ model ServiceDiagnosticRevision {
   @@map("service_diagnostic_revisions")
 }
 
-// ─── D2C Domain Enums ─────────────────────────────────────────────────────────
-
-enum EngineerAuthorizationStatus {
-  PENDING_VERIFICATION // Default creation state; non-authorized until explicit verification
-  AUTHORIZED // Explicitly granted operational clearance
-  MIGRATION_EXCEPTION // Temporary grace period clearance (BD-017)
-  SUSPENDED // Temporarily deactivated
-  REVOKED // Permanently terminated by CRM or Admin
-}
-
-enum PartRequestStatus {
-  PENDING_REVIEW // Initial technician submission awaiting review
-  APPROVED // Binary admin decision: requisition approved
-  REJECTED // Binary admin decision: requisition denied with mandatory reason
-  CANCELLED // Withdrawn by technician prior to admin review only
-}
-
-enum InventoryLocationType {
-  WAREHOUSE
-  VAN_STOCK
-  RETURN_TRANSIT
-  OTHER
-}
-
-enum InventoryTransactionType {
-  STOCK_RECEIPT
-  TRANSFER_IN
-  TRANSFER_OUT
-  JOB_CONSUMPTION
-  DEFECTIVE_RETURN
-  ADJUSTMENT
-  WRITE_OFF
-}
-
-enum EvidenceVerificationStatus {
-  PENDING_REVIEW // Initial upload awaiting inspection
-  VERIFIED // Approved by quality auditor / admin
-  REJECTED // Denied due to defect/blur; requires superseding photo
-}
-
-enum OCRProcessingStatus {
-  PENDING
-  COMPLETED
-  FAILED
-}
-
-enum OCRVerificationStatus {
-  UNVERIFIED // Raw output from OCR provider; strictly non-authoritative
-  VERIFIED_AS_IS // Human technician confirmed extraction without modification
-  VERIFIED_WITH_CORRECTIONS // Human technician corrected OCR misreadings; overrides stored
-  REJECTED // Unreadable or discarded by technician
-}
-
-enum IdempotencyStatus {
-  IN_FLIGHT
-  RESOLVED
-  FAILED
-}
-
-// ─── D2C Phase A.2 Target Domain Models (Semantically Audited) ────────────────
-
-model ExternalEngineerAuthorization {
-  id                  String                      @id @default(cuid())
-  crmProvider         String // e.g. "BRAND_OEM_CRM", "SALESFORCE_SERVICEMAX", "ZOHO"
-  externalEngineerId  String
-  authorizedPhone     String
-  fullName            String?
-  brandCertifications String[]
-  status              EngineerAuthorizationStatus @default(PENDING_VERIFICATION)
-  validFrom           DateTime                    @default(now())
-  validUntil          DateTime?
-
-  // Migration Grace Governance (BD-017: Duration & scopes policy-controlled)
-  exceptionExpiresAt DateTime?
-  permittedScopes    String[]
-
-  // Revocation Lifecycle
-  revokedAt        DateTime?
-  revocationReason String?
-
-  externalReference String?
-  sourceMetadata    Json?
-
-  // Relation to internal technician profile once mapped
-  technicianId String?
-  technician   TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@unique([crmProvider, externalEngineerId])
-  @@index([authorizedPhone])
-  @@index([status])
-  @@index([technicianId])
-  @@map("external_engineer_authorizations")
-}
+// ─── Parts Catalog Models ────────────────────────────────────────────────────
 
 model PartMaster {
   id           String  @id @default(cuid())
@@ -1313,13 +1211,9 @@ model PartMaster {
   /// Hash of the imported fields: an unchanged re-import writes nothing.
   importHash        String?
 
-  compatibilities       PartCompatibility[]
-  requestItems          PartRequestItem[]
-  inventoryBalances     InventoryBalance[]
-  inventoryTransactions InventoryTransaction[]
-  categoryMaps          PartCategoryMap[]
-  bookingUsages         BookingSparePart[]
-  b2bUsages             B2bJobPart[]
+  categoryMaps  PartCategoryMap[]
+  bookingUsages BookingSparePart[]
+  b2bUsages     B2bJobPart[]
 
   @@index([category])
   @@index([brandId])
@@ -1367,245 +1261,6 @@ model PartCategoryMap {
   @@unique([partId, categoryId, scopeKey])
   @@index([categoryId, scopeKey, partId])
   @@map("part_category_maps")
-}
-
-model PartCompatibility {
-  id                String             @id @default(cuid())
-  partId            String
-  part              PartMaster         @relation(fields: [partId], references: [id], onDelete: Cascade)
-  brandId           String?
-  brand             Brand?             @relation(fields: [brandId], references: [id], onDelete: SetNull)
-  applianceCategory ApplianceCategory?
-  modelNumber       String? // Model number prefix or exact model; matching is service-level
-  compatibilityCode String?
-  notes             String?
-  metadata          Json?
-  createdAt         DateTime           @default(now())
-
-  @@index([partId])
-  @@index([brandId])
-  @@index([applianceCategory])
-  @@index([modelNumber])
-  @@map("part_compatibilities")
-}
-
-model PartRequest {
-  id            String            @id @default(cuid())
-  requestNumber String            @unique // e.g. "REQ-2026-00001"
-  bookingId     String
-  booking       Booking           @relation(fields: [bookingId], references: [id], onDelete: Restrict)
-  technicianId  String
-  technician    TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Restrict)
-  status        PartRequestStatus @default(PENDING_REVIEW)
-  requestedAt   DateTime          @default(now())
-
-  // Binary Admin Decision Machine (APPROVED or REJECTED)
-  reviewedByAdminId   String?
-  decidedAt           DateTime?
-  rejectionReasonCode String? // e.g. "WRONG_DIAGNOSIS", "PART_INCOMPATIBLE", "WARRANTY_DENIED"
-  rejectionNotes      String?
-
-  idempotencyKey String?
-  notes          String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-
-  items                 PartRequestItem[]
-  inventoryTransactions InventoryTransaction[]
-
-  @@index([bookingId])
-  @@index([technicianId])
-  @@index([status])
-  @@index([idempotencyKey])
-  @@map("part_requests")
-}
-
-model PartRequestItem {
-  id                String      @id @default(cuid())
-  requestId         String
-  request           PartRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
-  partId            String
-  part              PartMaster  @relation(fields: [partId], references: [id], onDelete: Restrict)
-  requestedQuantity Int         @default(1)
-  approvedQuantity  Int?
-  serialNumber      String?
-  notes             String?
-
-  @@index([requestId])
-  @@index([partId])
-  @@map("part_request_items")
-}
-
-model InventoryLocation {
-  id           String                @id @default(cuid())
-  locationCode String                @unique // e.g. "WH-CENTRAL-01", "VAN-TECH-104"
-  name         String
-  locationType InventoryLocationType
-  technicianId String?
-  technician   TechnicianProfile?    @relation(fields: [technicianId], references: [id], onDelete: SetNull)
-  isActive     Boolean               @default(true)
-  createdAt    DateTime              @default(now())
-  updatedAt    DateTime              @updatedAt
-
-  balances     InventoryBalance[]
-  transactions InventoryTransaction[]
-
-  @@index([locationType])
-  @@index([technicianId])
-  @@map("inventory_locations")
-}
-
-model InventoryBalance {
-  id                String            @id @default(cuid())
-  locationId        String
-  location          InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
-  partId            String
-  part              PartMaster        @relation(fields: [partId], references: [id], onDelete: Restrict)
-  onHandQuantity    Int               @default(0)
-  allocatedQuantity Int               @default(0) // Supports BD-011 for reservation prior to deduction
-  defectiveQuantity Int               @default(0) // Supports BD-014 for salvage return tracking
-  version           Int               @default(1) // Optimistic concurrency defense
-  updatedAt         DateTime          @updatedAt
-
-  @@unique([locationId, partId])
-  @@index([partId])
-  @@map("inventory_balances")
-}
-
-model InventoryTransaction {
-  id              String                   @id @default(cuid())
-  locationId      String
-  location        InventoryLocation        @relation(fields: [locationId], references: [id], onDelete: Restrict)
-  partId          String
-  part            PartMaster               @relation(fields: [partId], references: [id], onDelete: Restrict)
-  transactionType InventoryTransactionType
-
-  // Canonical Multi-Dimensional Movement Deltas (Signed delta per balance dimension)
-  onHandDelta    Int
-  allocatedDelta Int
-  defectiveDelta Int
-
-  // Pre- and Post-Transaction Snapshots (Guarantees exact mathematical lineage)
-  onHandBefore    Int
-  onHandAfter     Int
-  allocatedBefore Int
-  allocatedAfter  Int
-  defectiveBefore Int
-  defectiveAfter  Int
-
-  // Strict Referential Source Tracking
-  bookingId     String?
-  booking       Booking?     @relation(fields: [bookingId], references: [id], onDelete: Restrict)
-  partRequestId String?
-  partRequest   PartRequest? @relation(fields: [partRequestId], references: [id], onDelete: Restrict)
-
-  // External Reference Tracking (e.g. Hub Transfer ID)
-  referenceType String?
-  referenceId   String?
-
-  performedByUserId String?
-  notes             String?
-  createdAt         DateTime @default(now())
-
-  @@index([locationId, partId])
-  @@index([transactionType])
-  @@index([bookingId])
-  @@index([partRequestId])
-  @@index([createdAt])
-  @@index([referenceId])
-  @@map("inventory_transactions")
-}
-
-model EvidenceRecord {
-  id           String  @id @default(cuid())
-  bookingId    String
-  booking      Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
-  evidenceType String // Policy-controlled per BD-018; not a static enum
-
-  // Canonical Evidence Identity (Storage key + SHA-256 cryptographic digest)
-  storageProvider String  @default("WASABI_S3")
-  storageKey      String
-  sha256Hash      String
-  fileSizeBytes   Int?
-  mimeType        String?
-
-  // Derived / Transient Presentation URL (Non-authoritative presentation cache; presigned URLs are ephemeral)
-  mediaUrl         String?
-  // Evidence capture timestamp must represent client capture event (no server ingestion default)
-  capturedAt       DateTime
-  uploadedByTechId String?
-
-  // Verification State (Controlled administrative mutation layer)
-  verificationStatus EvidenceVerificationStatus @default(PENDING_REVIEW)
-  verifiedByAdminId  String?
-  verifiedAt         DateTime?
-  rejectionReason    String? // Populated if REJECTED
-
-  // Canonical append-only supersession relation (BD-008: NEW record points to OLD record via supersedesId)
-  supersedesId String?
-  supersedes   EvidenceRecord?  @relation("EvidenceSupersession", fields: [supersedesId], references: [id], onDelete: Restrict)
-  supersededBy EvidenceRecord[] @relation("EvidenceSupersession")
-
-  // Geolocation is optional/nullable per BD-019
-  latitude       Float?
-  longitude      Float?
-  accuracyMeters Float?
-
-  metadata  Json?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  ocrExtractions OCRExtraction[]
-
-  @@index([bookingId])
-  @@index([evidenceType])
-  @@index([verificationStatus])
-  @@index([sha256Hash])
-  @@index([uploadedByTechId])
-  @@index([supersedesId])
-  @@map("evidence_records")
-}
-
-model OCRExtraction {
-  id               String              @id @default(cuid())
-  evidenceId       String
-  evidence         EvidenceRecord      @relation(fields: [evidenceId], references: [id], onDelete: Restrict)
-  provider         String? // e.g. "GOOGLE_VISION", "AWS_TEXTRACT", "INTERNAL"
-  rawPayload       Json? // Raw provider output
-  extractedFields  Json? // Structured key-values (nullable during PENDING to avoid fabricated empty payloads)
-  confidence       Float?
-  processingStatus OCRProcessingStatus @default(PENDING)
-
-  // Human-in-the-Loop Provenance Gate
-  verificationStatus OCRVerificationStatus @default(UNVERIFIED)
-  verifiedByUserId   String?
-  verifiedAt         DateTime?
-  manualOverrides    Json? // Human-corrected fields
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([evidenceId])
-  @@index([verificationStatus])
-  @@map("ocr_extractions")
-}
-
-model IdempotencyRecord {
-  id                 String            @id @default(cuid())
-  key                String // Client-supplied idempotency key (e.g. UUIDv4)
-  scopeKey           String // Composite hash: tenant + actor + route
-  routeContext       String
-  actorId            String?
-  requestFingerprint String // SHA-256 of normalized request payload
-  status             IdempotencyStatus @default(IN_FLIGHT)
-  statusCode         Int?
-  responseBody       Json?
-  createdAt          DateTime          @default(now())
-  expiresAt          DateTime
-
-  @@unique([scopeKey, key])
-  @@index([expiresAt])
-  @@map("idempotency_records")
 }
 
 // ─── Account Deletion Request Models (Google Play Compliance & Manual Review) ───

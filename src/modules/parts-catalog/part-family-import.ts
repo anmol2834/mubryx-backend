@@ -372,14 +372,12 @@ export async function importPartFamilies(
   }
 
   const guard = async () => {
-    const [bsp, b2b, inv, invTx, preq] = await Promise.all([
+    const [bsp, b2b, inv] = await Promise.all([
       prisma.bookingSparePart.count(),
       prisma.b2bJobPart.count(),
       prisma.booking.count({ where: { invoiceNumber: { not: null } } }),
-      prisma.inventoryTransaction.count(),
-      prisma.partRequestItem.count(),
     ]);
-    return { booking_spare_parts: bsp, b2b_job_parts: b2b, invoices: inv, inventory_transactions: invTx, part_request_items: preq };
+    return { booking_spare_parts: bsp, b2b_job_parts: b2b, invoices: inv };
   };
   const before = await guard();
 
