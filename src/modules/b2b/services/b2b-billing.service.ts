@@ -743,6 +743,7 @@ export class B2bBillingService {
         assignedTechnician: {
           select: {
             id: true,
+            fullName: true,
             user: { select: { name: true } },
           },
         },
@@ -793,7 +794,9 @@ export class B2bBillingService {
         (p) => p.status === 'PENDING_VERIFICATION',
       ).length;
       const rejectedParts = r.parts.filter((p) => p.status === 'REJECTED').length;
-      const techName = clean(r.assignedTechnician?.user.name);
+      const techName =
+        clean(r.assignedTechnician?.fullName) ??
+        clean(r.assignedTechnician?.user.name);
 
       return {
         id: r.id,
@@ -953,7 +956,10 @@ export class B2bBillingService {
         id: wo.id,
         requestNumber: wo.requestNumber,
         status: wo.status,
-        billingStage: workOrderBillingStage(wo.status, Boolean(wo.invoice)),
+        billingStage: workOrderBillingStage(
+          wo.status,
+          Boolean(wo.invoice && wo.invoice.status !== 'CANCELLED'),
+        ),
         serviceId: wo.serviceId,
         serviceTitle: wo.serviceTitle,
         categoryName: wo.categoryName,
@@ -1072,6 +1078,7 @@ export class B2bBillingService {
             assignedTechnician: {
               select: {
                 id: true,
+                fullName: true,
                 user: { select: { name: true } },
               },
             },
@@ -1191,7 +1198,9 @@ export class B2bBillingService {
           parsedDue ??
           new Date(issuedAt.getTime() + DEFAULT_DUE_DAYS * 24 * 60 * 60 * 1000);
 
-        const technicianName = clean(wo.assignedTechnician?.user.name);
+        const technicianName =
+          clean(wo.assignedTechnician?.fullName) ??
+          clean(wo.assignedTechnician?.user.name);
 
         // Atomic CAS close on VERIFIED work order before creating invoice
         const closed = await tx.b2bWorkOrder.updateMany({
@@ -1327,6 +1336,7 @@ export class B2bBillingService {
       },
     });
     this.notifier.toAdmins(withPdf.workOrderId, 'INVOICE_ISSUED');
+    (this.notifier as any).toPortalInvoice?.(withPdf, 'INVOICE_ISSUED');
     if (assignedTechnicianId) {
       void this.notifier.toTechnician(
         withPdf.workOrderId,
@@ -1425,6 +1435,7 @@ export class B2bBillingService {
       },
     });
     this.notifier.toAdmins(refreshed.workOrderId, 'INVOICE_SETTLED');
+    (this.notifier as any).toPortalInvoice?.(refreshed, 'INVOICE_SETTLED');
 
     return this.toAdminInvoiceDto(refreshed);
   }

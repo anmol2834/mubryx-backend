@@ -46,12 +46,49 @@ export class SocketRoomManagerService {
     return `booking:${bookingId}`;
   }
 
+  getB2bOrgAllRoom(organizationId: string): string {
+    return `b2b:org:${organizationId}:all`;
+  }
+
+  getB2bOrgAdminRoom(organizationId: string): string {
+    return `b2b:org:${organizationId}:admin`;
+  }
+
+  getB2bWorkOrderAllRoom(organizationId: string): string {
+    return `b2b:org:${organizationId}:wo:all`;
+  }
+
+  getB2bBranchWorkOrderRoom(organizationId: string, branchId: string): string {
+    return `b2b:org:${organizationId}:branch:${branchId}:wo`;
+  }
+
+  getB2bBillingAllRoom(organizationId: string): string {
+    return `b2b:org:${organizationId}:billing:all`;
+  }
+
+  getB2bBranchBillingRoom(organizationId: string, branchId: string): string {
+    return `b2b:org:${organizationId}:branch:${branchId}:billing`;
+  }
+
+  getB2bMemberRoom(memberId: string): string {
+    return `b2b:member:${memberId}`;
+  }
+
+  getB2bSessionRoom(sessionId: string): string {
+    return `b2b:session:${sessionId}`;
+  }
+
   // ─── Room Management Logic ─────────────────────────────────────────────────
 
   /**
    * Joins default authorized rooms upon socket connection based on authenticated user identity.
    */
   async joinDefaultRooms(socket: AuthenticatedSocket): Promise<void> {
+    if (socket.data.b2bActor && !socket.data.user) {
+      await this.joinDefaultB2bRooms(socket);
+      return;
+    }
+
     const user = socket.data.user;
     if (!user) {
       this.logger.warn(
@@ -167,6 +204,48 @@ export class SocketRoomManagerService {
     await socket.join(roomsToJoin);
     this.logger.log(
       `[RoomManager] Socket ${socket.id} (User=${user.userId}, appType=${appTypeRaw || 'AUTO'}) joined scoped rooms: [${roomsToJoin.join(', ')}]`,
+    );
+  }
+
+  async joinDefaultB2bRooms(socket: AuthenticatedSocket): Promise<void> {
+    const actor = socket.data.b2bActor;
+    if (!actor) return;
+
+    const rooms: string[] = [
+      this.getB2bSessionRoom(actor.sessionId),
+      this.getB2bMemberRoom(actor.memberId),
+      this.getB2bOrgAllRoom(actor.organizationId),
+    ];
+
+    if (actor.isOwner || actor.roles.includes('ADMIN')) {
+      rooms.push(this.getB2bOrgAdminRoom(actor.organizationId));
+    }
+
+    if (actor.isOwner) {
+      rooms.push(this.getB2bWorkOrderAllRoom(actor.organizationId));
+      rooms.push(this.getB2bBillingAllRoom(actor.organizationId));
+    } else {
+      if (
+        actor.roles.includes('ADMIN') ||
+        actor.roles.includes('COORDINATOR')
+      ) {
+        for (const branchId of actor.branchIds) {
+          rooms.push(this.getB2bBranchWorkOrderRoom(actor.organizationId, branchId));
+        }
+      }
+      if (
+        actor.roles.includes('ADMIN') ||
+        actor.roles.includes('BILLING_CONTACT')
+      ) {
+        for (const branchId of actor.branchIds) {
+          rooms.push(this.getB2bBranchBillingRoom(actor.organizationId, branchId));
+        }
+      }
+    }
+
+    await socket.join(rooms);
+    this.logger.log(
+      `[RoomManager] Socket ${socket.id} (B2B Member=${actor.memberId}, Org=${actor.organizationId}) joined scoped B2B rooms: [${rooms.join(', ')}]`,
     );
   }
 

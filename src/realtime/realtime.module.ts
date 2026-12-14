@@ -31,6 +31,6 @@ import { SocketAuthMiddleware } from './middleware/socket-auth.middleware';
     SocketRoomManagerService,
     SocketAuthMiddleware,
   ],
-  exports: [RealtimeService, SocketRoomManagerService, RealtimeGateway],
+  exports: [RealtimeService, SocketRoomManagerService, RealtimeGateway, JwtModule],
 })
 export class RealtimeModule {}

@@ -566,7 +566,7 @@ export class B2bAuthService {
         organization: toOrganizationDto(org),
         member: toMemberDto(member, org!.ownerMemberId),
         branches: branches.map(toBranchDto),
-        activeBranchId: branches[0].id,
+        activeBranchId: branches[0]?.id ?? null,
         // Additive: explicit authority so the portal never infers ownership
         // from the presentation role array.
         capabilities: toCapabilities({

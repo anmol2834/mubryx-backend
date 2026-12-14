@@ -477,10 +477,14 @@ export class B2bWorkOrderAdminService {
       });
     }
     const name = await this.adminName(adminId);
-    // Cancelling a job in hand ends the holder's duty; record any day they missed first.
-    if (t.type === 'CANCELLED' && current.assignedTechnicianId)
-      await this.jobs.settleJob(current.id);
+    let settledAffected = new Set<string>();
     await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${current.id} FOR UPDATE`;
+      }
+      if (t.type === 'CANCELLED' && current.assignedTechnicianId) {
+        settledAffected = await this.jobs.settleJob(current.id, tx);
+      }
       const res = await tx.b2bWorkOrder.updateMany({
         where: {
           id: current.id,
@@ -515,6 +519,9 @@ export class B2bWorkOrderAdminService {
         },
       });
     });
+    for (const tid of settledAffected) {
+      void this.jobs.notifySettledTechnician(current.id, tid);
+    }
     void this.audit.log({
       userId: adminId,
       action: `B2B_WORK_ORDER_${t.type}`,
@@ -546,13 +553,19 @@ export class B2bWorkOrderAdminService {
         void this.notifier.announce(prev.id);
         break;
       case 'CANCELLED':
-        if (prev.status === 'PENDING_ASSIGNMENT')
+        if (prev.status === 'PENDING_ASSIGNMENT') {
           void this.notifier.withdraw(prev.id);
-        else if (assigned)
-          void this.notifier.toTechnician(prev.id, techId, 'UNASSIGNED', {
-            title: 'Job cancelled',
-            body: 'Mubryx cancelled one of your business jobs. Stop work on it.',
+        } else {
+          if (assigned) {
+            void this.notifier.toTechnician(prev.id, techId, 'UNASSIGNED', {
+              title: 'Job cancelled',
+              body: 'Mubryx cancelled one of your business jobs. Stop work on it.',
+            });
+          }
+          void this.notifier.withdraw(prev.id, {
+            keep: assigned ? techId : undefined,
           });
+        }
         break;
       default:
         if (assigned)
@@ -686,7 +699,7 @@ export class B2bWorkOrderAdminService {
         internal,
       },
     });
-    this.notifier.toAdmins(wo.id, 'NOTE');
+    this.notifier.toAdmins(wo.id, internal ? 'INTERNAL_NOTE' : 'MESSAGE');
     return this.detail(wo.id);
   }
 
@@ -715,6 +728,19 @@ export class B2bWorkOrderAdminService {
     const reason = body.decision === 'REJECT' ? this.requireReason(body.reason ?? '') : null;
     const name = await this.adminName(adminId);
     const line = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${wo.id} FOR UPDATE`;
+      }
+      const lockedWo = await tx.b2bWorkOrder.findUnique({
+        where: { id: wo.id },
+        select: { status: true },
+      });
+      if (!lockedWo || ['CLOSED', 'CANCELLED'].includes(lockedWo.status)) {
+        throw new ConflictException({
+          message: 'This request is closed; its parts can no longer change.',
+          errorCode: 'JOB_STATE',
+        });
+      }
       const part = await tx.b2bJobPart.findFirst({
         where: { id: String(partId ?? '').slice(0, 64), workOrderId: wo.id },
         select: { id: true, name: true, quantity: true, unit: true, status: true, removedAt: true },
@@ -739,6 +765,10 @@ export class B2bWorkOrderAdminService {
       if (res.count !== 1) {
         throw new ConflictException({ message: 'This part was already rejected.', errorCode: 'PART_REJECTED' });
       }
+      await tx.b2bWorkOrder.update({
+        where: { id: wo.id },
+        data: { version: { increment: 1 } },
+      });
       await tx.b2bWorkOrderEvent.create({
         data: {
           workOrderId: wo.id,

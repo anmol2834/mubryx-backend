@@ -1005,7 +1005,7 @@ export class BookingService {
       await tx.bookingDispatch.updateMany({
         where: {
           bookingId,
-          status: 'OFFERED',
+          status: { in: ['OFFERED', 'VIEWED'] },
         },
         data: {
           status: 'SUPERSEDED',

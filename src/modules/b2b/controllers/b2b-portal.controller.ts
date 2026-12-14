@@ -14,6 +14,8 @@ import {
   Res,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { B2bActor, B2bRoute, CurrentB2bActor } from '../b2b.decorators';
 import { B2bRosterService } from '../services/b2b-roster.service';
 import { B2bCatalogQueryService } from '../services/b2b-catalog.service';
@@ -23,11 +25,11 @@ import {
   B2bWorkOrderService,
   MultipartRequest,
 } from '../services/b2b-work-order.service';
-import {
-  B2bCancelWorkOrderDto,
-  B2bCreateWorkOrderDto,
-} from '../dto/b2b-work-order.dto';
+import { B2bCancelWorkOrderDto, B2bCreateWorkOrderDto } from '../dto/b2b-work-order.dto';
 import { RegenerateCodeDto } from '../dto/b2b-job.dto';
+import { B2B_SOCKET_TICKET_TYPE } from '../../../realtime/middleware/socket-auth.middleware';
+
+export const B2B_SOCKET_TICKET_TTL_SECONDS = 120;
 
 /**
  * Authenticated business-portal routes. Organization, member and branches are
@@ -42,7 +44,27 @@ export class B2bPortalController {
     private readonly catalog: B2bCatalogQueryService,
     private readonly workOrders: B2bWorkOrderService,
     private readonly billing: B2bBillingService,
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
   ) {}
+
+  @Post('realtime/ticket')
+  @HttpCode(HttpStatus.OK)
+  issueRealtimeTicket(@CurrentB2bActor() actor: B2bActor) {
+    const token = this.jwtService.sign(
+      {
+        sub: actor.memberId,
+        organizationId: actor.organizationId,
+        sessionId: actor.sessionId,
+        typ: B2B_SOCKET_TICKET_TYPE,
+      },
+      {
+        secret: this.configService.get<string>('jwt.accessSecret'),
+        expiresIn: B2B_SOCKET_TICKET_TTL_SECONDS,
+      },
+    );
+    return { token, expiresIn: B2B_SOCKET_TICKET_TTL_SECONDS };
+  }
 
   // ── Service requests ─────────────────────────────────────────────────
   // Static paths are declared before `work-orders/:id` on purpose.

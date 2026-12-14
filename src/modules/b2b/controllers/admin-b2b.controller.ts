@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -575,7 +576,15 @@ export class AdminB2bController {
     @Query('technicianId') technicianId: string,
     @Query('date') date: string,
   ) {
-    return this.attendance.clearAttendance(technicianId, date, user.sub);
+    const cleanTechId = String(technicianId ?? '').trim();
+    const cleanDate = String(date ?? '').trim();
+    if (!cleanTechId) {
+      throw new BadRequestException('technicianId is required.');
+    }
+    if (!cleanDate) {
+      throw new BadRequestException('date (YYYY-MM-DD) is required.');
+    }
+    return this.attendance.clearAttendance(cleanTechId, cleanDate, user.sub);
   }
 
   @Post('attendance/bulk-mark')

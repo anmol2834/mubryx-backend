@@ -4,10 +4,12 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Optional,
   Post,
   Req,
   Res,
 } from '@nestjs/common';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { B2bActor, B2bRoute, CurrentB2bActor } from '../b2b.decorators';
 import { B2bConfig } from '../b2b.config';
 import { B2B_SESSION_COOKIE } from '../b2b.constants';
@@ -51,6 +53,7 @@ export class B2bAuthController {
     private readonly roster: B2bRosterService,
     private readonly recovery: B2bRecoveryService,
     private readonly config: B2bConfig,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   /**
@@ -106,9 +109,12 @@ export class B2bAuthController {
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   async logout(@Req() req: any, @Res({ passthrough: true }) reply: any) {
-    await this.sessions.revokeByToken(
+    const revokedSessionId = await this.sessions.revokeByToken(
       readCookie(req.headers?.cookie, B2B_SESSION_COOKIE),
     );
+    if (revokedSessionId) {
+      this.realtime?.disconnectB2bSessions?.([revokedSessionId]);
+    }
     reply.header(
       'Set-Cookie',
       serializeCookie(B2B_SESSION_COOKIE, '', {

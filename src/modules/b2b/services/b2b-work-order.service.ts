@@ -631,8 +631,7 @@ export class B2bWorkOrderService {
     opts: { allowAnyBranch?: boolean } = {},
   ) {
     const caps = toCapabilities(actor);
-    const branchWide =
-      B2bWorkOrderService.seesBranchWide(actor) || caps.canReadBilling;
+    const branchWide = B2bWorkOrderService.seesBranchWide(actor);
     const w = await this.prisma.b2bWorkOrder.findFirst({
       where: {
         id,
@@ -640,7 +639,7 @@ export class B2bWorkOrderService {
         ...(opts.allowAnyBranch || actor.isOwner
           ? {}
           : { branchId: { in: actor.branchIds } }),
-        ...(branchWide && !opts.allowAnyBranch
+        ...(branchWide
           ? {}
           : { requesterMemberId: actor.memberId }),
       },

@@ -259,8 +259,16 @@ export class B2bJobService {
   ) {}
 
   /** Settle the day-report ledger before a job changes hands. */
-  settleJob(workOrderId: string): Promise<void> {
-    return this.dayReports.settleJob(workOrderId);
+  settleJob(
+    workOrderId: string,
+    tx?: any,
+  ): Promise<Set<string>> {
+    return this.dayReports.settleJob(workOrderId, tx);
+  }
+
+  notifySettledTechnician(workOrderId: string, technicianId: string): void {
+    void this.notifier.toTechnician(workOrderId, technicianId, 'UPDATED');
+    this.notifier.toAdmins(workOrderId, 'REMARK_MISSED');
   }
 
   // ── Identity & scope ─────────────────────────────────────────────────────
@@ -1188,18 +1196,6 @@ export class B2bJobService {
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
-    // The bill's summary: what the app sent (older versions), else today's report.
-    const todayReport = await this.prisma.b2bJobRemark.findUnique({
-      where: {
-        workOrderId_workDate: { workOrderId: w.id, workDate: istWorkDate() },
-      },
-      select: { note: true },
-    });
-    const summary = (
-      cleanText(body.workSummary) ??
-      cleanText(todayReport?.note) ??
-      ''
-    ).slice(0, 2000);
     await this.checkCode(
       w,
       'HAPPY',
@@ -1209,6 +1205,35 @@ export class B2bJobService {
     );
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+      }
+      const liveChecklist = await this.checklist(w.id, tx);
+      const liveMissing = liveChecklist.items.filter(
+        (i) => !i.done && i.key !== 'happyCode',
+      );
+      if (liveMissing.length) {
+        throw new HttpException(
+          {
+            message: `Finish these first: ${liveMissing.map((m) => m.label.toLowerCase()).join(', ')}.`,
+            errorCode: 'CHECKLIST_INCOMPLETE',
+            details: liveMissing.map((m) => ({ field: m.key, message: m.label })),
+          },
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      // The bill's summary: what the app sent (older versions), else today's report.
+      const todayReport = await tx.b2bJobRemark.findUnique({
+        where: {
+          workOrderId_workDate: { workOrderId: w.id, workDate: istWorkDate() },
+        },
+        select: { note: true },
+      });
+      const summary = (
+        cleanText(body.workSummary) ??
+        cleanText(todayReport?.note) ??
+        ''
+      ).slice(0, 2000);
       const res = await tx.b2bWorkOrder.updateMany({
         where: {
           id: w.id,
@@ -1315,25 +1340,69 @@ export class B2bJobService {
       kind,
     });
     try {
-      const photo = await this.prisma.b2bJobPhoto.create({
-        data: {
-          workOrderId: w.id,
-          organizationId: w.organizationId,
-          technicianId: tech.id,
-          kind,
-          storageKey: key,
-          mimeType: img.mime,
-          sizeBytes: buffer.length,
-          sha256,
-        },
-        select: {
-          id: true,
-          kind: true,
-          mimeType: true,
-          sizeBytes: true,
-          storageKey: true,
-          createdAt: true,
-        },
+      const photo = await this.prisma.$transaction(async (tx) => {
+        if (tx.$queryRaw) {
+          await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+        }
+        const liveWo = await tx.b2bWorkOrder.findUnique({
+          where: { id: w.id },
+          select: { status: true, assignedTechnicianId: true },
+        });
+        if (!liveWo || liveWo.status !== 'IN_PROGRESS' || liveWo.assignedTechnicianId !== tech.id) {
+          throw err(
+            HttpStatus.CONFLICT,
+            'This job changed a moment ago. Refresh and try again.',
+            'VERSION_CONFLICT',
+          );
+        }
+        const txCount = await tx.b2bJobPhoto.count({
+          where: { workOrderId: w.id, kind },
+        });
+        if (txCount >= PHOTO_LIMITS[kind]) {
+          throw err(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            `You can add up to ${PHOTO_LIMITS[kind]} photos here.`,
+            'TOO_MANY_PHOTOS',
+            'file',
+          );
+        }
+        const txReused = await tx.b2bJobPhoto.findFirst({
+          where: { technicianId: tech.id, sha256 },
+          select: { id: true },
+        });
+        if (txReused) {
+          throw err(
+            HttpStatus.CONFLICT,
+            'This photo was already used. Take a new photo with the camera.',
+            'DUPLICATE_PHOTO',
+            'file',
+          );
+        }
+        const createdPhoto = await tx.b2bJobPhoto.create({
+          data: {
+            workOrderId: w.id,
+            organizationId: w.organizationId,
+            technicianId: tech.id,
+            kind,
+            storageKey: key,
+            mimeType: img.mime,
+            sizeBytes: buffer.length,
+            sha256,
+          },
+          select: {
+            id: true,
+            kind: true,
+            mimeType: true,
+            sizeBytes: true,
+            storageKey: true,
+            createdAt: true,
+          },
+        });
+        await tx.b2bWorkOrder.update({
+          where: { id: w.id },
+          data: { version: { increment: 1 } },
+        });
+        return createdPhoto;
       });
       this.afterChange(w.id, tech.id, 'PHOTO_ADDED');
       const [withUrl] = await this.media.urlsFor([photo]);
@@ -1351,24 +1420,45 @@ export class B2bJobService {
   async removePhoto(userId: string, id: string, photoId: string) {
     const tech = await this.me(userId);
     const w = await this.lockedJob(tech, id, ['IN_PROGRESS']);
-    const photo = await this.prisma.b2bJobPhoto.findFirst({
-      where: { id: String(photoId ?? '').slice(0, 64), workOrderId: w.id },
-      select: {
-        id: true,
-        storageKey: true,
-        parts: { where: { removedAt: null }, select: { id: true } },
-      },
+    const removedKey = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+      }
+      const liveWo = await tx.b2bWorkOrder.findUnique({
+        where: { id: w.id },
+        select: { status: true, assignedTechnicianId: true },
+      });
+      if (!liveWo || liveWo.status !== 'IN_PROGRESS' || liveWo.assignedTechnicianId !== tech.id) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'This job changed a moment ago. Refresh and try again.',
+          'VERSION_CONFLICT',
+        );
+      }
+      const photo = await tx.b2bJobPhoto.findFirst({
+        where: { id: String(photoId ?? '').slice(0, 64), workOrderId: w.id },
+        select: {
+          id: true,
+          storageKey: true,
+          parts: { where: { removedAt: null }, select: { id: true } },
+        },
+      });
+      if (!photo) throw new NotFoundException('Photo not found.');
+      if (photo.parts.length) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'This photo belongs to a listed part. Remove the part first.',
+          'PHOTO_IN_USE',
+        );
+      }
+      await tx.b2bJobPhoto.delete({ where: { id: photo.id } });
+      await tx.b2bWorkOrder.update({
+        where: { id: w.id },
+        data: { version: { increment: 1 } },
+      });
+      return photo.storageKey;
     });
-    if (!photo) throw new NotFoundException('Photo not found.');
-    if (photo.parts.length) {
-      throw err(
-        HttpStatus.CONFLICT,
-        'This photo belongs to a listed part. Remove the part first.',
-        'PHOTO_IN_USE',
-      );
-    }
-    await this.prisma.b2bJobPhoto.delete({ where: { id: photo.id } });
-    await this.media.removeMany([photo.storageKey]);
+    await this.media.removeMany([removedKey]);
     this.afterChange(w.id, tech.id, 'PHOTO_REMOVED');
     return { removed: true };
   }
@@ -1446,8 +1536,11 @@ export class B2bJobService {
   // ── Checklist & views ────────────────────────────────────────────────────
 
   /** What still blocks completion; the app renders this, the server enforces it. */
-  async checklist(workOrderId: string) {
-    const w = await this.prisma.b2bWorkOrder.findUnique({
+  async checklist(
+    workOrderId: string,
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
+  ) {
+    const w = await db.b2bWorkOrder.findUnique({
       where: { id: workOrderId },
       select: {
         status: true,
@@ -1473,7 +1566,7 @@ export class B2bJobService {
     });
     if (!w) throw new NotFoundException('Job not found.');
     const reportedToday =
-      (await this.prisma.b2bJobRemark.count({
+      (await db.b2bJobRemark.count({
         where: {
           workOrderId,
           workDate: istWorkDate(),
@@ -2137,10 +2230,15 @@ export class B2bJobService {
     const name = tech?.fullName ?? 'Technician';
     const reason = cleanText(body.reason) ?? '';
     const previous = wo.assignedTechnicianId;
-    // The outgoing technician keeps any day they did not report.
-    if (previous) await this.dayReports.settleJob(wo.id);
     const toStatus = wo.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'ASSIGNED';
+    let settledAffected = new Set<string>();
     await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${wo.id} FOR UPDATE`;
+      }
+      if (previous) {
+        settledAffected = await this.dayReports.settleJob(wo.id, tx);
+      }
       const upd = await tx.b2bWorkOrder.updateMany({
         where: { id: wo.id, version: wo.version, status: wo.status },
         data: {
@@ -2180,6 +2278,9 @@ export class B2bJobService {
         },
       });
     });
+    for (const tid of settledAffected) {
+      this.notifySettledTechnician(wo.id, tid);
+    }
     void this.audit.log({
       userId: adminId,
       action: previous
@@ -2229,8 +2330,12 @@ export class B2bJobService {
     });
     const released: string[] = [];
     for (const j of jobs) {
-      await this.dayReports.settleJob(j.id);
+      let settledAffected = new Set<string>();
       const ok = await this.prisma.$transaction(async (tx) => {
+        if (tx.$queryRaw) {
+          await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${j.id} FOR UPDATE`;
+        }
+        settledAffected = await this.dayReports.settleJob(j.id, tx);
         const r = await tx.b2bWorkOrder.updateMany({
           where: {
             id: j.id,
@@ -2267,7 +2372,12 @@ export class B2bJobService {
         });
         return true;
       });
-      if (ok) released.push(j.id);
+      if (ok) {
+        released.push(j.id);
+        for (const tid of settledAffected) {
+          this.notifySettledTechnician(j.id, tid);
+        }
+      }
     }
     for (const id of released) {
       void this.notifier.toTechnician(id, technicianId, 'UNASSIGNED', {

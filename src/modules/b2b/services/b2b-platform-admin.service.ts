@@ -3,7 +3,9 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
@@ -93,6 +95,7 @@ export class B2bPlatformAdminService {
     private readonly coverage: CoverageService,
     private readonly audit: AuditLogService,
     private readonly workOrderMedia: B2bWorkOrderMediaService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   // ── Onboarding (idempotent, single transaction) ────────────────────────
@@ -663,6 +666,11 @@ export class B2bPlatformAdminService {
       resourceId: id,
       details: { branchId, pinCode: branch.pinCode, note },
     });
+    this.realtime?.emitB2bBranchToPortal?.({
+      organizationId: id,
+      branchId,
+      action: body.decision === 'APPROVE' ? 'BRANCH_APPROVED' : 'BRANCH_REJECTED',
+    });
     return this.getBranch(id, branchId);
   }
 
@@ -732,6 +740,7 @@ export class B2bPlatformAdminService {
       await tx.b2bOrganization.delete({ where: { id } });
     });
     if (photoKeys.length) void this.workOrderMedia.removeMany(photoKeys);
+    this.realtime?.disconnectB2bOrganization?.(id);
     void this.audit.log({
       userId: adminId,
       action: 'B2B_ORGANIZATION_DELETED',
@@ -818,6 +827,11 @@ export class B2bPlatformAdminService {
       resourceType: 'B2B_ORGANIZATION',
       resourceId: id,
       details: { branchId, pinCode: b.pinCode },
+    });
+    this.realtime?.emitB2bBranchToPortal?.({
+      organizationId: id,
+      branchId,
+      action: 'BRANCH_CREATED',
     });
     return this.getBranch(id, branchId);
   }
@@ -915,6 +929,11 @@ export class B2bPlatformAdminService {
         isActive: input.isActive ?? null,
         reason: input.reason ?? null,
       },
+    });
+    this.realtime?.emitB2bBranchToPortal?.({
+      organizationId: id,
+      branchId,
+      action: 'BRANCH_UPDATED',
     });
     return this.getBranch(id, branchId);
   }
@@ -1083,6 +1102,9 @@ export class B2bPlatformAdminService {
       resourceId: id,
       details: { sessionsRevoked: revoked, reason: body.reason ?? null },
     });
+    if (revokeSessions) {
+      this.realtime?.disconnectB2bOrganization?.(id);
+    }
     return { passwordReset: true, sessionsRevoked: revoked };
   }
 
@@ -1136,6 +1158,9 @@ export class B2bPlatformAdminService {
       resourceId: id,
       details: { sessionsRevoked: revoked, reason: reason ?? null },
     });
+    if (status === 'SUSPENDED') {
+      this.realtime?.disconnectB2bOrganization?.(id);
+    }
     return this.getSummary(id);
   }
 

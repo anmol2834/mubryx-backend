@@ -81,8 +81,9 @@ export class RealtimeGateway
    */
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
     const user = client.data.user;
+    const b2bActor = client.data.b2bActor;
 
-    if (!user) {
+    if (!user && !b2bActor) {
       this.logger.warn(
         `Unauthenticated client attempt on socket ${client.id}. Disconnecting.`,
       );
@@ -92,36 +93,51 @@ export class RealtimeGateway
 
     const recovered = Boolean((client as any).recovered);
     try {
-      // Auto-join default user/role rooms (idempotent; also restored on recovery).
+      // Auto-join default user/role/B2B rooms (idempotent; also restored on recovery).
       await this.roomManager.joinDefaultRooms(client);
     } catch (err: any) {
-      // Never kick the client for a room-setup hiccup (e.g. DB cold start):
-      // a kicked socket.io client does NOT auto-reconnect. Keep the user room
-      // and let `client:sync` re-run the room setup.
       this.logger.error(
-        `Room setup failed for socket ${client.id}; keeping connection and user room`,
+        `Room setup failed for socket ${client.id}; keeping connection and base room`,
         err?.stack,
       );
       try {
-        await client.join(this.roomManager.getUserRoom(user.userId));
+        if (user) {
+          await client.join(this.roomManager.getUserRoom(user.userId));
+        } else if (b2bActor) {
+          await client.join(this.roomManager.getB2bMemberRoom(b2bActor.memberId));
+        }
       } catch {
         // ignore
       }
     }
 
     const transport = (client as any).conn?.transport?.name || 'unknown';
-    const ack = RealtimeEventDto.create('system:connected', {
-      socketId: client.id,
-      userId: user.userId,
-      role: user.role,
-      transport,
-      recovered,
-      serverTime: new Date().toISOString(),
-    });
+    const ack = RealtimeEventDto.create(
+      'system:connected',
+      user
+        ? {
+            socketId: client.id,
+            userId: user.userId,
+            role: user.role,
+            transport,
+            recovered,
+            serverTime: new Date().toISOString(),
+          }
+        : {
+            socketId: client.id,
+            b2bMemberId: b2bActor!.memberId,
+            organizationId: b2bActor!.organizationId,
+            transport,
+            recovered,
+            serverTime: new Date().toISOString(),
+          },
+    );
     client.emit('system:connected', ack);
 
     this.logger.log(
-      `[RealtimeGateway] Client connected: socketId=${client.id} userId=${user.userId} role=${user.role} transport=${transport} recovered=${recovered}`,
+      user
+        ? `[RealtimeGateway] Client connected: socketId=${client.id} userId=${user.userId} role=${user.role} transport=${transport} recovered=${recovered}`
+        : `[RealtimeGateway] B2B client connected: socketId=${client.id} memberId=${b2bActor!.memberId} org=${b2bActor!.organizationId} transport=${transport} recovered=${recovered}`,
     );
   }
 
@@ -130,9 +146,12 @@ export class RealtimeGateway
    */
   handleDisconnect(client: AuthenticatedSocket): void {
     const user = client.data?.user;
+    const b2bActor = client.data?.b2bActor;
     const reason = (client as any).disconnectReason || 'client_or_network_closed';
     this.logger.log(
-      `[RealtimeGateway] Client disconnected: socketId=${client.id} userId=${user?.userId || 'unknown'} role=${user?.role || 'unknown'} reason=${reason}`,
+      b2bActor && !user
+        ? `[RealtimeGateway] B2B client disconnected: socketId=${client.id} memberId=${b2bActor.memberId} org=${b2bActor.organizationId} reason=${reason}`
+        : `[RealtimeGateway] Client disconnected: socketId=${client.id} userId=${user?.userId || 'unknown'} role=${user?.role || 'unknown'} reason=${reason}`,
     );
   }
 
@@ -265,7 +284,8 @@ export class RealtimeGateway
     @MessageBody() data?: { lastSyncedAt?: string; bookingIds?: string[] },
   ) {
     const user = client.data?.user;
-    if (!user) {
+    const b2bActor = client.data?.b2bActor;
+    if (!user && !b2bActor) {
       return { success: false, error: 'Unauthenticated' };
     }
 
@@ -274,6 +294,18 @@ export class RealtimeGateway
       await this.roomManager.joinDefaultRooms(client);
     } catch (err: any) {
       this.logger.warn(`client:sync room refresh failed for ${client.id}: ${err?.message}`);
+    }
+
+    if (b2bActor && !user) {
+      return {
+        success: true,
+        socketId: client.id,
+        b2bMemberId: b2bActor.memberId,
+        organizationId: b2bActor.organizationId,
+        recovered: Boolean((client as any).recovered),
+        serverTime: new Date().toISOString(),
+        rooms: Array.from(client.rooms),
+      };
     }
 
     // Re-authorise and re-join the booking rooms the client is following.
@@ -294,8 +326,8 @@ export class RealtimeGateway
     return {
       success: true,
       socketId: client.id,
-      userId: user.userId,
-      role: user.role,
+      userId: user!.userId,
+      role: user!.role,
       recovered: Boolean((client as any).recovered),
       serverTime: new Date().toISOString(),
       joinedBookings,

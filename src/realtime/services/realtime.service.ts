@@ -388,6 +388,96 @@ export class RealtimeService {
     this.server.in(rooms).disconnectSockets(true);
   }
 
+  public disconnectB2bSessions(sessionIds: string[]): void {
+    if (!this.server || sessionIds.length === 0) return;
+    const rooms = sessionIds.map((id) => `b2b:session:${id}`);
+    this.server.in(rooms).disconnectSockets(true);
+  }
+
+  public disconnectB2bMembers(memberIds: string[]): void {
+    if (!this.server || memberIds.length === 0) return;
+    const rooms = memberIds.map((id) => `b2b:member:${id}`);
+    this.server.in(rooms).disconnectSockets(true);
+  }
+
+  public disconnectB2bOrganization(organizationId: string): void {
+    if (!this.server || !organizationId) return;
+    this.server.in(`b2b:org:${organizationId}:all`).disconnectSockets(true);
+  }
+
+  public emitB2bWorkOrderToPortal(params: {
+    organizationId: string;
+    branchId: string;
+    requesterMemberId?: string | null;
+    event?: string;
+    data: Record<string, unknown>;
+  }): void {
+    const rooms = new Set<string>([
+      `b2b:org:${params.organizationId}:wo:all`,
+      `b2b:org:${params.organizationId}:branch:${params.branchId}:wo`,
+    ]);
+    if (params.requesterMemberId) {
+      rooms.add(`b2b:member:${params.requesterMemberId}`);
+    }
+    this.emitToRooms(Array.from(rooms), params.event ?? 'b2b:work-order', params.data);
+  }
+
+  public emitB2bInvoiceToPortal(params: {
+    organizationId: string;
+    branchId: string;
+    event?: string;
+    data: Record<string, unknown>;
+  }): void {
+    const rooms = [
+      `b2b:org:${params.organizationId}:billing:all`,
+      `b2b:org:${params.organizationId}:branch:${params.branchId}:billing`,
+    ];
+    this.emitToRooms(rooms, params.event ?? 'b2b:invoice', params.data);
+  }
+
+  public emitB2bBranchToPortal(params: {
+    organizationId: string;
+    branchId?: string;
+    action: string;
+    data?: Record<string, unknown>;
+  }): void {
+    const rooms = new Set<string>([
+      `b2b:org:${params.organizationId}:admin`,
+      `b2b:org:${params.organizationId}:wo:all`,
+      `b2b:org:${params.organizationId}:all`,
+    ]);
+    if (params.branchId) {
+      rooms.add(`b2b:org:${params.organizationId}:branch:${params.branchId}:wo`);
+      rooms.add(`b2b:org:${params.organizationId}:branch:${params.branchId}:billing`);
+    }
+    this.emitToRooms(Array.from(rooms), 'b2b:branch', {
+      organizationId: params.organizationId,
+      branchId: params.branchId ?? null,
+      action: params.action,
+      at: new Date().toISOString(),
+      ...(params.data ?? {}),
+    });
+  }
+
+  public emitB2bMemberToPortal(params: {
+    organizationId: string;
+    memberId?: string;
+    action: string;
+    data?: Record<string, unknown>;
+  }): void {
+    const rooms = new Set<string>([`b2b:org:${params.organizationId}:admin`]);
+    if (params.memberId) {
+      rooms.add(`b2b:member:${params.memberId}`);
+    }
+    this.emitToRooms(Array.from(rooms), 'b2b:member', {
+      organizationId: params.organizationId,
+      memberId: params.memberId ?? null,
+      action: params.action,
+      at: new Date().toISOString(),
+      ...(params.data ?? {}),
+    });
+  }
+
   /**
    * Removes the given users' sockets from a booking room (e.g. the booking was
    * reassigned or a technician released it), so they stop receiving its

@@ -491,42 +491,24 @@ export class TechniciansService {
     });
 
     if (!profile) {
-      // Check if user exists and auto-provision TechnicianProfile to prevent blocking new/review accounts
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-      });
-
-      if (user) {
-        profile = await this.prisma.technicianProfile.create({
-          data: {
-            userId: user.id,
-            fullName: user.name || 'Technician',
-            onboardingStatus: 'APPROVED',
-            currentCity: (user as any).city || 'Ahmedabad',
-            currentState: (user as any).state || 'Gujarat',
-          },
-          select: { id: true, rating: true, totalRatings: true },
-        });
-      } else {
-        // Return resilient zero-state metrics instead of crashing
-        return {
-          jobsCompleted: 0,
-          thisMonthJobs: 0,
-          todayEarnings: 0,
-          totalEarnings: 0,
-          acceptanceRate: 0,
-          completionRate: 0,
-          averageRating: 0,
-          ratingCount: 0,
-          period: {
-            acceptanceRatePeriod: 'last_30_days',
-            completionRatePeriod: 'last_30_days',
-            jobsCompletedPeriod: 'all_time',
-            periodStart: new Date(Date.now() - 30 * 86400000).toISOString(),
-            periodEnd: new Date().toISOString(),
-          },
-        };
-      }
+      // Never auto-provision or auto-approve profiles during read-only metric lookups.
+      return {
+        jobsCompleted: 0,
+        thisMonthJobs: 0,
+        todayEarnings: 0,
+        totalEarnings: 0,
+        acceptanceRate: 0,
+        completionRate: 0,
+        averageRating: 0,
+        ratingCount: 0,
+        period: {
+          acceptanceRatePeriod: 'last_30_days',
+          completionRatePeriod: 'last_30_days',
+          jobsCompletedPeriod: 'all_time',
+          periodStart: new Date(Date.now() - 30 * 86400000).toISOString(),
+          periodEnd: new Date().toISOString(),
+        },
+      };
     }
 
     const technicianId = profile.id;
@@ -1429,10 +1411,18 @@ export class TechniciansService {
       dataToUpdate.currentState = state.trim();
     }
 
-    return this.prisma.technicianProfile.update({
+    const updated = await this.prisma.technicianProfile.update({
       where: { userId },
       data: dataToUpdate,
     });
+    await this.redis
+      .del(
+        `technician:profile:${userId}`,
+        `technician:p0:${userId}`,
+        `tech:profile:${userId}`,
+      )
+      .catch(() => undefined);
+    return updated;
   }
 
   async getNearbyLeads(

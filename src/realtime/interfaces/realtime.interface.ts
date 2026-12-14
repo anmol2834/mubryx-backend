@@ -8,8 +8,18 @@ export interface AuthenticatedUser {
   sessionId?: string;
 }
 
+export interface AuthenticatedB2bActor {
+  sessionId: string;
+  organizationId: string;
+  memberId: string;
+  isOwner: boolean;
+  roles: string[];
+  branchIds: string[];
+}
+
 export interface SocketData {
   user?: AuthenticatedUser;
+  b2bActor?: AuthenticatedB2bActor;
 }
 
 export type AuthenticatedSocket = Socket<any, any, any, SocketData>;

@@ -12,6 +12,10 @@ export const BOOKING_ALARM_CHANNEL = 'booking_alarm_v1';
 /** Silent channel used to replace (and stop) an offer alarm that was withdrawn. */
 export const BOOKING_SILENT_CHANNEL = 'booking_silent_v1';
 
+/** Redis capability flag key for native continuous insistent alarm support. */
+const INSISTENT_ALARM_CAP = 'insistent_alarm_v1';
+const capKey = (pushToken: string) => `fcm:cap:${INSISTENT_ALARM_CAP}:${pushToken}`;
+
 export function offerNotificationTag(bookingId: unknown): string | undefined {
   const id = String(bookingId || '').trim();
   return id ? `offer-${id}` : undefined;
@@ -84,6 +88,13 @@ export class NotificationsService {
           : 'TECHNICIAN');
 
     try {
+      const hasInsistentCap =
+        Array.isArray(data.capabilities) &&
+        data.capabilities.includes(INSISTENT_ALARM_CAP);
+      if (hasInsistentCap && this.redisService?.isReady()) {
+        await this.redisService.set(capKey(pushToken), '1', 90 * 86400);
+      }
+
       const existingToken = await this.prisma.devicePushToken.findUnique({
         where: { pushToken },
       });
@@ -398,10 +409,12 @@ export class NotificationsService {
       };
 
       const nativeFcmTokens: string[] = [];
+      const expoTokenRecords: typeof tokens = [];
       const expoTokens: string[] = [];
 
       for (const tokenRecord of tokens) {
         if (Expo.isExpoPushToken(tokenRecord.pushToken)) {
+          expoTokenRecords.push(tokenRecord);
           expoTokens.push(tokenRecord.pushToken);
         } else {
           nativeFcmTokens.push(tokenRecord.pushToken);
@@ -410,34 +423,65 @@ export class NotificationsService {
 
       // 1. Native Android FCM Dispatch
       if (nativeFcmTokens.length > 0) {
-        const result = await this.firebaseAdmin.sendToMultipleDevices(
-          nativeFcmTokens,
-          {
-            title,
-            body,
-            data: fcmData,
-            // Dedicated alarm channel (30 s ringtone, max importance). Only
-            // booking offers use it; every other push stays on normal channels.
-            channelId: BOOKING_ALARM_CHANNEL,
-            priority: 'high',
-            sound: 'booking_alarm',
-            tag: offerNotificationTag(fcmData.bookingId),
-            ttlSeconds: offerTtlSeconds(payload.expiresAt),
-          },
-        );
+        const { standard, insistent } =
+          await this.partitionNativeAlarmTokens(nativeFcmTokens);
+        const invalidTokens: string[] = [];
+        let successCount = 0;
+        let failureCount = 0;
+
+        if (standard.length > 0) {
+          const result = await this.firebaseAdmin.sendToMultipleDevices(
+            standard,
+            {
+              title,
+              body,
+              data: fcmData,
+              // Dedicated alarm channel (30 s ringtone, max importance). Only
+              // booking offers use it; every other push stays on normal channels.
+              channelId: BOOKING_ALARM_CHANNEL,
+              priority: 'high',
+              sound: 'booking_alarm',
+              tag: offerNotificationTag(fcmData.bookingId),
+              ttlSeconds: offerTtlSeconds(payload.expiresAt),
+            },
+          );
+          successCount += result.successCount;
+          failureCount += result.failureCount;
+          if (result.invalidTokens?.length) invalidTokens.push(...result.invalidTokens);
+        }
+
+        if (insistent.length > 0) {
+          const result = await this.firebaseAdmin.sendToMultipleDevices(
+            insistent,
+            {
+              title,
+              body,
+              data: fcmData,
+              channelId: BOOKING_ALARM_CHANNEL,
+              priority: 'high',
+              sound: 'booking_alarm',
+              dataOnly: true,
+              tag: offerNotificationTag(fcmData.bookingId),
+              ttlSeconds: offerTtlSeconds(payload.expiresAt),
+            },
+          );
+          successCount += result.successCount;
+          failureCount += result.failureCount;
+          if (result.invalidTokens?.length) invalidTokens.push(...result.invalidTokens);
+        }
 
         this.logger.log(
-          `[NotificationsService] FCM dispatch for user ${technicianUserId}: ${result.successCount} succeeded, ${result.failureCount} failed`,
+          `[NotificationsService] FCM dispatch for user ${technicianUserId}: ${successCount} succeeded, ${failureCount} failed`,
         );
 
         // Deactivate dead / unregistered tokens reported by Firebase
-        if (result.invalidTokens && result.invalidTokens.length > 0) {
+        if (invalidTokens.length > 0) {
           await this.prisma.devicePushToken.updateMany({
-            where: { pushToken: { in: result.invalidTokens } },
+            where: { pushToken: { in: invalidTokens } },
             data: { isActive: false },
           });
           this.logger.log(
-            `[NotificationsService] Deactivated ${result.invalidTokens.length} dead FCM tokens for user ${technicianUserId}`,
+            `[NotificationsService] Deactivated ${invalidTokens.length} dead FCM tokens for user ${technicianUserId}`,
           );
         }
       }
@@ -475,7 +519,7 @@ export class NotificationsService {
           }
         }
 
-        this.processTickets(tickets, tokens);
+        await this.processTickets(tickets, expoTokenRecords);
       }
     } catch (error: any) {
       // Non-fatal catch to ensure business logic is never broken by push delivery issues
@@ -526,10 +570,12 @@ export class NotificationsService {
       if (!tokens.length) return;
 
       const nativeFcmTokens: string[] = [];
+      const expoTokenRecords: typeof tokens = [];
       const expoTokens: string[] = [];
 
       for (const tokenRecord of tokens) {
         if (Expo.isExpoPushToken(tokenRecord.pushToken)) {
+          expoTokenRecords.push(tokenRecord);
           expoTokens.push(tokenRecord.pushToken);
         } else {
           nativeFcmTokens.push(tokenRecord.pushToken);
@@ -538,28 +584,55 @@ export class NotificationsService {
 
       // 1. Native Android FCM Dispatch
       if (nativeFcmTokens.length > 0) {
-        const result = await this.firebaseAdmin.sendToMultipleDevices(
-          nativeFcmTokens,
-          {
-            title,
-            body,
-            data: payload,
-            ...(isOfferWithdrawal
-              ? {
-                  // Same tag as the offer: replaces the ringing alarm
-                  // notification (which stops it) with a silent one.
-                  channelId: BOOKING_SILENT_CHANNEL,
-                  tag: offerNotificationTag(payload.bookingId),
-                  ttlSeconds: 15 * 60,
-                }
-              : { channelId: 'booking_updates' }),
-            priority: 'high',
-          },
-        );
+        const invalidTokens: string[] = [];
+        const tag = offerNotificationTag(payload.bookingId);
+        if (isOfferWithdrawal) {
+          const { standard, insistent } =
+            await this.partitionNativeAlarmTokens(nativeFcmTokens);
+          if (standard.length > 0) {
+            const r = await this.firebaseAdmin.sendToMultipleDevices(standard, {
+              title,
+              body,
+              data: payload,
+              channelId: BOOKING_SILENT_CHANNEL,
+              silent: true,
+              tag,
+              ttlSeconds: 15 * 60,
+              priority: 'high',
+            });
+            if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
+          }
+          if (insistent.length > 0) {
+            const r = await this.firebaseAdmin.sendToMultipleDevices(insistent, {
+              title,
+              body,
+              data: payload,
+              channelId: BOOKING_SILENT_CHANNEL,
+              silent: true,
+              dataOnly: true,
+              tag,
+              ttlSeconds: 15 * 60,
+              priority: 'high',
+            });
+            if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
+          }
+        } else {
+          const r = await this.firebaseAdmin.sendToMultipleDevices(
+            nativeFcmTokens,
+            {
+              title,
+              body,
+              data: payload,
+              channelId: 'booking_updates',
+              priority: 'high',
+            },
+          );
+          if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
+        }
 
-        if (result.invalidTokens && result.invalidTokens.length > 0) {
+        if (invalidTokens.length > 0) {
           await this.prisma.devicePushToken.updateMany({
-            where: { pushToken: { in: result.invalidTokens } },
+            where: { pushToken: { in: invalidTokens } },
             data: { isActive: false },
           });
         }
@@ -569,11 +642,11 @@ export class NotificationsService {
       if (expoTokens.length > 0) {
         const messages: ExpoPushMessage[] = expoTokens.map((to) => ({
           to,
-          sound: 'default',
+          ...(isOfferWithdrawal ? {} : { sound: 'default' }),
           title,
           body,
           data: payload,
-          channelId: 'booking_updates',
+          channelId: isOfferWithdrawal ? BOOKING_SILENT_CHANNEL : 'booking_updates',
           priority: 'high',
         }));
 
@@ -590,7 +663,7 @@ export class NotificationsService {
           }
         }
 
-        this.processTickets(tickets, tokens);
+        await this.processTickets(tickets, expoTokenRecords);
       }
     } catch (error: any) {
       this.logger.error(
@@ -631,31 +704,77 @@ export class NotificationsService {
       const native = tokens
         .filter((t) => !Expo.isExpoPushToken(t.pushToken))
         .map((t) => t.pushToken);
-      const expoTokens = tokens
-        .filter((t) => Expo.isExpoPushToken(t.pushToken))
-        .map((t) => t.pushToken);
+      const expoTokenRecords = tokens.filter((t) =>
+        Expo.isExpoPushToken(t.pushToken),
+      );
+      const expoTokens = expoTokenRecords.map((t) => t.pushToken);
       const tag = b2bJobNotificationTag(workOrderId);
+      const isCancelOrUnassign =
+        kind === 'withdraw' ||
+        message.data.action === 'UNASSIGNED' ||
+        message.data.status === 'CANCELLED';
 
       if (native.length) {
-        const result = await this.firebaseAdmin.sendToMultipleDevices(native, {
-          title: message.title,
-          body: message.body,
-          data: message.data,
-          priority: 'high',
-          ...(kind === 'alert'
-            ? {
-                channelId: BOOKING_ALARM_CHANNEL,
-                sound: 'booking_alarm',
-                tag,
-                ttlSeconds: 60 * 60,
-              }
-            : kind === 'withdraw'
-              ? { channelId: BOOKING_SILENT_CHANNEL, tag, ttlSeconds: 60 * 60 }
-              : { channelId: 'booking_updates' }),
-        });
-        if (result.invalidTokens?.length) {
+        const invalidTokens: string[] = [];
+        if (kind === 'alert' || isCancelOrUnassign) {
+          const { standard, insistent } =
+            await this.partitionNativeAlarmTokens(native);
+          const commonNative =
+            kind === 'alert'
+              ? {
+                  title: message.title,
+                  body: message.body,
+                  data: message.data,
+                  priority: 'high' as const,
+                  channelId: BOOKING_ALARM_CHANNEL,
+                  sound: 'booking_alarm',
+                  tag,
+                  ttlSeconds: 60 * 60,
+                }
+              : {
+                  title: message.title,
+                  body: message.body,
+                  data: message.data,
+                  priority: 'high' as const,
+                  channelId:
+                    kind === 'withdraw'
+                      ? BOOKING_SILENT_CHANNEL
+                      : 'booking_updates',
+                  silent: kind === 'withdraw',
+                  tag,
+                  ttlSeconds: 60 * 60,
+                };
+          if (standard.length > 0) {
+            const r = await this.firebaseAdmin.sendToMultipleDevices(
+              standard,
+              commonNative,
+            );
+            if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
+          }
+          if (insistent.length > 0) {
+            const r = await this.firebaseAdmin.sendToMultipleDevices(
+              insistent,
+              {
+                ...commonNative,
+                dataOnly: true,
+              },
+            );
+            if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
+          }
+        } else {
+          const r = await this.firebaseAdmin.sendToMultipleDevices(native, {
+            title: message.title,
+            body: message.body,
+            data: message.data,
+            priority: 'high',
+            channelId: 'booking_updates',
+            tag,
+          });
+          if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
+        }
+        if (invalidTokens.length) {
           await this.prisma.devicePushToken.updateMany({
-            where: { pushToken: { in: result.invalidTokens } },
+            where: { pushToken: { in: invalidTokens } },
             data: { isActive: false },
           });
         }
@@ -672,9 +791,9 @@ export class NotificationsService {
               sound:
                 kind === 'alert'
                   ? 'booking_alarm.mp3'
-                  : kind === 'update'
-                    ? 'default'
-                    : undefined,
+                  : kind === 'withdraw'
+                    ? undefined
+                    : 'default',
               channelId:
                 kind === 'alert'
                   ? BOOKING_ALARM_CHANNEL
@@ -683,15 +802,19 @@ export class NotificationsService {
                     : 'booking_updates',
             }) as any,
         );
+        const tickets = [];
         for (const chunk of this.expo.chunkPushNotifications(messages)) {
           try {
-            await this.expo.sendPushNotificationsAsync(chunk);
+            const ticketChunk =
+              await this.expo.sendPushNotificationsAsync(chunk);
+            tickets.push(...ticketChunk);
           } catch (err) {
             this.logger.warn(
               `B2B job Expo push failed: ${(err as Error)?.message}`,
             );
           }
         }
+        await this.processTickets(tickets, expoTokenRecords);
       }
     } catch (error) {
       this.logger.error(
@@ -760,10 +883,12 @@ export class NotificationsService {
       }
 
       const nativeFcmTokens: string[] = [];
+      const expoTokenRecords: typeof tokens = [];
       const expoTokens: string[] = [];
 
       for (const tokenRecord of tokens) {
         if (Expo.isExpoPushToken(tokenRecord.pushToken)) {
+          expoTokenRecords.push(tokenRecord);
           expoTokens.push(tokenRecord.pushToken);
         } else {
           nativeFcmTokens.push(tokenRecord.pushToken);
@@ -832,13 +957,42 @@ export class NotificationsService {
           }
         }
 
-        this.processTickets(tickets, tokens);
+        await this.processTickets(tickets, expoTokenRecords);
       }
     } catch (error: any) {
       this.logger.error(
         `[NotificationsService] Non-fatal error sending D2C push:`,
         error?.message,
       );
+    }
+  }
+
+  private async partitionNativeAlarmTokens(
+    nativeTokens: string[],
+  ): Promise<{ standard: string[]; insistent: string[] }> {
+    if (
+      !nativeTokens.length ||
+      !this.redisService?.isReady() ||
+      typeof this.redisService.mget !== 'function'
+    ) {
+      return { standard: nativeTokens, insistent: [] };
+    }
+    try {
+      const vals = await this.redisService.mget(
+        ...nativeTokens.map((t) => capKey(t)),
+      );
+      const standard: string[] = [];
+      const insistent: string[] = [];
+      nativeTokens.forEach((tok, idx) => {
+        if (vals[idx] === '1') {
+          insistent.push(tok);
+        } else {
+          standard.push(tok);
+        }
+      });
+      return { standard, insistent };
+    } catch {
+      return { standard: nativeTokens, insistent: [] };
     }
   }
 

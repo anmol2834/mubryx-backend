@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsArray,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -63,4 +64,13 @@ export class RegisterDeviceDto {
   @IsOptional()
   @MaxLength(32)
   role?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional native client capabilities (e.g. insistent_alarm_v1)',
+    example: ['insistent_alarm_v1'],
+  })
+  @IsArray()
+  @IsOptional()
+  @IsString({ each: true })
+  capabilities?: string[];
 }

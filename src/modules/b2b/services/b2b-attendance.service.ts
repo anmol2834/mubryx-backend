@@ -912,20 +912,23 @@ export class B2bAttendanceService {
     const notes = cleanNotes(dto.notes);
     const adminName = await this.resolveAdminName(adminId);
 
-    const saved = existing
-      ? await this.prisma.technicianAttendance.update({
-          where: { id: existing.id },
-          data: {
-            status: dto.status as TechnicianAttendanceStatus,
-            checkInTime: shift.checkInTime,
-            checkOutTime: shift.checkOutTime,
-            workHours: shift.workHours,
-            notes,
-            updatedByAdminId: adminId,
-            updatedByAdminName: adminName,
-          },
-        })
-      : await this.prisma.technicianAttendance.create({
+    let saved;
+    if (existing) {
+      saved = await this.prisma.technicianAttendance.update({
+        where: { id: existing.id },
+        data: {
+          status: dto.status as TechnicianAttendanceStatus,
+          checkInTime: shift.checkInTime,
+          checkOutTime: shift.checkOutTime,
+          workHours: shift.workHours,
+          notes,
+          updatedByAdminId: adminId,
+          updatedByAdminName: adminName,
+        },
+      });
+    } else {
+      try {
+        saved = await this.prisma.technicianAttendance.create({
           data: {
             technicianId: tech.id,
             attendanceDate: targetDate,
@@ -938,6 +941,35 @@ export class B2bAttendanceService {
             markedByAdminName: adminName,
           },
         });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          const raceRow = await this.prisma.technicianAttendance.findUnique({
+            where: {
+              technicianId_attendanceDate: {
+                technicianId: tech.id,
+                attendanceDate: targetDate,
+              },
+            },
+            select: { id: true },
+          });
+          if (!raceRow) throw err;
+          saved = await this.prisma.technicianAttendance.update({
+            where: { id: raceRow.id },
+            data: {
+              status: dto.status as TechnicianAttendanceStatus,
+              checkInTime: shift.checkInTime,
+              checkOutTime: shift.checkOutTime,
+              workHours: shift.workHours,
+              notes,
+              updatedByAdminId: adminId,
+              updatedByAdminName: adminName,
+            },
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
 
     void this.audit.log({
       userId: adminId,

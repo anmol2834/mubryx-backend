@@ -24,6 +24,10 @@ export interface FcmNotificationPayload {
   channelId?: string;
   priority?: 'high' | 'normal';
   sound?: string;
+  /** When true (or booking_silent_v1), suppress defaultSound & vibration on Android. */
+  silent?: boolean;
+  /** Send high-priority data-only FCM so Android always invokes FirebaseMessagingService even when killed. */
+  dataOnly?: boolean;
   /**
    * Notifications with the same tag replace each other in the tray; a
    * replacement also stops a ringing alarm (e.g. `offer-<bookingId>`).
@@ -37,18 +41,41 @@ export interface FcmNotificationPayload {
 export const DEFAULT_ANDROID_CHANNEL = 'booking_updates';
 
 function buildAndroidConfig(payload: FcmNotificationPayload): AndroidConfig {
+  const ttlPart =
+    payload.ttlSeconds && payload.ttlSeconds > 0
+      ? { ttl: Math.round(payload.ttlSeconds * 1000) }
+      : {};
+
+  if (payload.dataOnly) {
+    return {
+      priority: payload.priority === 'normal' ? 'normal' : 'high',
+      ...ttlPart,
+    };
+  }
+
+  const isSilent =
+    Boolean(payload.silent) || payload.channelId === 'booking_silent_v1';
   const customSound =
-    payload.sound && payload.sound !== 'default' ? payload.sound : undefined;
+    !isSilent && payload.sound && payload.sound !== 'default'
+      ? payload.sound
+      : undefined;
+
   return {
     priority: payload.priority === 'normal' ? 'normal' : 'high',
-    ...(payload.ttlSeconds && payload.ttlSeconds > 0
-      ? { ttl: Math.round(payload.ttlSeconds * 1000) }
-      : {}),
+    ...ttlPart,
     notification: {
       channelId: payload.channelId || DEFAULT_ANDROID_CHANNEL,
-      ...(customSound ? { sound: customSound } : { defaultSound: true }),
-      priority: payload.priority === 'normal' ? 'default' : 'max',
-      defaultVibrateTimings: true,
+      ...(isSilent
+        ? {}
+        : customSound
+          ? { sound: customSound }
+          : { defaultSound: true }),
+      priority: isSilent
+        ? 'low'
+        : payload.priority === 'normal'
+          ? 'default'
+          : 'max',
+      defaultVibrateTimings: !isSilent,
       visibility: 'public',
       ...(payload.tag ? { tag: payload.tag } : {}),
     },
@@ -225,13 +252,25 @@ export class FirebaseAdminService implements OnModuleInit {
             typeof value === 'string' ? value : JSON.stringify(value);
         }
       }
+      if (payload.dataOnly) {
+        if (payload.title && !stringifiedData.title) stringifiedData.title = payload.title;
+        if (payload.body && !stringifiedData.body) stringifiedData.body = payload.body;
+        if (payload.channelId && !stringifiedData.channelId) stringifiedData.channelId = payload.channelId;
+        if (payload.tag && !stringifiedData.tag) stringifiedData.tag = payload.tag;
+        if (payload.sound && !stringifiedData.sound) stringifiedData.sound = payload.sound;
+        if (payload.silent) stringifiedData.silent = 'true';
+      }
 
       const message: Message = {
         token: pushToken,
-        notification: {
-          title: payload.title,
-          body: payload.body,
-        },
+        ...(payload.dataOnly
+          ? {}
+          : {
+              notification: {
+                title: payload.title,
+                body: payload.body,
+              },
+            }),
         data: stringifiedData,
         android: buildAndroidConfig(payload),
       };
@@ -300,6 +339,14 @@ export class FirebaseAdminService implements OnModuleInit {
           typeof value === 'string' ? value : JSON.stringify(value);
       }
     }
+    if (payload.dataOnly) {
+      if (payload.title && !stringifiedData.title) stringifiedData.title = payload.title;
+      if (payload.body && !stringifiedData.body) stringifiedData.body = payload.body;
+      if (payload.channelId && !stringifiedData.channelId) stringifiedData.channelId = payload.channelId;
+      if (payload.tag && !stringifiedData.tag) stringifiedData.tag = payload.tag;
+      if (payload.sound && !stringifiedData.sound) stringifiedData.sound = payload.sound;
+      if (payload.silent) stringifiedData.silent = 'true';
+    }
 
     // FCM multicast limit is 500 per batch
     const batchSize = 500;
@@ -308,10 +355,14 @@ export class FirebaseAdminService implements OnModuleInit {
 
       const multicastMessage: MulticastMessage = {
         tokens: batchTokens,
-        notification: {
-          title: payload.title,
-          body: payload.body,
-        },
+        ...(payload.dataOnly
+          ? {}
+          : {
+              notification: {
+                title: payload.title,
+                body: payload.body,
+              },
+            }),
         data: stringifiedData,
         android: buildAndroidConfig(payload),
       };

@@ -32,6 +32,7 @@ interface JobSnapshot {
   urgency: string;
   organizationId: string;
   branchId: string;
+  requesterMemberId: string;
   organization: { displayName: string };
 }
 
@@ -48,6 +49,7 @@ const SNAPSHOT_SELECT = {
   urgency: true,
   organizationId: true,
   branchId: true,
+  requesterMemberId: true,
   organization: { select: { displayName: true } },
 } as const;
 
@@ -209,10 +211,35 @@ export class B2bJobNotifierService {
         categorySlug: job.categorySlug,
         serviceId: job.serviceId,
       });
-      if (!res.eligible) return;
+      let targets = res.eligible ? res.recipients : [];
+      if (!targets.length) {
+        // Fallback when org/branch is disabled/suspended or roster changed:
+        // still silence active or recently removed dedicated technicians for this org.
+        const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
+          where: {
+            organizationId: job.organizationId,
+          },
+          select: {
+            technicianId: true,
+            technician: { select: { userId: true } },
+          },
+        });
+        const seen = new Set<string>();
+        targets = assignments
+          .filter((a) => {
+            if (!a.technician?.userId || seen.has(a.technicianId)) return false;
+            seen.add(a.technicianId);
+            return true;
+          })
+          .map((a) => ({
+            technicianId: a.technicianId,
+            technicianUserId: a.technician.userId,
+          })) as typeof targets;
+      }
+      if (!targets.length) return;
       const data = this.payload(job, 'WITHDRAWN');
       await Promise.all(
-        res.recipients
+        targets
           .filter((r) => r.technicianId !== opts.keep)
           .map(async (r) => {
             this.emit(r, data);
@@ -262,7 +289,7 @@ export class B2bJobNotifierService {
     });
   }
 
-  /** Lets operations screens refresh (admins already poll; this makes it instant). */
+  /** Lets operations screens refresh (admins) and forwards safe updates to the business portal. */
   toAdmins(workOrderId: string, action: string): void {
     this.realtime.emitToRooms(
       ['role:ADMIN', 'role:SUPER_ADMIN'],
@@ -273,6 +300,88 @@ export class B2bJobNotifierService {
         at: new Date().toISOString(),
       },
     );
+    if (
+      action !== 'REMARK_MISSED' &&
+      action !== 'INTERNAL_NOTE' &&
+      action !== 'NOTE'
+    ) {
+      void this.toPortalWorkOrder(workOrderId, action);
+    }
+  }
+
+  /** Broadcasts a tenant- and branch-scoped work-order update to mubryx-business-web. */
+  async toPortalWorkOrder(workOrderId: string, action: string): Promise<void> {
+    if (!this.realtime.emitB2bWorkOrderToPortal) return;
+    try {
+      const job = await this.load(workOrderId);
+      if (!job) return;
+      this.realtime.emitB2bWorkOrderToPortal({
+        organizationId: job.organizationId,
+        branchId: job.branchId,
+        requesterMemberId: job.requesterMemberId,
+        data: {
+          action,
+          workOrderId: job.id,
+          requestNumber: job.requestNumber,
+          organizationId: job.organizationId,
+          branchId: job.branchId,
+          branchName: job.branchName,
+          serviceTitle: job.serviceTitle,
+          status: job.status,
+          version: job.version,
+          at: new Date().toISOString(),
+        },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `B2B portal work-order emit failed for ${workOrderId}: ${(err as Error)?.message}`,
+      );
+    }
+  }
+
+  /** Broadcasts an issued/settled invoice event to authorized billing rooms in mubryx-business-web. */
+  toPortalInvoice(
+    invoice: {
+      id: string;
+      invoiceNumber: string;
+      workOrderId: string;
+      requestNumber: string;
+      organizationId: string;
+      branchId: string;
+      branchName: string;
+      serviceTitle: string;
+      status: string;
+      totalPaise: number;
+      issuedAt: Date | string;
+      dueDate: Date | string;
+      settledAt?: Date | string | null;
+    },
+    action: 'INVOICE_ISSUED' | 'INVOICE_SETTLED' | 'INVOICE_CANCELLED',
+  ): void {
+    if (!this.realtime.emitB2bInvoiceToPortal) return;
+    const toIso = (d: Date | string | null | undefined) =>
+      d instanceof Date ? d.toISOString() : (d ?? null);
+    this.realtime.emitB2bInvoiceToPortal({
+      organizationId: invoice.organizationId,
+      branchId: invoice.branchId,
+      data: {
+        action,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        workOrderId: invoice.workOrderId,
+        requestNumber: invoice.requestNumber,
+        organizationId: invoice.organizationId,
+        branchId: invoice.branchId,
+        branchName: invoice.branchName,
+        serviceTitle: invoice.serviceTitle,
+        status: invoice.status,
+        totalPaise: invoice.totalPaise,
+        issuedAt: toIso(invoice.issuedAt),
+        dueDate: toIso(invoice.dueDate),
+        settledAt: toIso(invoice.settledAt),
+        at: new Date().toISOString(),
+      },
+    });
   }
 
   /** Wait for queued deliveries (tests and graceful shutdown). */

@@ -4,9 +4,11 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { B2bActor } from '../b2b.decorators';
 import { B2bSessionService } from './b2b-session.service';
 import {
@@ -55,6 +57,7 @@ export class B2bRosterService {
     private readonly prisma: PrismaService,
     private readonly sessions: B2bSessionService,
     private readonly audit: AuditLogService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   // ── Reads ───────────────────────────────────────────────────────────────
@@ -201,6 +204,11 @@ export class B2bRosterService {
           branchIds: v.branchIds,
         },
       });
+      this.realtime?.emitB2bMemberToPortal?.({
+        organizationId: actor.organizationId,
+        memberId: created.id,
+        action: 'MEMBER_CREATED',
+      });
       return toMemberDto(created, org?.ownerMemberId);
     } catch (err) {
       throw this.mapUniqueViolation(err);
@@ -344,6 +352,14 @@ export class B2bRosterService {
           phoneChanged: Boolean(input.phone),
         },
       });
+      if (result.sensitive) {
+        this.realtime?.disconnectB2bMembers?.([memberId]);
+      }
+      this.realtime?.emitB2bMemberToPortal?.({
+        organizationId: actor.organizationId,
+        memberId,
+        action: 'MEMBER_UPDATED',
+      });
       return toMemberDto(result.fresh, result.ownerMemberId);
     } catch (err) {
       throw this.mapUniqueViolation(err);
@@ -397,6 +413,12 @@ export class B2bRosterService {
         actorMemberId: actor.memberId,
         sessionsRevoked: revoked,
       },
+    });
+    this.realtime?.disconnectB2bMembers?.([memberId]);
+    this.realtime?.emitB2bMemberToPortal?.({
+      organizationId: actor.organizationId,
+      memberId,
+      action: 'MEMBER_REMOVED',
     });
     return { removed: true, id: memberId };
   }
@@ -480,6 +502,11 @@ export class B2bRosterService {
         requestedByMemberId: actor.memberId,
       },
     });
+    this.realtime?.emitB2bBranchToPortal?.({
+      organizationId: actor.organizationId,
+      branchId: created.id,
+      action: 'BRANCH_REQUESTED',
+    });
     return toBranchDto(created);
   }
 
@@ -502,6 +529,11 @@ export class B2bRosterService {
         'No branch request waiting for verification was found.',
       );
     }
+    this.realtime?.emitB2bBranchToPortal?.({
+      organizationId: actor.organizationId,
+      branchId,
+      action: 'BRANCH_WITHDRAWN',
+    });
     return { withdrawn: true, id: branchId };
   }
 

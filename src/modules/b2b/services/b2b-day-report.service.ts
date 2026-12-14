@@ -187,89 +187,115 @@ export class B2bDayReportService
   async settle(
     where: Prisma.B2bWorkOrderWhereInput = {},
     now = new Date(),
+    tx?: Prisma.TransactionClient,
   ): Promise<Set<string>> {
     const today = istDay(now);
     const floor = addDays(today, -MAX_LOOKBACK_DAYS);
-    const jobs = await this.prisma.b2bWorkOrder.findMany({
-      where: {
-        ...where,
-        status: { in: [...ACTIVE] },
-        assignedTechnicianId: { not: null },
-        assignedAt: { not: null },
-      },
-      select: {
-        id: true,
-        organizationId: true,
-        assignedTechnicianId: true,
-        assignedTechnicianName: true,
-        assignedAt: true,
-        remarks: {
-          where: { workDate: { gte: floor } },
-          select: { workDate: true },
-        },
-      },
-      take: 1000,
-    });
+    const db = tx ?? this.prisma;
     const affected = new Set<string>();
     const missedJobs = new Set<string>();
-    for (const j of jobs) {
-      let from = firstOwedDay(j.assignedAt!);
-      if (from < floor) from = floor;
-      const have = new Set(j.remarks.map((r) => dayKeyOf(r.workDate)));
-      for (let d = from; d < today; d = addDays(d, 1)) {
-        if (have.has(dayKeyOf(d))) continue;
-        const created = await this.prisma.$transaction(async (tx) => {
-          try {
-            await tx.b2bJobRemark.create({
+    const BATCH = 500;
+    let cursorId: string | undefined;
+
+    while (true) {
+      const jobs = await db.b2bWorkOrder.findMany({
+        where: {
+          ...where,
+          status: { in: [...ACTIVE] },
+          assignedTechnicianId: { not: null },
+          assignedAt: { not: null },
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          assignedTechnicianId: true,
+          assignedTechnicianName: true,
+          assignedAt: true,
+          remarks: {
+            where: { workDate: { gte: floor } },
+            select: { workDate: true },
+          },
+        },
+        orderBy: { id: 'asc' },
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+        take: BATCH,
+      });
+
+      if (!jobs.length) break;
+      cursorId = jobs[jobs.length - 1].id;
+
+      for (const j of jobs) {
+        let from = firstOwedDay(j.assignedAt!);
+        if (from < floor) from = floor;
+        const have = new Set(j.remarks.map((r) => dayKeyOf(r.workDate)));
+        for (let d = from; d < today; d = addDays(d, 1)) {
+          if (have.has(dayKeyOf(d))) continue;
+          const writeMissed = async (client: Prisma.TransactionClient | typeof this.prisma) => {
+            const ins = await client.b2bJobRemark.createMany({
+              data: [
+                {
+                  workOrderId: j.id,
+                  organizationId: j.organizationId,
+                  technicianId: j.assignedTechnicianId!,
+                  technicianName: j.assignedTechnicianName ?? 'Technician',
+                  workDate: d,
+                  status: 'MISSED',
+                  progress: null,
+                  note: '',
+                },
+              ],
+              skipDuplicates: true,
+            });
+            if (ins.count === 0) return false;
+            await client.b2bWorkOrderEvent.create({
               data: {
                 workOrderId: j.id,
                 organizationId: j.organizationId,
-                technicianId: j.assignedTechnicianId,
-                technicianName: j.assignedTechnicianName ?? 'Technician',
-                workDate: d,
-                status: 'MISSED',
-                progress: null,
-                note: '',
+                type: 'REMARK_MISSED',
+                actorType: 'SYSTEM',
+                actorName: 'Mubryx',
+                note: `No day report for ${dayKeyOf(d)}.`,
+                internal: true,
               },
             });
-          } catch (e) {
-            if ((e as { code?: string })?.code === 'P2002') return false;
-            throw e;
+            return true;
+          };
+          const created = tx
+            ? await writeMissed(tx)
+            : await this.prisma.$transaction((inner) => writeMissed(inner));
+          if (created) {
+            affected.add(j.assignedTechnicianId!);
+            missedJobs.add(j.id);
           }
-          await tx.b2bWorkOrderEvent.create({
-            data: {
-              workOrderId: j.id,
-              organizationId: j.organizationId,
-              type: 'REMARK_MISSED',
-              actorType: 'SYSTEM',
-              actorName: 'Mubryx',
-              note: `No day report for ${dayKeyOf(d)}.`,
-              internal: true,
-            },
-          });
-          return true;
-        });
-        if (created) {
-          affected.add(j.assignedTechnicianId!);
-          missedJobs.add(j.id);
         }
       }
+
+      if (jobs.length < BATCH || where.id) break;
     }
-    // Operations screens show the missed day (and the technician's lock) at once.
-    for (const id of missedJobs) this.notifier.toAdmins(id, 'REMARK_MISSED');
+    // Outside an enclosing SQL transaction, operations screens show the missed day at once.
+    if (!tx) {
+      for (const id of missedJobs) this.notifier.toAdmins(id, 'REMARK_MISSED');
+    }
     return affected;
   }
 
   /** Settle one job before it changes hands (its holder keeps any debt). */
-  async settleJob(workOrderId: string): Promise<void> {
+  async settleJob(
+    workOrderId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<Set<string>> {
     try {
-      const affected = await this.settle({ id: workOrderId });
-      for (const t of affected)
-        void this.notifier.toTechnician(workOrderId, t, 'UPDATED');
+      const affected = await this.settle({ id: workOrderId }, new Date(), tx);
+      if (!tx) {
+        for (const t of affected)
+          void this.notifier.toTechnician(workOrderId, t, 'UPDATED');
+      }
+      return affected;
     } catch (e) {
       this.logger.warn(
         `Day report settle failed for ${workOrderId}: ${(e as Error).message}`,
       );
+      return new Set();
     }
   }
 

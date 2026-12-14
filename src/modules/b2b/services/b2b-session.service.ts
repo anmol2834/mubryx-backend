@@ -156,16 +156,22 @@ export class B2bSessionService {
     };
   }
 
-  /** Idempotent logout: unknown/expired tokens are a no-op. */
-  async revokeByToken(token: string | null, reason = 'LOGOUT'): Promise<void> {
-    if (!token) return;
-    await this.prisma.b2bSession.updateMany({
-      where: {
-        tokenDigest: B2bSessionService.tokenDigest(token),
-        revokedAt: null,
-      },
-      data: { revokedAt: new Date(), revokedReason: reason },
+  /** Idempotent logout: unknown/expired tokens are a no-op; returns revoked sessionId if found. */
+  async revokeByToken(token: string | null, reason = 'LOGOUT'): Promise<string | null> {
+    if (!token) return null;
+    const tokenDigest = B2bSessionService.tokenDigest(token);
+    const existing = await this.prisma.b2bSession.findUnique({
+      where: { tokenDigest },
+      select: { id: true, revokedAt: true },
     });
+    if (!existing) return null;
+    if (!existing.revokedAt) {
+      await this.prisma.b2bSession.updateMany({
+        where: { id: existing.id, revokedAt: null },
+        data: { revokedAt: new Date(), revokedReason: reason },
+      });
+    }
+    return existing.id;
   }
 
   /** Narrow scope: one member's sessions only. */
