@@ -11,6 +11,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
 import { RedisModule } from './infrastructure/redis/redis.module';
+import { MailModule } from './infrastructure/mail/mail.module';
 import { QueuesModule } from './infrastructure/queues/queues.module';
 import { HealthModule } from './modules/health/health.module';
 import { UsersModule } from './modules/users/users.module';
@@ -82,6 +83,7 @@ import configuration from './config/configuration';
     }),
     PrismaModule,
     RedisModule,
+    MailModule,
     QueuesModule,
     StorageModule,
     RealtimeModule,

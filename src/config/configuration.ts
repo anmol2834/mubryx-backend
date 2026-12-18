@@ -56,6 +56,19 @@ export default () => ({
   sms: {
     provider: process.env['SMS_PROVIDER'] ?? 'mock',
   },
+  mail: {
+    host: (process.env['SMTP_HOST'] ?? '').trim(),
+    port: process.env['SMTP_PORT']
+      ? parseInt(process.env['SMTP_PORT'], 10)
+      : undefined,
+    secure: process.env['SMTP_SECURE']
+      ? process.env['SMTP_SECURE'].trim().toLowerCase() === 'true'
+      : undefined,
+    user: (process.env['SMTP_USER'] ?? '').trim(),
+    pass: (process.env['SMTP_PASS'] ?? '').trim(),
+    from: (process.env['SMTP_FROM'] ?? '').trim(),
+    fromName: (process.env['SMTP_FROM_NAME'] ?? '').trim() || 'Mubryx',
+  },
   firebase: {
     serviceAccountKey: process.env['FIREBASE_SERVICE_ACCOUNT_KEY'],
     serviceAccountPath:

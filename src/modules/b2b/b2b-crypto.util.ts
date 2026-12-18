@@ -98,6 +98,8 @@ export function maskPhone(phone: string | null | undefined): string {
   return `+91 ••••••${digits.slice(-4) || '0000'}`;
 }
 
+export { maskEmail } from '../../infrastructure/mail/email.service';
+
 // ── Minimal cookie codec (no @fastify/cookie in this codebase) ───────────────
 
 export function readCookie(

@@ -1,9 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import net from 'net';
 import path from 'path';
 import { Client } from 'pg';
-import { installCloudDnsFallback, resolveCloudIpv4 } from './cloud-dns';
+import {
+  installCloudDnsFallback,
+  isPrivateOrVpcHost,
+  resolveCloudIpv4,
+} from './cloud-dns';
+import { resolvePgSslOptions } from './prisma-tls';
 
 export interface MigrationLogger {
   log: (message: string) => void;
@@ -59,21 +63,13 @@ async function openMigrationClient(rawUrl: string): Promise<Client> {
       ? [preferredHost]
       : [preferredHost, originalHost];
 
-  const sslMode = parsed.searchParams.get('sslmode');
-  const needsSsl =
-    originalHost.includes('neon.tech') ||
-    (sslMode !== null && sslMode !== 'disable') ||
-    process.env.NODE_ENV === 'production';
+  const sslOptions = resolvePgSslOptions(rawUrl, originalHost);
 
   let lastError: unknown;
   for (const host of hostsToTry) {
     try {
       let connectHost = host;
-      if (
-        net.isIP(host) === 0 &&
-        host !== 'localhost' &&
-        !host.endsWith('.local')
-      ) {
+      if (!isPrivateOrVpcHost(host)) {
         const resolved = await resolveCloudIpv4(host).catch(() => []);
         if (resolved.length > 0) {
           connectHost = resolved[0];
@@ -86,9 +82,7 @@ async function openMigrationClient(rawUrl: string): Promise<Client> {
         database: parsed.pathname.replace(/^\//, ''),
         user: decodeURIComponent(parsed.username),
         password: decodeURIComponent(parsed.password),
-        ssl: needsSsl
-          ? { servername: host, rejectUnauthorized: false }
-          : undefined,
+        ssl: sslOptions,
         connectionTimeoutMillis: 25_000,
       });
       await client.connect();

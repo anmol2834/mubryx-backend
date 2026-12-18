@@ -55,7 +55,7 @@ import { ReviewAccountService } from './services/review-account.service';
         developmentOtpProvider: DevelopmentOtpProvider,
       ) => {
         const smsProvider = (configService.get<string>('SMS_PROVIDER') || 'failover').toLowerCase();
-        if (smsProvider === 'shreesms_strict') {
+        if (smsProvider === 'shreesms_strict' || smsProvider === 'shreesms') {
           return shreeSmsOtpProvider;
         } else if (smsProvider === 'twofactor' || smsProvider === '2factor') {
           return twoFactorOtpProvider;
@@ -82,6 +82,8 @@ import { ReviewAccountService } from './services/review-account.service';
     OtpService,
     OtpTrackingService,
     TokenService,
+    TemplateResolver,
+    ShreeSmsOtpProvider,
     ReviewAccountService,
     OTP_PROVIDER,
   ],

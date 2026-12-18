@@ -13,13 +13,15 @@ interface CachedResolution {
 
 const resolutionCache = new Map<string, CachedResolution>();
 
-function isPrivateOrLiteralHost(hostname: string): boolean {
+export function isPrivateOrVpcHost(hostname: string): boolean {
   if (!hostname) return true;
   if (net.isIP(hostname) !== 0) return true;
   const lower = hostname.toLowerCase();
   return (
     lower === 'localhost' ||
     lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.rds.amazonaws.com') ||
     /^127\./.test(lower) ||
     /^10\./.test(lower) ||
     /^192\.168\./.test(lower) ||
@@ -30,8 +32,13 @@ function isPrivateOrLiteralHost(hostname: string): boolean {
 /**
  * Resolves a public hostname to IPv4 addresses via public resolvers so ISP DNS
  * refusals (RCODE_REFUSED) on Windows hotspots do not break cloud DB/API calls.
+ * Always skips private/VPC/RDS split-horizon hostnames so OS/VPC DNS is authoritative.
  */
 export async function resolveCloudIpv4(hostname: string): Promise<string[]> {
+  if (isPrivateOrVpcHost(hostname)) {
+    return [];
+  }
+
   const now = Date.now();
   const cached = resolutionCache.get(hostname);
   if (cached && cached.expiresAt > now) {
@@ -69,6 +76,7 @@ type LookupCallback = (
 /**
  * Idempotently patches Node's `dns.lookup` once per process so `pg`, Firebase,
  * and AWS S3 clients resolve cloud endpoints reliably across mobile/ISP DNS.
+ * On EC2/Linux and for private/RDS hosts, OS/VPC DNS always runs first.
  */
 export function installCloudDnsFallback(): void {
   const dnsRecord = dns as unknown as Record<symbol, boolean | undefined>;
@@ -101,8 +109,35 @@ export function installCloudDnsFallback(): void {
         callback = maybeCallback ?? (() => undefined);
       }
 
-      if (isPrivateOrLiteralHost(hostname)) {
+      if (isPrivateOrVpcHost(hostname)) {
         originalLookup(hostname, options, callback);
+        return;
+      }
+
+      // On Linux/EC2, VPC/OS DNS is primary so split-horizon records always resolve privately first.
+      if (process.platform !== 'win32') {
+        originalLookup(hostname, options, (err, address, family) => {
+          if (!err) {
+            callback(null, address as any, family);
+            return;
+          }
+          resolveCloudIpv4(hostname)
+            .then((addresses) => {
+              if (addresses.length > 0) {
+                if (options.all) {
+                  callback(
+                    null,
+                    addresses.map((addr) => ({ address: addr, family: 4 })),
+                  );
+                  return;
+                }
+                callback(null, addresses[0], 4);
+                return;
+              }
+              callback(err, address as any, family);
+            })
+            .catch(() => callback(err, address as any, family));
+        });
         return;
       }
 

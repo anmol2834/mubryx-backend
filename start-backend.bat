@@ -107,9 +107,26 @@ for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":%APP_PORT% .*L
 )
 echo [OK] Port %APP_PORT% is clear.
 
-rem 4. Pre-warm Neon PostgreSQL compute before starting NestJS (avoids cold-start timeouts)
+rem 3b. If .env targets the local RDS SSH tunnel (127.0.0.1:15432), ensure it is listening
+if exist ".env" (
+    findstr /C:"127.0.0.1:15432" ".env" >nul 2>&1
+    if not errorlevel 1 (
+        netstat -ano 2>nul | findstr /R /C:":15432 .*LISTENING" >nul 2>&1
+        if errorlevel 1 (
+            if exist "%~dp0start-rds-tunnel.bat" (
+                echo [TUNNEL] Launching RDS SSH tunnel on 127.0.0.1:15432...
+                start "Mubryx RDS SSH Tunnel" /MIN "%~dp0start-rds-tunnel.bat"
+                ping -n 4 127.0.0.1 >nul
+            )
+        ) else (
+            echo [OK] RDS SSH tunnel already listening on 127.0.0.1:15432.
+        )
+    )
+)
+
+rem 4. Verify PostgreSQL connection before starting NestJS
 echo.
-echo [STEP 4/4] Waking and verifying Neon PostgreSQL connection...
+echo [STEP 4/4] Verifying PostgreSQL connection...
 set /a DB_TRY=0
 set /a DB_MAX=8
 

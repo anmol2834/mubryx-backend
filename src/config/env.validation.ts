@@ -7,6 +7,13 @@ export const envValidationSchema = Joi.object({
   API_PREFIX: Joi.string().default('api/v1'),
 
   DATABASE_URL: Joi.string().uri().required(),
+  DIRECT_URL: Joi.string().uri().allow('').optional(),
+  DATABASE_SSL_CA_PATH: Joi.string().allow('').optional(),
+  PGSSLROOTCERT: Joi.string().allow('').optional(),
+  PRISMA_AUTO_MIGRATE: Joi.string().valid('true', 'false', '').optional(),
+  DATABASE_POOL_MAX: Joi.number().integer().min(1).max(200).empty('').optional(),
+  DATABASE_IDLE_TIMEOUT_MS: Joi.number().integer().min(1000).empty('').optional(),
+  DATABASE_KEEPALIVE_INTERVAL_MS: Joi.number().integer().min(0).empty('').optional(),
 
   REDIS_URL: Joi.alternatives()
     .try(Joi.string().uri(), Joi.string().valid('mock'))
@@ -108,4 +115,13 @@ export const envValidationSchema = Joi.object({
   CUSTOMER_APP_URL: Joi.string().optional(),
   TECHNICIAN_APP_URL: Joi.string().optional(),
   ADMIN_APP_URL: Joi.string().optional(),
+
+  // Email / SMTP OTP delivery (optional until configured)
+  SMTP_HOST: Joi.string().allow('').optional(),
+  SMTP_PORT: Joi.number().integer().min(1).max(65535).empty('').optional(),
+  SMTP_SECURE: Joi.string().valid('true', 'false', '').optional(),
+  SMTP_USER: Joi.string().allow('').optional(),
+  SMTP_PASS: Joi.string().allow('').optional(),
+  SMTP_FROM: Joi.string().allow('').optional(),
+  SMTP_FROM_NAME: Joi.string().allow('').optional(),
 });

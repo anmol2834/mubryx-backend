@@ -9,6 +9,10 @@ import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { installCloudDnsFallback } from './cloud-dns';
 import { applyPendingPrismaMigrations } from './prisma-migrations';
+import {
+  normalizePgConnectionString,
+  resolvePgSslOptions,
+} from './prisma-tls';
 
 installCloudDnsFallback();
 
@@ -38,14 +42,8 @@ export class PrismaService
 
   constructor() {
     installCloudDnsFallback();
-    let connectionString = process.env.DATABASE_URL;
-    // Replace deprecated sslmode aliases ('require', 'prefer') with libpq compliant 'verify-full' for node pg
-    if (connectionString && connectionString.includes('sslmode=require')) {
-      connectionString = connectionString.replace(
-        'sslmode=require',
-        'sslmode=verify-full',
-      );
-    }
+    const rawConnectionString = process.env.DATABASE_URL;
+    const connectionString = normalizePgConnectionString(rawConnectionString);
     const isNeon = Boolean(connectionString?.includes('neon.tech'));
     const idleTimeoutMs = process.env.DATABASE_IDLE_TIMEOUT_MS
       ? parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS, 10)
@@ -55,10 +53,7 @@ export class PrismaService
 
     const pool = new Pool({
       connectionString,
-      ssl:
-        process.env.NODE_ENV === 'production' || isNeon
-          ? { rejectUnauthorized: false }
-          : undefined,
+      ssl: resolvePgSslOptions(rawConnectionString),
       max: process.env.DATABASE_POOL_MAX
         ? parseInt(process.env.DATABASE_POOL_MAX, 10)
         : 25,

@@ -7,6 +7,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -15,12 +16,14 @@ import {
   OTP_PROVIDER,
   OtpProvider,
 } from '../../auth/providers/otp.provider.interface';
+import { EmailService } from '../../../infrastructure/mail/email.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
 import { B2bPasswordService } from './b2b-password.service';
 import { B2bSessionService } from './b2b-session.service';
 import { B2bThrottleService } from './b2b-throttle.service';
 import {
   digest,
+  maskEmail,
   maskPhone,
   newOpaqueToken,
   newOtp,
@@ -80,6 +83,7 @@ export class B2bAuthService {
     private readonly throttle: B2bThrottleService,
     private readonly audit: AuditLogService,
     @Inject(OTP_PROVIDER) private readonly otpProvider: OtpProvider,
+    @Optional() private readonly emailService?: EmailService,
   ) {}
 
   // ── 1. Organization credential ──────────────────────────────────────────────
@@ -252,7 +256,13 @@ export class B2bAuthService {
           status: 'ACTIVE',
           branchGrants: { some: { branch: { isActive: true } } },
         },
-        select: { id: true, phone: true, authVersion: true },
+        select: {
+          id: true,
+          phone: true,
+          email: true,
+          fullName: true,
+          authVersion: true,
+        },
       });
       if (!member)
         throw new ForbiddenException(
@@ -339,45 +349,120 @@ export class B2bAuthService {
           otpDigest: otpDigest(row.id, ch.organizationId, member.id, otp),
         },
       });
-      return { otpId: row.id, phone: member.phone };
+      return {
+        otpId: row.id,
+        organizationId: ch.organizationId,
+        memberId: member.id,
+        phone: member.phone,
+        email: member.email,
+        fullName: member.fullName,
+        orgName: ch.organization.displayName,
+      };
     });
 
-    // SMS outside the transaction. Exactly one generation is live, so a
-    // timeout/ambiguous delivery can never leave two valid codes.
-    let deliveryStatus = 'UNKNOWN';
-    let provider: string | undefined;
-    try {
-      const result: any = await this.otpProvider.sendOtp(prepared.phone, otp);
-      deliveryStatus = result?.status || 'ACCEPTED';
-      provider = result?.provider;
-    } catch (err: any) {
-      deliveryStatus = /timeout/i.test(String(err?.message))
+    // Dual-channel dispatch outside transaction (SMS + Email in parallel for
+    // the exact same 6-digit OTP). Exactly one generation is live in Postgres.
+    const [smsSettled, emailSettled] = await Promise.allSettled([
+      this.otpProvider.sendOtp(prepared.phone, otp),
+      prepared.email && this.emailService
+        ? this.emailService.sendOtpEmail({
+            to: prepared.email,
+            otp,
+            portal: 'B2B',
+            recipientName: prepared.fullName,
+            contextLabel: prepared.orgName,
+            expiresInSeconds: OTP_TTL_SECONDS,
+          })
+        : Promise.resolve({
+            status: 'SKIPPED' as const,
+            provider: 'SMTP' as const,
+            error: prepared.email ? 'MAILER_UNAVAILABLE' : 'NO_EMAIL_ON_FILE',
+          }),
+    ]);
+
+    let smsStatus = 'UNKNOWN';
+    let smsProvider: string | undefined;
+    if (smsSettled.status === 'fulfilled') {
+      const res: any = smsSettled.value;
+      smsStatus = res?.status || 'ACCEPTED';
+      smsProvider = res?.provider || 'SMS';
+    } else {
+      smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
         ? 'TIMEOUT'
         : 'FAILED';
       this.logger.warn(
-        `B2B OTP dispatch ${deliveryStatus} for challenge ${prepared.otpId}`,
+        `B2B SMS OTP dispatch ${smsStatus} for challenge ${prepared.otpId}`,
       );
     }
-    const definitelyFailed =
-      deliveryStatus === 'FAILED' || deliveryStatus === 'REJECTED';
+
+    const smsOk =
+      smsSettled.status === 'fulfilled' &&
+      smsStatus !== 'FAILED' &&
+      smsStatus !== 'REJECTED' &&
+      smsStatus !== 'TIMEOUT';
+
+    const emailResult =
+      emailSettled.status === 'fulfilled'
+        ? emailSettled.value
+        : {
+            status: 'FAILED' as const,
+            provider: 'SMTP' as const,
+            error: emailSettled.reason?.message || 'SMTP dispatch failed',
+          };
+    const emailOk = emailResult.status === 'ACCEPTED';
+
+    const providersUsed = [smsOk ? smsProvider || 'SMS' : null, emailOk ? 'SMTP' : null]
+      .filter(Boolean)
+      .join('+');
+    const anyDelivered = smsOk || emailOk;
+    const ambiguousSmsDelivery = !anyDelivered && smsStatus === 'TIMEOUT';
+    const shouldKeepActive = anyDelivered || ambiguousSmsDelivery;
+    const compositeStatus = anyDelivered
+      ? smsOk && emailOk
+        ? 'ACCEPTED_DUAL'
+        : 'ACCEPTED'
+      : ambiguousSmsDelivery
+        ? 'TIMEOUT'
+        : 'FAILED';
+
     await this.prisma.b2bOtpChallenge.update({
       where: { id: prepared.otpId },
       data: {
-        deliveryStatus,
-        deliveryProvider: provider ?? null,
-        ...(definitelyFailed ? { status: 'FAILED_DELIVERY' } : {}),
+        deliveryStatus: compositeStatus,
+        deliveryProvider: providersUsed || smsProvider || 'NONE',
+        ...(shouldKeepActive ? {} : { status: 'FAILED_DELIVERY' }),
       },
     });
-    if (definitelyFailed) {
+    if (!shouldKeepActive) {
       throw new ServiceUnavailableException(
         'We could not send the OTP right now. Please try again.',
       );
     }
 
+    void this.audit.log({
+      action: 'B2B_OTP_REQUESTED',
+      resourceType: 'B2B_MEMBER',
+      resourceId: prepared.memberId,
+      details: {
+        organizationId: prepared.organizationId,
+        challengeId: prepared.otpId,
+        channels: { sms: smsOk, email: emailOk },
+      },
+      ipAddress: meta.ip,
+      userAgent: meta.userAgent,
+      status: 'SUCCESS',
+    });
+
     return {
       challengeId: prepared.otpId,
       phoneMasked: maskPhone(prepared.phone),
+      emailMasked: maskEmail(prepared.email),
+      deliveryChannels: {
+        sms: smsOk,
+        email: emailOk,
+      },
       expiresInSeconds: OTP_TTL_SECONDS,
+      resendAvailableInSeconds: OTP_RESEND_COOLDOWN_SECONDS,
     };
   }
 
