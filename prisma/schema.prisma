@@ -267,7 +267,9 @@ model Category {
   slug               String              @unique
   icon               String?
   image              String?
+  imageKey           String?
   description        String?
+  version            Int                 @default(1)
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   bgColor            String?
@@ -296,12 +298,14 @@ model SubCategory {
   slug          String        @unique
   description   String?
   image         String?
+  imageKey      String?
   icon          String?
   iconBg        String?
   iconColor     String?
   bgColor       String?
   displayOrder  Int           @default(0)
   isActive      Boolean       @default(true)
+  version       Int           @default(1)
   vertical      String?
   pricingSource String?
   notes         String?
@@ -336,7 +340,9 @@ model Service {
   reviewCount   Int           @default(0)
   duration      String        @default("45 mins")
   image         String?
+  imageKey      String?
   features      String[]      @default([])
+  version       Int           @default(1)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   iconBg        String?
@@ -363,6 +369,8 @@ model Service {
   @@index([categoryId, isActive])
   @@index([subCategoryId, isActive])
   @@index([isPopular, isActive])
+  @@index([updatedAt(sort: Desc), id])
+  @@index([price, id])
 }
 
 enum CartStatus {
@@ -599,9 +607,11 @@ model BookingItem {
   serviceId String
 
   // Immutable price/service snapshots at booking time
-  serviceTitleSnapshot String
-  categoryNameSnapshot String?
-  durationSnapshot     String?
+  serviceTitleSnapshot  String
+  categoryNameSnapshot  String?
+  categoryIdSnapshot    String?
+  subCategoryIdSnapshot String?
+  durationSnapshot      String?
   quantity             Int     @default(1)
   unitPrice            Float
   discount             Float   @default(0)

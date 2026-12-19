@@ -361,7 +361,7 @@ export class DispatchService {
     result.candidateCount = eligibleTechnicians.length;
 
     for (const item of unassignedItems) {
-      const categoryId = item.service?.categoryId;
+      const categoryId = (item as any).categoryIdSnapshot ?? item.service?.categoryId;
       const categoryObj = (item.service as any)?.Category ?? (item.service as any)?.category;
       const parentCategoryId = categoryObj?.parentId ?? null;
       const categorySlug = categoryObj?.slug ?? null;

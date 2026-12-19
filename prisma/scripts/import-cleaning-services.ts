@@ -217,55 +217,75 @@ export async function importCleaningServices() {
       console.log(`  - Matched "${file}" -> "${match.name}" (${dataRows.length} services)`);
     }
 
-    console.log(`\nTotal parsed services to ingest: ${allServicesToInsert.length}`);
+    const isDryRun = process.argv.includes('--dry-run');
+    const forceReplace = process.argv.includes('--force-replace');
+    const allowOverwrite = process.argv.includes('--overwrite');
 
-    // 1. Remove legacy placeholder starter services under the 19 targeted subcategories
-    const deletedPlaceholders = await prisma.service.deleteMany({
-      where: {
-        categoryId: rootCategory.id,
-        subCategoryId: { in: targetedSubCategoryIds },
-      },
-    });
-    console.log(`✓ Cleaned up ${deletedPlaceholders.count} legacy starter placeholder services.`);
+    console.log(`\nTotal parsed services: ${allServicesToInsert.length}`);
+    console.log(
+      `Mode: ${isDryRun ? 'DRY RUN (no DB writes)' : forceReplace ? 'FORCE REPLACE' : allowOverwrite ? 'OVERWRITE MATCHED' : 'SAFE ADDITIVE (preserves admin edits)'}`,
+    );
 
-    // 2. Insert all 512 parsed services in chunks
-    const CHUNK_SIZE = 50;
-    let insertedTotal = 0;
-    for (let i = 0; i < allServicesToInsert.length; i += CHUNK_SIZE) {
-      const chunk = allServicesToInsert.slice(i, i + CHUNK_SIZE);
-      await prisma.service.createMany({
-        data: chunk,
+    if (forceReplace && !isDryRun) {
+      const deletedPlaceholders = await prisma.service.deleteMany({
+        where: {
+          categoryId: rootCategory.id,
+          subCategoryId: { in: targetedSubCategoryIds },
+        },
       });
-      insertedTotal += chunk.length;
-      console.log(`  Inserted chunk: ${insertedTotal} / ${allServicesToInsert.length}`);
+      console.log(`✓ Removed ${deletedPlaceholders.count} services (--force-replace).`);
     }
 
-    console.log(`✓ Successfully inserted ${insertedTotal} services into Service table!`);
+    let created = 0;
+    let updated = 0;
+    let preserved = 0;
+    for (const row of allServicesToInsert) {
+      const existing = forceReplace
+        ? null
+        : await prisma.service.findFirst({
+            where: {
+              categoryId: rootCategory.id,
+              subCategoryId: row.subCategoryId,
+              title: { equals: row.title, mode: 'insensitive' },
+            },
+          });
 
-    // 3. Update cleaning_catalog_seed.json
-    const seedJsonPath = path.join(__dirname, '../data/cleaning_catalog_seed.json');
-    if (fs.existsSync(seedJsonPath)) {
-      const currentSeed = JSON.parse(fs.readFileSync(seedJsonPath, 'utf-8'));
-      // Keep services for subcategories that were NOT in CSV
-      const preservedServices = (currentSeed.services || []).filter(
-        (s: any) => !targetedSubCategoryIds.includes(s.subCategoryId)
-      );
-      const updatedServices = [...preservedServices, ...allServicesToInsert];
-      currentSeed.services = updatedServices;
-      fs.writeFileSync(seedJsonPath, JSON.stringify(currentSeed, null, 2), 'utf-8');
-      console.log(`✓ Updated ${seedJsonPath} with ${updatedServices.length} total services.`);
-    }
-
-    // 4. Invalidate Redis Caches
-    if (redis) {
-      console.log('Flushing Redis catalog caches...');
-      try {
-        const keys = await redis.keys('catalog:*');
-        if (keys.length > 0) {
-          await redis.del(...keys);
-          console.log(`✓ Flushed ${keys.length} catalog keys from Redis.`);
+      if (!existing) {
+        created++;
+        if (!isDryRun) {
+          await prisma.service.create({ data: row });
         }
-        await redis.del('service:stats:*');
+      } else if (allowOverwrite) {
+        updated++;
+        if (!isDryRun) {
+          await prisma.service.update({
+            where: { id: existing.id },
+            data: {
+              description: row.description,
+              price: row.price,
+              discountPrice: row.discountPrice,
+              duration: row.duration,
+              features: row.features,
+              isActive: row.isActive,
+              isPopular: row.isPopular,
+              tag: row.tag,
+              version: { increment: 1 },
+            },
+          });
+        }
+      } else {
+        preserved++;
+      }
+    }
+
+    console.log(`Summary: create=${created}, update=${updated}, preserved=${preserved}`);
+
+    // 4. Bump catalog revision when mutations occurred
+    if (redis && !isDryRun && created + updated > 0) {
+      console.log('Bumping catalog revision...');
+      try {
+        await redis.incr('catalog:rev');
+        await redis.del('catalog:home_v3', 'catalog:home_v4', 'catalog:unified_v3', 'catalog:unified_v4');
       } catch (err: any) {
         console.warn('! Redis flush warning:', err.message);
       }

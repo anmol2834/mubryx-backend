@@ -122,101 +122,135 @@ async function run() {
 
     console.log(`Loaded ${subcategories.length} subcategories and ${services.length} services.`);
 
-    // 3. Clean up legacy unreferenced placeholder services under Cleaning Services (where subCategoryId is null)
-    const deletedPlaceholders = await prisma.service.deleteMany({
+    const isDryRun = process.argv.includes('--dry-run');
+    const allowOverwrite = process.argv.includes('--overwrite');
+    console.log(
+      `Mode: ${isDryRun ? 'DRY RUN (no DB writes)' : allowOverwrite ? 'EXPLICIT OVERWRITE' : 'SAFE ADDITIVE (preserves admin edits)'}`,
+    );
+
+    // 3. Do NOT delete existing services automatically; count placeholders only for reporting
+    const placeholderCount = await prisma.service.count({
       where: {
         categoryId: cleaningCategory.id,
         subCategoryId: null,
       },
     });
-    console.log(`Deleted ${deletedPlaceholders.count} legacy placeholder services.`);
+    if (placeholderCount > 0) {
+      console.log(`Found ${placeholderCount} uncategorized services under Cleaning (preserved; pass --overwrite only if intentional).`);
+    }
 
-    // 4. Upsert Subcategories
-    console.log('Upserting Subcategories...');
+    // 4. Safe additive sync for Subcategories (preserves admin edits unless --overwrite is explicitly set)
+    let subCreated = 0;
+    let subSkipped = 0;
+    let subOverwritten = 0;
     for (const sc of subcategories) {
-      await prisma.subCategory.upsert({
-        where: { slug: sc.slug },
-        create: {
-          id: sc.id,
-          categoryId: cleaningCategory.id,
-          name: sc.name,
-          slug: sc.slug,
-          description: sc.description,
-          image: sc.image,
-          vertical: sc.vertical,
-          displayOrder: sc.displayOrder,
-          isActive: sc.isActive,
-          pricingSource: sc.pricingSource,
-          notes: sc.notes,
-          metadata: sc.metadata,
-        },
-        update: {
-          name: sc.name,
-          description: sc.description,
-          image: sc.image,
-          vertical: sc.vertical,
-          displayOrder: sc.displayOrder,
-          isActive: sc.isActive,
-          pricingSource: sc.pricingSource,
-          notes: sc.notes,
-          metadata: sc.metadata,
-        },
-      });
-    }
-    console.log(`Successfully upserted ${subcategories.length} subcategories.`);
-
-    // 5. Upsert Services
-    console.log('Upserting Starter Services...');
-    for (const svc of services) {
-      await prisma.service.upsert({
-        where: { id: svc.id },
-        create: {
-          id: svc.id,
-          categoryId: cleaningCategory.id,
-          subCategoryId: svc.subCategoryId,
-          title: svc.title,
-          description: svc.description,
-          price: svc.price,
-          discountPrice: svc.discountPrice,
-          rating: svc.rating,
-          reviewCount: svc.reviewCount,
-          duration: svc.duration,
-          image: svc.image,
-          features: svc.features,
-          isActive: svc.isActive,
-          isPopular: svc.isPopular,
-          tag: svc.tag,
-        },
-        update: {
-          categoryId: cleaningCategory.id,
-          subCategoryId: svc.subCategoryId,
-          title: svc.title,
-          description: svc.description,
-          price: svc.price,
-          discountPrice: svc.discountPrice,
-          rating: svc.rating,
-          reviewCount: svc.reviewCount,
-          duration: svc.duration,
-          image: svc.image,
-          features: svc.features,
-          isActive: svc.isActive,
-          isPopular: svc.isPopular,
-          tag: svc.tag,
-        },
-      });
-    }
-    console.log(`Successfully upserted ${services.length} services.`);
-
-    // 6. Invalidate Redis Caches
-    if (redis) {
-      console.log('Invalidating Redis catalog caches...');
-      try {
-        await redis.del('catalog:home_v2', 'catalog:unified_v2');
-        const keys = await redis.keys('catalog:*');
-        if (keys.length > 0) {
-          await redis.del(...keys);
-          console.log(`Flushed ${keys.length} catalog keys from Redis.`);
+      const existing = await prisma.subCategory.findUnique({ where: { slug: sc.slug } });
+      if (!existing) {
+        subCreated++;
+        if (!isDryRun) {
+          await prisma.subCategory.create({
+            data: {
+              id: sc.id,
+              categoryId: cleaningCategory.id,
+              name: sc.name,
+              slug: sc.slug,
+              description: sc.description,
+              image: sc.image,
+              vertical: sc.vertical,
+              displayOrder: sc.displayOrder,
+              isActive: sc.isActive,
+              pricingSource: sc.pricingSource,
+              notes: sc.notes,
+              metadata: sc.metadata,
+            },
+          });
         }
+      } else if (allowOverwrite) {
+        subOverwritten++;
+        if (!isDryRun) {
+          await prisma.subCategory.update({
+            where: { id: existing.id },
+            data: {
+              name: sc.name,
+              description: sc.description,
+              image: existing.imageKey ? existing.image : sc.image,
+              vertical: sc.vertical,
+              displayOrder: sc.displayOrder,
+              isActive: sc.isActive,
+              pricingSource: sc.pricingSource,
+              notes: sc.notes,
+              metadata: { ...((existing.metadata as Record<string, any>) || {}), ...(sc.metadata || {}) },
+              version: { increment: 1 },
+            },
+          });
+        }
+      } else {
+        subSkipped++;
+      }
+    }
+    console.log(`Subcategories summary: create=${subCreated}, overwrite=${subOverwritten}, preserved=${subSkipped}`);
+
+    // 5. Safe additive sync for Services (preserves admin prices, descriptions, images, ratings, status)
+    let svcCreated = 0;
+    let svcSkipped = 0;
+    let svcOverwritten = 0;
+    for (const svc of services) {
+      const existing = await prisma.service.findUnique({ where: { id: svc.id } });
+      if (!existing) {
+        svcCreated++;
+        if (!isDryRun) {
+          await prisma.service.create({
+            data: {
+              id: svc.id,
+              categoryId: cleaningCategory.id,
+              subCategoryId: svc.subCategoryId,
+              title: svc.title,
+              description: svc.description,
+              price: svc.price,
+              discountPrice: svc.discountPrice,
+              rating: svc.rating,
+              reviewCount: svc.reviewCount,
+              duration: svc.duration,
+              image: svc.image,
+              features: svc.features,
+              isActive: svc.isActive,
+              isPopular: svc.isPopular,
+              tag: svc.tag,
+            },
+          });
+        }
+      } else if (allowOverwrite) {
+        svcOverwritten++;
+        if (!isDryRun) {
+          await prisma.service.update({
+            where: { id: svc.id },
+            data: {
+              title: svc.title,
+              description: svc.description,
+              price: svc.price,
+              discountPrice: svc.discountPrice,
+              duration: svc.duration,
+              image: existing.imageKey ? existing.image : svc.image,
+              features: svc.features,
+              isActive: svc.isActive,
+              isPopular: svc.isPopular,
+              tag: svc.tag,
+              version: { increment: 1 },
+            },
+          });
+        }
+      } else {
+        svcSkipped++;
+      }
+    }
+    console.log(`Services summary: create=${svcCreated}, overwrite=${svcOverwritten}, preserved=${svcSkipped}`);
+
+    // 6. Bump catalog revision & clear Redis caches when mutations occurred
+    if (redis && !isDryRun && (subCreated + subOverwritten + svcCreated + svcOverwritten > 0)) {
+      console.log('Bumping catalog revision and invalidating Redis caches...');
+      try {
+        await redis.incr('catalog:rev');
+        await redis.del('catalog:home_v2', 'catalog:home_v3', 'catalog:home_v4', 'catalog:unified_v2', 'catalog:unified_v3', 'catalog:unified_v4');
       } catch (err: any) {
         console.warn('Failed to clear Redis keys:', err.message);
       }

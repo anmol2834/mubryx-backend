@@ -61,6 +61,19 @@ export class CreateBookingDto {
   idempotencyKey!: string;
 
   /**
+   * Optional: customer's verified checkout subtotal / total shown in UI.
+   * When provided and differing from live server-computed pricing, the server
+   * returns HTTP 409 (BOOKING_PRICE_CHANGED) so the customer confirms before booking.
+   */
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsOptional()
+  expectedSubtotal?: number;
+
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsOptional()
+  expectedTotalAmount?: number;
+
+  /**
    * Optional: customer's current GPS device location.
    * SEPARATE from the service address — used for future ETA / matching.
    */

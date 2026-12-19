@@ -67,7 +67,32 @@ export class AdminServicesQueryDto extends AdminPaginationQueryDto {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()
+  parentId?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
   isActive?: string;
+
+  @ApiProperty({ required: false, enum: ['all', 'live', 'paused', 'blocked'] })
+  @IsOptional()
+  @IsString()
+  availability?: 'all' | 'live' | 'paused' | 'blocked';
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  isPopular?: string;
+
+  @ApiProperty({ required: false, enum: ['updatedAt', 'price', 'title', 'createdAt'] })
+  @IsOptional()
+  @IsString()
+  sortBy?: 'updatedAt' | 'price' | 'title' | 'createdAt';
+
+  @ApiProperty({ required: false, enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsString()
+  sortOrder?: 'asc' | 'desc';
 }
 
 export class AdminDocumentsQueryDto extends AdminPaginationQueryDto {

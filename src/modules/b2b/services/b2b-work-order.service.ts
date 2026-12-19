@@ -409,7 +409,17 @@ export class B2bWorkOrderService {
           Category: {
             slug: { in: [...B2B_CATALOG_CATEGORY_SLUGS] },
             isActive: true,
+            OR: [{ parentId: null }, { parent: { isActive: true } }],
           },
+          OR: [
+            { subCategoryId: null },
+            {
+              subCategory: {
+                isActive: true,
+                OR: [{ parentId: null }, { parent: { isActive: true } }],
+              },
+            },
+          ],
         },
         select: {
           id: true,

@@ -59,13 +59,12 @@ let vrvSub: string;
 const svc: Record<string, string> = {};
 
 async function usageCounts() {
-  const [bsp, b2b, inv, invTx] = await Promise.all([
+  const [bsp, b2b, inv] = await Promise.all([
     prisma.bookingSparePart.count(),
     prisma.b2bJobPart.count(),
     prisma.booking.count({ where: { invoiceNumber: { not: null } } }),
-    prisma.inventoryTransaction.count(),
   ]);
-  return { bsp, b2b, inv, invTx };
+  return { bsp, b2b, inv };
 }
 
 /** All pages of a catalogue search. */

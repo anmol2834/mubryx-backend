@@ -28,6 +28,11 @@ import { join } from 'path';
 import { InvoiceService } from './invoice.service';
 import { extractCityFromAddress } from '../../common/utils/geo.util';
 import { calculateHaversineDistanceKm } from '../../common/utils/distance.util';
+import {
+  effectiveUnitPrice,
+  isServiceDirectlyAvailable,
+  roundCurrency,
+} from '../catalog/catalog-availability.util';
 
 // ─── Status Machine ───────────────────────────────────────────────────────────
 
@@ -396,74 +401,7 @@ export class BookingService {
       }
     }
 
-    // ── 4. Load & validate active cart ────────────────────────────────────────
-    const cart = await this.prisma.cart.findFirst({
-      where: { customerId, status: 'ACTIVE' },
-      include: {
-        items: {
-          include: {
-            service: {
-              include: { Category: true },
-            },
-          },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-    });
-
-    if (!cart || cart.items.length === 0) {
-      // Check if an existing booking was created by a parallel request with the same idempotencyKey
-      const retryExisting = await this.prisma.booking.findUnique({
-        where: { idempotencyKey: dto.idempotencyKey },
-        include: { items: true },
-      });
-      if (retryExisting && retryExisting.customerId === customerId) {
-        this.logger.warn(
-          `[createBooking] Concurrent idempotency retry detected on empty cart. Returning existing booking ${retryExisting.bookingNumber}`,
-        );
-        const formatted = await formatBookingResponse(retryExisting, this.storageProvider);
-        return { alreadyCreated: true, ...formatted };
-      }
-
-      throw new BadRequestException({
-        message: 'Your cart is empty. Please add services before booking.',
-        errorCode: 'BOOKING_CART_EMPTY',
-      });
-    }
-
-    // ── 5. Validate all services are active ───────────────────────────────────
-    const unavailableServices = cart.items.filter(
-      (i) => !i.service || !i.service.isActive,
-    );
-
-    if (unavailableServices.length > 0) {
-      const names = unavailableServices
-        .map((i) => i.service?.title ?? i.serviceId)
-        .join(', ');
-      throw new BadRequestException({
-        message: `The following services are no longer available: ${names}. Please remove them from your cart.`,
-        errorCode: 'BOOKING_SERVICE_UNAVAILABLE',
-      });
-    }
-
-    // ── 6. Server-authoritative pricing ───────────────────────────────────────
-    const pricedItems = cart.items.map((item) => {
-      const unitPrice = item.service.discountPrice ?? item.service.price;
-      return {
-        serviceId: item.serviceId,
-        serviceTitleSnapshot: item.service.title,
-        categoryNameSnapshot: item.service.Category?.name ?? null,
-        durationSnapshot: item.service.duration ?? null,
-        quantity: item.quantity,
-        unitPrice,
-        discount: 0,
-        lineTotal: unitPrice * item.quantity,
-      };
-    });
-
-    const pricing = calculatePricing(pricedItems);
-
-    // ── 7. Generate unique booking number (retry on collision) ─────────────────
+    // ── 4-6. Generate candidate booking number & resolve coordinates ─────────
     let bookingNumber = generateBookingNumber();
     let attempts = 0;
 
@@ -475,10 +413,6 @@ export class BookingService {
       bookingNumber = generateBookingNumber();
       attempts++;
     }
-
-    this.logger.log(
-      `[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Total=₹${pricing.totalAmount}`,
-    );
 
     // Auto-heal missing or cross-city mismatched service coordinates from PostalDirectory or CityDirectory
     let serviceLat = address.latitude ?? null;
@@ -537,11 +471,128 @@ export class BookingService {
         .catch(() => {});
     }
 
-    // ── 8. Transactional booking creation ─────────────────────────────────────
+    // ── 7. Transactional cart revalidation, pricing & booking creation ───────
+    // Reading cart, validating effective availability, and computing authoritative
+    // prices INSIDE the transaction prevents races with concurrent admin edits.
     let newBooking: any;
 
     try {
-      newBooking = await this.prisma.$transaction(async (tx) => {
+      const txResult = await this.prisma.$transaction(async (tx) => {
+        const cart = await tx.cart.findFirst({
+          where: { customerId, status: 'ACTIVE' },
+          include: {
+            items: {
+              include: {
+                service: {
+                  include: {
+                    Category: {
+                      select: {
+                        id: true,
+                        name: true,
+                        isActive: true,
+                        parent: { select: { id: true, isActive: true } },
+                      },
+                    },
+                    subCategory: {
+                      select: {
+                        id: true,
+                        isActive: true,
+                        parent: { select: { id: true, isActive: true } },
+                      },
+                    },
+                    parent: {
+                      select: { id: true, isActive: true },
+                    },
+                  },
+                },
+              },
+              orderBy: { createdAt: 'asc' },
+            },
+          },
+        });
+
+        if (!cart || cart.items.length === 0) {
+          const retryExisting = await tx.booking.findUnique({
+            where: { idempotencyKey: dto.idempotencyKey },
+            include: { items: true },
+          });
+          if (retryExisting && retryExisting.customerId === customerId) {
+            return { alreadyCreated: true as const, booking: retryExisting };
+          }
+          throw new BadRequestException({
+            message: 'Your cart is empty. Please add services before booking.',
+            errorCode: 'BOOKING_CART_EMPTY',
+          });
+        }
+
+        const unavailableServices = cart.items.filter(
+          (i) => !isServiceDirectlyAvailable(i.service),
+        );
+        if (unavailableServices.length > 0) {
+          const names = unavailableServices
+            .map((i) => i.service?.title ?? i.serviceId)
+            .join(', ');
+          throw new BadRequestException({
+            message: `The following services are no longer available: ${names}. Please remove them from your cart.`,
+            errorCode: 'BOOKING_SERVICE_UNAVAILABLE',
+          });
+        }
+
+        const priceChanges: Array<{
+          serviceId: string;
+          title: string;
+          previousUnitPrice: number;
+          currentUnitPrice: number;
+        }> = [];
+
+        const pricedItems = cart.items.map((item) => {
+          const unitPrice = effectiveUnitPrice(item.service.price, item.service.discountPrice);
+          const storedPrice = roundCurrency(item.unitPrice ?? unitPrice);
+          if (Math.abs(storedPrice - unitPrice) > 0.005) {
+            priceChanges.push({
+              serviceId: item.serviceId,
+              title: item.service.title,
+              previousUnitPrice: storedPrice,
+              currentUnitPrice: unitPrice,
+            });
+          }
+          return {
+            serviceId: item.serviceId,
+            serviceTitleSnapshot: item.service.title,
+            categoryNameSnapshot: item.service.Category?.name ?? null,
+            categoryIdSnapshot: item.service.categoryId,
+            subCategoryIdSnapshot: item.service.subCategoryId ?? null,
+            durationSnapshot: item.service.duration ?? null,
+            quantity: item.quantity,
+            unitPrice,
+            discount: 0,
+            lineTotal: roundCurrency(unitPrice * item.quantity),
+          };
+        });
+
+        const pricing = calculatePricing(pricedItems);
+
+        if (
+          (dto.expectedSubtotal !== undefined &&
+            Math.abs(dto.expectedSubtotal - pricing.subtotal) > 0.01) ||
+          (dto.expectedTotalAmount !== undefined &&
+            Math.abs(dto.expectedTotalAmount - pricing.totalAmount) > 0.01)
+        ) {
+          throw new ConflictException({
+            message: 'Service prices were updated since you reviewed your cart. Please confirm the updated total before booking.',
+            errorCode: 'BOOKING_PRICE_CHANGED',
+            priceChanged: true,
+            previousTotal: dto.expectedTotalAmount ?? dto.expectedSubtotal ?? null,
+            currentSubtotal: pricing.subtotal,
+            currentTotal: pricing.totalAmount,
+            changes: priceChanges,
+          });
+        }
+
+        this.logger.log(
+          `[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Total=₹${pricing.totalAmount}`,
+        );
+
         // a. Create booking
         const booking = await tx.booking.create({
           data: {
@@ -598,7 +649,7 @@ export class BookingService {
           include: { items: true },
         });
 
-        // b. Create booking items (price snapshot)
+        // b. Create booking items (immutable price & classification snapshots)
         await tx.bookingItem.createMany({
           data: pricedItems.map((item) => ({
             bookingId: booking.id,
@@ -636,8 +687,17 @@ export class BookingService {
           include: { items: true },
         });
 
-        return fullBookingTx;
+        return { alreadyCreated: false as const, booking: fullBookingTx };
       }, { timeout: 15000 });
+
+      if (txResult.alreadyCreated) {
+        this.logger.warn(
+          `[createBooking] Concurrent idempotency retry detected on empty cart. Returning existing booking ${txResult.booking.bookingNumber}`,
+        );
+        const formatted = await formatBookingResponse(txResult.booking, this.storageProvider);
+        return { alreadyCreated: true, ...formatted };
+      }
+      newBooking = txResult.booking;
     } catch (err: any) {
       this.logger.error(
         `[createBooking] Transaction failed for customer=${customerId}: ${err?.message}`,

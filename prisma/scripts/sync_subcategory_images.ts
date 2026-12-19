@@ -154,11 +154,23 @@ async function syncSubcategoryImages() {
     });
     console.log(`✓ Found ${subCategories.length} subcategories under Cleaning Services.`);
 
+    const isDryRun = process.argv.includes('--dry-run');
+    const allowOverwrite = process.argv.includes('--overwrite');
+    console.log(
+      `Mode: ${isDryRun ? 'DRY RUN' : allowOverwrite ? 'OVERWRITE' : 'SAFE (only fills missing images; preserves admin uploads)'}`,
+    );
+
     let updatedCount = 0;
+    let skippedCount = 0;
     for (const sc of subCategories) {
       const mapping = SUBCATEGORY_IMAGE_MAPPING[sc.slug];
       if (!mapping) {
         console.warn(`! No image mapping found for slug: ${sc.slug}`);
+        continue;
+      }
+
+      if (!allowOverwrite && (sc.imageKey || (sc.image && sc.image.trim().length > 0))) {
+        skippedCount++;
         continue;
       }
 
@@ -169,31 +181,29 @@ async function syncSubcategoryImages() {
         imageFile: mapping.imageFile,
       };
 
-      await prisma.subCategory.update({
-        where: { id: sc.id },
-        data: {
-          image: mapping.image,
-          metadata: updatedMeta,
-        },
-      });
+      if (!isDryRun) {
+        await prisma.subCategory.update({
+          where: { id: sc.id },
+          data: {
+            image: mapping.image,
+            metadata: updatedMeta,
+            version: { increment: 1 },
+          },
+        });
+      }
 
       console.log(`✓ [${sc.slug}] -> Image: ${mapping.image} | ImageSlug: ${mapping.imageSlug}`);
       updatedCount++;
     }
 
-    console.log(`✓ Successfully updated ${updatedCount} subcategories with WebP/JPG images & metadata.`);
+    console.log(`✓ Summary: updated=${updatedCount}, preserved=${skippedCount}`);
 
-    // Invalidate Redis caches
-    if (redis) {
-      console.log('Flushing catalog cache keys from Redis...');
+    // Bump catalog revision
+    if (redis && !isDryRun && updatedCount > 0) {
+      console.log('Bumping catalog revision in Redis...');
       try {
-        const catalogKeys = await redis.keys('catalog:*');
-        if (catalogKeys.length > 0) {
-          await redis.del(...catalogKeys);
-          console.log(`✓ Flushed ${catalogKeys.length} catalog keys from Redis.`);
-        } else {
-          console.log('✓ No catalog:* keys found in Redis.');
-        }
+        await redis.incr('catalog:rev');
+        await redis.del('catalog:home_v3', 'catalog:home_v4', 'catalog:unified_v3', 'catalog:unified_v4');
       } catch (err: any) {
         console.warn('! Redis key flush error:', err.message);
       }

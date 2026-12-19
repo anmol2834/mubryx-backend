@@ -784,7 +784,11 @@ export class B2bBillingService {
     const priceByService = new Map(
       services.map((s) => [
         s.id,
-        Math.round(((s.discountPrice ?? s.price) || 0) * 100),
+        Math.round(
+          (s.discountPrice !== null && s.discountPrice !== undefined
+            ? s.discountPrice
+            : s.price) * 100,
+        ),
       ]),
     );
 
@@ -917,7 +921,11 @@ export class B2bBillingService {
     });
 
     const catalogPricePaise = serviceCatalog
-      ? Math.round(((serviceCatalog.discountPrice ?? serviceCatalog.price) || 0) * 100)
+      ? Math.round(
+          (serviceCatalog.discountPrice !== null && serviceCatalog.discountPrice !== undefined
+            ? serviceCatalog.discountPrice
+            : serviceCatalog.price) * 100,
+        )
       : 0;
 
     const isInterState = defaultIsInterState(wo.branchState);

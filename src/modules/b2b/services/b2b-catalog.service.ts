@@ -55,8 +55,10 @@ export interface B2bCatalogService {
 const MAX_LIMIT = 30;
 const DEFAULT_LIMIT = 12;
 
-/** Only top-level, live services are orderable. */
-const LIVE_SERVICE = { isActive: true, parentId: null } as const;
+import { buildEffectiveServiceWhere } from '../../catalog/catalog-availability.util';
+
+/** Only top-level, effectively available services are orderable. */
+const LIVE_SERVICE = { ...buildEffectiveServiceWhere(), parentId: null } as const;
 
 function encodeCursor(v: { t: string; id: string }): string {
   return Buffer.from(JSON.stringify(v)).toString('base64url');

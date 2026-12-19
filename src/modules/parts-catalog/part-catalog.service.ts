@@ -121,10 +121,15 @@ export class PartCatalogService implements OnModuleInit {
     );
   }
 
-  /** Scope of a job from its service (B2B may pass a category slug snapshot as fallback). */
+  /** Scope of a job from its service (B2B/retail may pass snapshotted category/subcategory IDs). */
   async scopeForService(
     serviceId: string | null | undefined,
-    fallback: { categorySlug?: string | null; title?: string | null } = {},
+    fallback: {
+      categoryId?: string | null;
+      subCategoryId?: string | null;
+      categorySlug?: string | null;
+      title?: string | null;
+    } = {},
   ): Promise<PartScope> {
     const service = serviceId
       ? await this.prisma.service.findUnique({
@@ -136,7 +141,7 @@ export class PartCatalogService implements OnModuleInit {
           },
         })
       : null;
-    let categoryId = service?.categoryId ?? null;
+    let categoryId = fallback.categoryId ?? service?.categoryId ?? null;
     if (!categoryId && fallback.categorySlug) {
       const c = await this.prisma.category.findUnique({ where: { slug: fallback.categorySlug }, select: { id: true } });
       categoryId = c?.id ?? null;
@@ -167,7 +172,12 @@ export class PartCatalogService implements OnModuleInit {
       chain.push(c);
       next = c.parentId;
     }
-    const sub = service?.subCategory;
+    const sub = fallback.subCategoryId
+      ? await this.prisma.subCategory.findUnique({
+          where: { id: fallback.subCategoryId },
+          select: { id: true, name: true, categoryId: true },
+        })
+      : service?.subCategory;
     const subOk = sub && chain.some((c) => c.id === sub.categoryId);
     // An empty catalogue would look like "no parts for this service": say what is wrong instead.
     const loaded = chain.length > 0 && (await this.catalogueLoaded());

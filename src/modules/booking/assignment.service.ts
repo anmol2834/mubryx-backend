@@ -131,7 +131,7 @@ export class AssignmentService {
       if (openItem) {
         // Self-heal a missing offer ONLY for an approved, online technician
         // with a matching category skill and fresh GPS fix inside 25 km.
-        const openCategoryId = openItem.service?.categoryId ?? null;
+        const openCategoryId = openItem.categoryIdSnapshot ?? openItem.service?.categoryId ?? null;
         const openParentCategoryId = openItem.service?.Category?.parentId ?? null;
         const openCategorySlug = openItem.service?.Category?.slug ?? null;
         if (
@@ -283,7 +283,7 @@ export class AssignmentService {
 
           // Enforce current skill match even if a stale dispatch existed prior
           // to a skill removal from the technician's profile.
-          const itemCategoryId = (item as any).service?.categoryId ?? null;
+          const itemCategoryId = (item as any).categoryIdSnapshot ?? (item as any).service?.categoryId ?? null;
           const itemParentCategoryId = (item as any).service?.Category?.parentId ?? null;
           const itemCategorySlug = (item as any).service?.Category?.slug ?? null;
           if (

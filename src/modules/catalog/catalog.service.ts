@@ -1,156 +1,145 @@
 import { Injectable, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../infrastructure/redis/redis.service';
-import { RedisKeys, RedisTTL } from '../../infrastructure/redis/redis.keys';
+import {
+  buildEffectiveServiceWhere,
+  computeServiceEffectiveAvailability,
+  HierarchyNode,
+  resolveChainActive,
+} from './catalog-availability.util';
+import {
+  CATALOG_L1_TTL_MS,
+  CATALOG_REDIS_TTL_SECONDS,
+  CATALOG_STATS_REDIS_TTL_SECONDS,
+  CatalogCacheService,
+} from './catalog-cache.service';
 
 @Injectable()
 export class CatalogService implements OnApplicationBootstrap {
-  private homeCatalogL1: { data: any; expiresAt: number } | null = null;
-  private catalogL1: { data: any; expiresAt: number } | null = null;
-  private categoriesL1 = new Map<string, { data: any; expiresAt: number }>();
-  private servicesL1 = new Map<string, { data: any; expiresAt: number }>();
-  private serviceByIdL1 = new Map<string, { data: any; expiresAt: number }>();
+  private homeCatalogL1: { data: any; rev: number; expiresAt: number } | null = null;
+  private catalogL1: { data: any; rev: number; expiresAt: number } | null = null;
+  private categoriesL1 = new Map<string, { data: any; rev: number; expiresAt: number }>();
+  private servicesL1 = new Map<string, { data: any; rev: number; expiresAt: number }>();
+  private serviceByIdL1 = new Map<string, { data: any; rev: number; expiresAt: number }>();
   private serviceStatsL1 = new Map<string, { data: any; expiresAt: number }>();
-  private subcategoriesL1 = new Map<string, { data: any; expiresAt: number }>();
-  private subCategoryByIdOrSlugL1 = new Map<string, { data: any; expiresAt: number }>();
-  private categorySlugMap = new Map<string, string>();
-  private subCategorySlugMap = new Map<string, string>();
+  private subcategoriesL1 = new Map<string, { data: any; rev: number; expiresAt: number }>();
+  private subCategoryByIdOrSlugL1 = new Map<string, { data: any; rev: number; expiresAt: number }>();
+  private categorySlugMap = new Map<string, { id: string; rev: number; expiresAt: number }>();
+  private subCategorySlugMap = new Map<string, { id: string; rev: number; expiresAt: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
-  ) {}
+    private readonly catalogCache: CatalogCacheService,
+  ) {
+    this.catalogCache.onInvalidation(() => {
+      this.clearL1Cache();
+    });
+  }
 
   async onApplicationBootstrap() {
-    // Non-blocking asynchronous cache warming for all categories and catalog
+    // Non-blocking warm-up for home & unified catalog only (lightweight)
     setTimeout(async () => {
       try {
         await this.getHomeCatalog();
         await this.getCatalog();
-        const topCategories = [
-          'ac-repair',
-          'water-purifier',
-          'geyser-repair',
-          'washing-machine',
-          'refrigerator',
-          'microwave',
-          'tv-repair',
-          'electrician',
-          'plumbing',
-          'air-cooler',
-          'water-dispenser',
-          'cleaning-services',
-        ];
-        for (const slug of topCategories) {
-          await this.getSubCategories({ categoryId: slug });
-          await this.getServices({ categorySlug: slug, limit: 50 });
-        }
-
-        // Pre-warm all 18 primary cleaning subcategories for instant 0ms responses
-        const cleaningSubCategories = [
-          'full-home-cleaning',
-          'sofa-cleaning',
-          'bathroom-cleaning',
-          'kitchen-cleaning',
-          'bedroom-cleaning',
-          'living-room-cleaning',
-          'window-glass-cleaning',
-          'curtain-cleaning',
-          'furniture-cleaning',
-          'floor-tile-cleaning',
-          'balcony-outdoor-cleaning',
-          'water-tank-cleaning',
-          'commercial-cleaning',
-          'office-cleaning',
-          'retail-showroom-cleaning',
-          'restaurant-cafe-cleaning',
-          'industrial-warehouse-cleaning',
-          'event-venue-cleaning',
-        ];
-        for (const subSlug of cleaningSubCategories) {
-          await this.getServices({ categorySlug: 'cleaning-services', subCategorySlug: subSlug, limit: 50 });
-        }
       } catch {
         // Non-blocking warm-up errors ignored
       }
     }, 1000);
   }
 
-  /**
-   * Fast resolution of category slug or ID to exact primary key ID using L1 + Redis
-   */
-  private async resolveCategorySlugOrId(slugOrId: string): Promise<string | null> {
-    const cached = this.categorySlugMap.get(slugOrId);
-    if (cached) return cached;
+  public clearL1Cache(): void {
+    this.homeCatalogL1 = null;
+    this.catalogL1 = null;
+    this.categoriesL1.clear();
+    this.servicesL1.clear();
+    this.serviceByIdL1.clear();
+    this.serviceStatsL1.clear();
+    this.subcategoriesL1.clear();
+    this.subCategoryByIdOrSlugL1.clear();
+    this.categorySlugMap.clear();
+    this.subCategorySlugMap.clear();
+  }
 
-    const redisKey = `slug:cat:${slugOrId}`;
+  private async resolveCategorySlugOrId(slugOrId: string, rev: number): Promise<string | null> {
+    const now = Date.now();
+    const cached = this.categorySlugMap.get(slugOrId);
+    if (cached && cached.rev === rev && cached.expiresAt > now) return cached.id;
+
+    const redisKey = this.catalogCache.versionedKey(`slug:cat:${slugOrId}`, rev);
     try {
       const fromRedis = await this.redis.get(redisKey);
       if (fromRedis) {
-        this.categorySlugMap.set(slugOrId, fromRedis);
+        this.categorySlugMap.set(slugOrId, { id: fromRedis, rev, expiresAt: now + CATALOG_L1_TTL_MS });
         return fromRedis;
       }
     } catch {}
 
     const cat = await this.prisma.category.findFirst({
-      where: {
-        OR: [{ id: slugOrId }, { slug: slugOrId }],
-      },
+      where: { OR: [{ id: slugOrId }, { slug: slugOrId }] },
       select: { id: true, slug: true },
     });
 
     if (cat) {
-      this.categorySlugMap.set(cat.id, cat.id);
-      this.categorySlugMap.set(cat.slug, cat.id);
-      this.redis.set(`slug:cat:${cat.id}`, cat.id, 86400).catch(() => {});
-      this.redis.set(`slug:cat:${cat.slug}`, cat.id, 86400).catch(() => {});
+      this.categorySlugMap.set(cat.id, { id: cat.id, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+      this.categorySlugMap.set(cat.slug, { id: cat.id, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+      this.catalogCache.setIfCurrent(`slug:cat:${cat.id}`, rev, cat.id, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
+      this.catalogCache.setIfCurrent(`slug:cat:${cat.slug}`, rev, cat.id, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
       return cat.id;
     }
     return null;
   }
 
-  /**
-   * Fast resolution of subcategory slug or ID to exact primary key ID using L1 + Redis
-   */
-  private async resolveSubCategorySlugOrId(slugOrId: string): Promise<string | null> {
+  private async resolveSubCategorySlugOrId(slugOrId: string, rev: number): Promise<string | null> {
+    const now = Date.now();
     const cached = this.subCategorySlugMap.get(slugOrId);
-    if (cached) return cached;
+    if (cached && cached.rev === rev && cached.expiresAt > now) return cached.id;
 
-    const redisKey = `slug:subcat:${slugOrId}`;
+    const redisKey = this.catalogCache.versionedKey(`slug:subcat:${slugOrId}`, rev);
     try {
       const fromRedis = await this.redis.get(redisKey);
       if (fromRedis) {
-        this.subCategorySlugMap.set(slugOrId, fromRedis);
+        this.subCategorySlugMap.set(slugOrId, { id: fromRedis, rev, expiresAt: now + CATALOG_L1_TTL_MS });
         return fromRedis;
       }
     } catch {}
 
     const sub = await this.prisma.subCategory.findFirst({
-      where: {
-        OR: [{ id: slugOrId }, { slug: slugOrId }],
-      },
+      where: { OR: [{ id: slugOrId }, { slug: slugOrId }] },
       select: { id: true, slug: true },
     });
 
     if (sub) {
-      this.subCategorySlugMap.set(sub.id, sub.id);
-      this.subCategorySlugMap.set(sub.slug, sub.id);
-      this.redis.set(`slug:subcat:${sub.id}`, sub.id, 86400).catch(() => {});
-      this.redis.set(`slug:subcat:${sub.slug}`, sub.id, 86400).catch(() => {});
+      this.subCategorySlugMap.set(sub.id, { id: sub.id, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+      this.subCategorySlugMap.set(sub.slug, { id: sub.id, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+      this.catalogCache.setIfCurrent(`slug:subcat:${sub.id}`, rev, sub.id, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
+      this.catalogCache.setIfCurrent(`slug:subcat:${sub.slug}`, rev, sub.id, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
       return sub.id;
     }
     return null;
   }
 
-  /**
-   * Helper to attach dynamic real-time review statistics (averageRating, reviewCount, hasReviews)
-   * to one or more services, with 10-minute Redis caching.
-   */
-  /**
-   * Helper to attach dynamic real-time review statistics (averageRating, reviewCount, hasReviews)
-   * to one or more services, with L1 In-Memory + 24-hour Redis caching.
-   * Uses batch `mget` to eliminate round-trip overhead.
-   */
+  private async loadHierarchyMaps() {
+    const [categories, subCategories] = await Promise.all([
+      this.prisma.category.findMany({
+        select: { id: true, name: true, isActive: true, parentId: true },
+      }),
+      this.prisma.subCategory.findMany({
+        select: { id: true, name: true, isActive: true, parentId: true, categoryId: true },
+      }),
+    ]);
+
+    const categoryMap = new Map<string, HierarchyNode>(
+      categories.map((c) => [c.id, c]),
+    );
+    const subCategoryMap = new Map<string, HierarchyNode>(
+      subCategories.map((sc) => [sc.id, sc]),
+    );
+
+    return { categoryMap, subCategoryMap };
+  }
+
   private async attachServiceStats(input: any): Promise<any> {
     if (!input) return input;
     const isArray = Array.isArray(input);
@@ -166,7 +155,6 @@ export class CatalogService implements OnApplicationBootstrap {
     >();
     const missingFromL1: string[] = [];
 
-    // 1. Check ultra-fast L1 In-Memory RAM cache (0.001ms)
     for (const id of serviceIds) {
       const l1 = this.serviceStatsL1.get(id);
       if (l1 && l1.expiresAt > now) {
@@ -177,24 +165,19 @@ export class CatalogService implements OnApplicationBootstrap {
     }
 
     const uncachedIds: string[] = [];
-
-    // 2. Fetch missing items from Redis in a single batch MGET
     if (missingFromL1.length > 0) {
       try {
         const keys = missingFromL1.map((id) => `service:stats:${id}`);
         const cachedValues = await this.redis.mget(...keys);
-
         missingFromL1.forEach((id, idx) => {
           const val = cachedValues[idx];
           if (val) {
             try {
               const parsed = JSON.parse(val);
               cachedStatsMap.set(id, parsed);
-              this.serviceStatsL1.set(id, { data: parsed, expiresAt: now + 86_400_000 });
+              this.serviceStatsL1.set(id, { data: parsed, expiresAt: now + CATALOG_L1_TTL_MS });
               return;
-            } catch {
-              // malformed cache fallback
-            }
+            } catch {}
           }
           uncachedIds.push(id);
         });
@@ -203,15 +186,12 @@ export class CatalogService implements OnApplicationBootstrap {
       }
     }
 
-    // 3. Fetch uncached items from PostgreSQL in a single aggregation
     if (uncachedIds.length > 0) {
       try {
         const grouped = await this.prisma.review.groupBy({
           by: ['serviceId'],
           where: {
-            serviceId: {
-              in: uncachedIds.filter((id): id is string => Boolean(id)),
-            },
+            serviceId: { in: uncachedIds.filter((id): id is string => Boolean(id)) },
           },
           _avg: { rating: true },
           _count: { id: true },
@@ -236,21 +216,16 @@ export class CatalogService implements OnApplicationBootstrap {
 
           const payload = { rating, reviewCount, hasReviews };
           cachedStatsMap.set(id, payload);
-          this.serviceStatsL1.set(id, { data: payload, expiresAt: now + 86_400_000 });
-
-          // Asynchronously write to Redis cache with 24 hours TTL
-          this.redis.set(
-            `service:stats:${id}`,
-            JSON.stringify(payload),
-            86400,
-          ).catch(() => {});
+          this.serviceStatsL1.set(id, { data: payload, expiresAt: now + CATALOG_L1_TTL_MS });
+          this.redis
+            .set(`service:stats:${id}`, JSON.stringify(payload), CATALOG_STATS_REDIS_TTL_SECONDS)
+            .catch(() => {});
         }
       } catch {
-        // Fallback gracefully: default empty stats if DB group-by encounters any issue
         for (const id of uncachedIds) {
           const fallback = { rating: null, reviewCount: 0, hasReviews: false };
           cachedStatsMap.set(id, fallback);
-          this.serviceStatsL1.set(id, { data: fallback, expiresAt: now + 86_400_000 });
+          this.serviceStatsL1.set(id, { data: fallback, expiresAt: now + CATALOG_L1_TTL_MS });
         }
       }
     }
@@ -272,29 +247,27 @@ export class CatalogService implements OnApplicationBootstrap {
     return isArray ? enriched : enriched[0];
   }
 
-  /**
-   * Ultra-fast read-optimized Home Catalog endpoint (< 1ms via L1 In-Memory + L2 Redis).
-   * Strips all relational overhead and returns lightweight DTO payload.
-   */
   async getHomeCatalog() {
+    const rev = await this.catalogCache.getRevision();
     const now = Date.now();
-    if (this.homeCatalogL1 && this.homeCatalogL1.expiresAt > now) {
+    if (this.homeCatalogL1 && this.homeCatalogL1.rev === rev && this.homeCatalogL1.expiresAt > now) {
       return this.homeCatalogL1.data;
     }
 
-    const cacheKey = 'catalog:home_v3';
+    const baseKey = 'catalog:home_v4';
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.homeCatalogL1 = { data: parsed, expiresAt: now + 86_400_000 };
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.homeCatalogL1 = { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS };
+        }
         return parsed;
       }
-    } catch {
-      // Redis read error fallback to DB
-    }
+    } catch {}
 
     const categories = await this.prisma.category.findMany({
+      where: { isActive: true },
       select: {
         id: true,
         name: true,
@@ -302,6 +275,7 @@ export class CatalogService implements OnApplicationBootstrap {
         icon: true,
         image: true,
         displayOrder: true,
+        isActive: true,
         placement: true,
         parentId: true,
         bgColor: true,
@@ -323,203 +297,197 @@ export class CatalogService implements OnApplicationBootstrap {
             displayOrder: true,
             isActive: true,
             vertical: true,
+            parentId: true,
           },
-          orderBy: { displayOrder: 'asc' },
+          orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
         },
       },
-      orderBy: { displayOrder: 'asc' },
+      orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
     });
 
-    const formattedCategories = categories.map((cat) => ({
-      id: cat.id,
-      name: cat.name,
-      title: cat.name,
-      slug: cat.slug,
-      icon: cat.icon,
-      image: cat.image,
-      displayOrder: cat.displayOrder ?? 0,
-      isActive: true,
-      placement: cat.placement,
-      parentId: cat.parentId ?? null,
-      bgColor: cat.bgColor,
-      iconBg: cat.iconBg,
-      iconColor: cat.iconColor,
-      subCategories: cat.subCategories || [],
-    }));
+    const catMap = new Map<string, HierarchyNode>(categories.map((c) => [c.id, c]));
+    const formattedCategories = categories
+      .filter((cat) => resolveChainActive(cat.id, catMap).active)
+      .map((cat) => {
+        const subMap = new Map<string, HierarchyNode>(cat.subCategories.map((s) => [s.id, s]));
+        return {
+          id: cat.id,
+          name: cat.name,
+          title: cat.name,
+          slug: cat.slug,
+          icon: cat.icon,
+          image: cat.image,
+          displayOrder: cat.displayOrder ?? 0,
+          isActive: Boolean(cat.isActive),
+          placement: cat.placement,
+          parentId: cat.parentId ?? null,
+          bgColor: cat.bgColor,
+          iconBg: cat.iconBg,
+          iconColor: cat.iconColor,
+          subCategories: (cat.subCategories || []).filter((s) =>
+            resolveChainActive(s.id, subMap).active,
+          ),
+        };
+      });
 
-    const responsePayload = {
-      categories: formattedCategories,
-    };
+    const responsePayload = { categories: formattedCategories };
 
-    this.homeCatalogL1 = { data: responsePayload, expiresAt: now + 86_400_000 };
-    this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400).catch(() => {});
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.homeCatalogL1 = { data: responsePayload, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS };
+    }
+    this.catalogCache.setIfCurrent(baseKey, rev, responsePayload, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
 
     return responsePayload;
   }
 
-  /**
-   * Fetch complete unified catalog (categories + active services with real dynamic stats)
-   * High-speed cached endpoint with safe fallback (< 1ms via L1 In-Memory + L2 Redis).
-   */
   async getCatalog() {
+    const rev = await this.catalogCache.getRevision();
     const now = Date.now();
-    if (this.catalogL1 && this.catalogL1.expiresAt > now) {
+    if (this.catalogL1 && this.catalogL1.rev === rev && this.catalogL1.expiresAt > now) {
       return this.catalogL1.data;
     }
 
-    const cacheKey = 'catalog:unified_v3';
+    const baseKey = 'catalog:unified_v4';
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.catalogL1 = { data: parsed, expiresAt: now + 86_400_000 };
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.catalogL1 = { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS };
+        }
         return parsed;
       }
-    } catch {
-      // Redis fallback to live DB
-    }
+    } catch {}
 
-    const [categories, rawServices] = await Promise.all([
+    const [{ categoryMap, subCategoryMap }, categories, rawServices] = await Promise.all([
+      this.loadHierarchyMaps(),
       this.prisma.category.findMany({
+        where: { isActive: true },
         include: {
           children: {
-            orderBy: { displayOrder: 'asc' },
+            where: { isActive: true },
+            orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
           },
           parent: {
-            select: { id: true, name: true, slug: true, placement: true },
+            select: { id: true, name: true, slug: true, placement: true, isActive: true },
           },
           subCategories: {
             where: { isActive: true },
-            orderBy: { displayOrder: 'asc' },
+            orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
           },
         },
-        orderBy: { displayOrder: 'asc' },
+        orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
       }),
       this.prisma.service.findMany({
-        where: { isActive: true },
+        where: buildEffectiveServiceWhere(),
         include: {
           subServices: {
             where: { isActive: true },
-            orderBy: { price: 'asc' },
+            orderBy: [{ price: 'asc' }, { id: 'asc' }],
           },
           parent: {
-            select: { id: true, title: true, categoryId: true },
+            select: { id: true, title: true, categoryId: true, isActive: true, parentId: true },
           },
           subCategory: {
-            select: { id: true, name: true, slug: true, image: true },
+            select: { id: true, name: true, slug: true, image: true, isActive: true, parentId: true },
           },
           Category: {
-            select: { id: true, name: true, slug: true },
+            select: { id: true, name: true, slug: true, isActive: true, parentId: true },
           },
         },
-        orderBy: { title: 'asc' },
+        orderBy: [{ title: 'asc' }, { id: 'asc' }],
       }),
     ]);
 
-    const services = await this.attachServiceStats(rawServices);
+    const visibleCategories = categories.filter((c) => resolveChainActive(c.id, categoryMap).active);
+    const parentMap = new Map<string, HierarchyNode>(
+      rawServices.map((s) => [s.id, { id: s.id, title: s.title, isActive: s.isActive, parentId: s.parentId }]),
+    );
+    const eligibleServices = rawServices.filter(
+      (s) => computeServiceEffectiveAvailability(s, categoryMap, subCategoryMap, parentMap).effectivelyAvailable,
+    );
 
-    const payload = {
-      categories,
-      services,
-    };
+    const services = await this.attachServiceStats(eligibleServices);
+    const payload = { categories: visibleCategories, services };
 
-    // Cache compiled unified catalog for 24h in Redis and L1 memory
-    this.catalogL1 = { data: payload, expiresAt: now + 86_400_000 };
-    this.redis.set(cacheKey, JSON.stringify(payload), 86400).catch(() => {});
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.catalogL1 = { data: payload, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS };
+    }
+    this.catalogCache.setIfCurrent(baseKey, rev, payload, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
 
     return payload;
   }
 
-  public clearL1Cache(): void {
-    this.homeCatalogL1 = null;
-    this.catalogL1 = null;
-    this.categoriesL1.clear();
-    this.servicesL1.clear();
-    this.serviceByIdL1.clear();
-    this.serviceStatsL1.clear();
-    this.subcategoriesL1.clear();
-    this.subCategoryByIdOrSlugL1.clear();
-    this.categorySlugMap.clear();
-    this.subCategorySlugMap.clear();
-  }
-
-  /**
-   * Fetch categories with optional filtering (cached via L1 In-Memory + Redis Cache-Aside)
-   */
   async getCategories(params?: {
     placement?: string;
     parentId?: string | null;
     rootOnly?: boolean;
   }) {
+    const rev = await this.catalogCache.getRevision();
     const now = Date.now();
-    const cacheKey = `catalog:categories:${params?.placement || 'all'}:${params?.parentId ?? 'all'}:${params?.rootOnly ? 'root' : 'all'}`;
+    const baseKey = `catalog:categories:${params?.placement || 'all'}:${params?.parentId ?? 'all'}:${params?.rootOnly ? 'root' : 'all'}`;
 
-    const l1 = this.categoriesL1.get(cacheKey);
-    if (l1 && l1.expiresAt > now) {
+    const l1 = this.categoriesL1.get(baseKey);
+    if (l1 && l1.rev === rev && l1.expiresAt > now) {
       return l1.data;
     }
 
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.categoriesL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.categoriesL1.set(baseKey, { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+        }
         return parsed;
       }
-    } catch {
-      // Redis fallback to DB
-    }
+    } catch {}
 
-    const where: any = {};
-    if (params?.placement) {
-      where.placement = params.placement;
-    }
+    const where: any = { isActive: true };
+    if (params?.placement) where.placement = params.placement;
     if (params?.parentId !== undefined) {
       where.parentId = params.parentId;
     } else if (params?.rootOnly) {
       where.parentId = null;
     }
 
-    const categories = await this.prisma.category.findMany({
-      where,
-      include: {
-        children: {
-          orderBy: { displayOrder: 'asc' },
-          include: {
-            Service: {
-              where: { isActive: true },
-              orderBy: { title: 'asc' },
+    const [{ categoryMap }, categories] = await Promise.all([
+      this.loadHierarchyMaps(),
+      this.prisma.category.findMany({
+        where,
+        include: {
+          children: {
+            where: { isActive: true },
+            orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
+            include: {
+              Service: {
+                where: buildEffectiveServiceWhere(),
+                orderBy: [{ title: 'asc' }, { id: 'asc' }],
+              },
             },
           },
+          subCategories: {
+            where: { isActive: true },
+            orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
+          },
+          parent: {
+            select: { id: true, name: true, slug: true, placement: true, isActive: true },
+          },
         },
-        subCategories: {
-          where: { isActive: true },
-          orderBy: { displayOrder: 'asc' },
-        },
-        parent: {
-          select: { id: true, name: true, slug: true, placement: true },
-        },
-      },
-      orderBy: { displayOrder: 'asc' },
-    });
+        orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
 
-    try {
-      await this.redis.set(
-        cacheKey,
-        JSON.stringify(categories),
-        RedisTTL.CATEGORY_CACHE_SECONDS,
-      );
-    } catch {
-      // Ignore Redis write errors
+    const visible = categories.filter((c) => resolveChainActive(c.id, categoryMap).active);
+
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.categoriesL1.set(baseKey, { data: visible, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS });
     }
+    this.catalogCache.setIfCurrent(baseKey, rev, visible, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
 
-    this.categoriesL1.set(cacheKey, { data: categories, expiresAt: now + 86_400_000 });
-    return categories;
+    return visible;
   }
 
-  /**
-   * Fetch single category by ID or slug with dynamic service stats, subcategories, and hierarchy
-   */
   async getCategoryByIdOrSlug(idOrSlug: string) {
     const slugAliases: Record<string, string> = {
       ac: 'ac-repair',
@@ -531,52 +499,54 @@ export class CatalogService implements OnApplicationBootstrap {
     };
     const resolved = slugAliases[idOrSlug.toLowerCase()] || idOrSlug;
 
-    const category = await this.prisma.category.findFirst({
-      where: {
-        OR: [{ id: idOrSlug }, { slug: idOrSlug }, { slug: resolved }],
-      },
-      include: {
-        subCategories: {
-          where: { isActive: true },
-          orderBy: { displayOrder: 'asc' },
-          include: {
-            services: {
-              where: { isActive: true },
-              orderBy: { price: 'asc' },
+    const [{ categoryMap, subCategoryMap }, category] = await Promise.all([
+      this.loadHierarchyMaps(),
+      this.prisma.category.findFirst({
+        where: {
+          OR: [{ id: idOrSlug }, { slug: idOrSlug }, { slug: resolved }],
+        },
+        include: {
+          subCategories: {
+            where: { isActive: true },
+            orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
+            include: {
+              services: {
+                where: buildEffectiveServiceWhere(),
+                orderBy: [{ price: 'asc' }, { id: 'asc' }],
+              },
             },
           },
-        },
-        Service: {
-          where: { isActive: true, parentId: null },
-          include: {
-            subServices: {
-              where: { isActive: true },
-              orderBy: { price: 'asc' },
+          Service: {
+            where: { ...buildEffectiveServiceWhere(), parentId: null },
+            include: {
+              subServices: {
+                where: { isActive: true },
+                orderBy: [{ price: 'asc' }, { id: 'asc' }],
+              },
             },
+            orderBy: [{ title: 'asc' }, { id: 'asc' }],
           },
-          orderBy: { title: 'asc' },
         },
-      },
-    });
+      }),
+    ]);
 
-    if (!category) {
+    if (!category || !resolveChainActive(category.id, categoryMap).active) {
       throw new NotFoundException(`Category '${idOrSlug}' not found`);
     }
 
-    const enrichedServices = await this.attachServiceStats(
-      category.Service || [],
+    const filteredSubCategories = (category.subCategories || []).filter((sc) =>
+      resolveChainActive(sc.id, subCategoryMap).active,
     );
+    const enrichedServices = await this.attachServiceStats(category.Service || []);
 
     return {
       ...category,
+      subCategories: filteredSubCategories,
       Service: enrichedServices,
       services: enrichedServices,
     };
   }
 
-  /**
-   * Fetch subcategories with optional filters (categoryId, vertical, search, isActive)
-   */
   async getSubCategories(params?: {
     categoryId?: string;
     vertical?: string;
@@ -585,42 +555,42 @@ export class CatalogService implements OnApplicationBootstrap {
     page?: number;
     limit?: number;
   }) {
+    const rev = await this.catalogCache.getRevision();
     const isPaginated = params?.page !== undefined || params?.limit !== undefined;
     const page = Math.max(1, params?.page ? Number(params.page) : 1);
-    const limit = Math.min(
-      50,
-      Math.max(1, params?.limit ? Number(params.limit) : 6),
-    );
+    const limit = Math.min(50, Math.max(1, params?.limit ? Number(params.limit) : 6));
     const skip = (page - 1) * limit;
+    const activeFilter = params?.isActive !== undefined ? String(params.isActive) : 'true';
 
-    const cacheKey = `catalog:subcategories:${params?.categoryId || 'all'}:${params?.vertical || 'all'}:${params?.search || ''}:${isPaginated ? `${page}:${limit}` : 'all'}`;
+    const baseKey = `catalog:subcategories:${params?.categoryId || 'all'}:${params?.vertical || 'all'}:${activeFilter}:${params?.search || ''}:${isPaginated ? `${page}:${limit}` : 'all'}`;
 
     const now = Date.now();
-    const l1Cached = this.subcategoriesL1.get(cacheKey);
-    if (l1Cached && l1Cached.expiresAt > now) {
+    const l1Cached = this.subcategoriesL1.get(baseKey);
+    if (l1Cached && l1Cached.rev === rev && l1Cached.expiresAt > now) {
       return l1Cached.data;
     }
 
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.subcategoriesL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.subcategoriesL1.set(baseKey, { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+        }
         return parsed;
       }
-    } catch {
-      // Redis read fallback to DB
-    }
+    } catch {}
 
     const where: any = {};
     if (params?.isActive !== undefined) {
       where.isActive = params.isActive;
     } else {
       where.isActive = true;
+      where.category = { isActive: true };
     }
 
     if (params?.categoryId) {
-      const resolvedCatId = await this.resolveCategorySlugOrId(params.categoryId);
+      const resolvedCatId = await this.resolveCategorySlugOrId(params.categoryId, rev);
       if (resolvedCatId) {
         where.categoryId = resolvedCatId;
       } else {
@@ -631,13 +601,8 @@ export class CatalogService implements OnApplicationBootstrap {
       }
     }
 
-    if (params?.vertical) {
-      where.vertical = params.vertical;
-    }
-
-    if (params?.search) {
-      where.name = { contains: params.search, mode: 'insensitive' };
-    }
+    if (params?.vertical) where.vertical = params.vertical;
+    if (params?.search) where.name = { contains: params.search, mode: 'insensitive' };
 
     if (isPaginated) {
       const [total, rawSubCategories] = await Promise.all([
@@ -665,34 +630,23 @@ export class CatalogService implements OnApplicationBootstrap {
             metadata: true,
             parentId: true,
             category: {
-              select: { id: true, name: true, slug: true, placement: true },
+              select: { id: true, name: true, slug: true, placement: true, isActive: true },
             },
           },
-          orderBy: { displayOrder: 'asc' },
+          orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
         }),
       ]);
 
       const totalPages = Math.ceil(total / limit);
-      const hasNextPage = page < totalPages;
-
       const responsePayload = {
         data: rawSubCategories,
-        meta: {
-          total,
-          page,
-          limit,
-          totalPages,
-          hasNextPage,
-        },
+        meta: { total, page, limit, totalPages, hasNextPage: page < totalPages },
       };
 
-      try {
-        await this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400);
-      } catch {
-        // Ignore Redis write errors
+      if (rev === this.catalogCache.getLocalRevision()) {
+        this.subcategoriesL1.set(baseKey, { data: responsePayload, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS });
       }
-
-      this.subcategoriesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 86_400_000 });
+      this.catalogCache.setIfCurrent(baseKey, rev, responsePayload, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
       return responsePayload;
     }
 
@@ -700,81 +654,73 @@ export class CatalogService implements OnApplicationBootstrap {
       where,
       include: {
         category: {
-          select: { id: true, name: true, slug: true, placement: true },
+          select: { id: true, name: true, slug: true, placement: true, isActive: true },
         },
       },
-      orderBy: { displayOrder: 'asc' },
+      orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
     });
 
-    try {
-      await this.redis.set(cacheKey, JSON.stringify(subCategories), 86400);
-    } catch {
-      // Ignore Redis write errors
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.subcategoriesL1.set(baseKey, { data: subCategories, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS });
     }
-
-    this.subcategoriesL1.set(cacheKey, { data: subCategories, expiresAt: now + 86_400_000 });
+    this.catalogCache.setIfCurrent(baseKey, rev, subCategories, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
     return subCategories;
   }
 
-  /**
-   * Fetch single subcategory by ID or slug with nested active services, dynamic review stats, and L1 + Redis caching (< 1ms)
-   */
   async getSubCategoryByIdOrSlug(idOrSlug: string) {
+    const rev = await this.catalogCache.getRevision();
     const now = Date.now();
     const l1 = this.subCategoryByIdOrSlugL1.get(idOrSlug);
-    if (l1 && l1.expiresAt > now) {
+    if (l1 && l1.rev === rev && l1.expiresAt > now) {
       return l1.data;
     }
 
-    const cacheKey = `catalog:subcategory:${idOrSlug}`;
+    const baseKey = `catalog:subcategory:${idOrSlug}`;
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.subCategoryByIdOrSlugL1.set(idOrSlug, { data: parsed, expiresAt: now + 86_400_000 });
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.subCategoryByIdOrSlugL1.set(idOrSlug, { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+        }
         return parsed;
       }
     } catch {}
 
-    const subCategory = await this.prisma.subCategory.findFirst({
-      where: {
-        OR: [{ id: idOrSlug }, { slug: idOrSlug }],
-      },
-      include: {
-        category: {
-          select: { id: true, name: true, slug: true, placement: true },
+    const [{ categoryMap, subCategoryMap }, subCategory] = await Promise.all([
+      this.loadHierarchyMaps(),
+      this.prisma.subCategory.findFirst({
+        where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
+        include: {
+          category: {
+            select: { id: true, name: true, slug: true, placement: true, isActive: true },
+          },
+          services: {
+            where: buildEffectiveServiceWhere(),
+            orderBy: [{ price: 'asc' }, { id: 'asc' }],
+          },
         },
-        services: {
-          where: { isActive: true },
-          orderBy: { price: 'asc' },
-        },
-      },
-    });
+      }),
+    ]);
 
-    if (!subCategory) {
+    if (
+      !subCategory ||
+      !resolveChainActive(subCategory.id, subCategoryMap).active ||
+      !resolveChainActive(subCategory.categoryId, categoryMap).active
+    ) {
       throw new NotFoundException(`SubCategory '${idOrSlug}' not found`);
     }
 
-    const enrichedServices = await this.attachServiceStats(
-      subCategory.services || [],
-    );
+    const enrichedServices = await this.attachServiceStats(subCategory.services || []);
+    const payload = { ...subCategory, services: enrichedServices };
 
-    const payload = {
-      ...subCategory,
-      services: enrichedServices,
-    };
-
-    try {
-      await this.redis.set(cacheKey, JSON.stringify(payload), 86400);
-    } catch {}
-
-    this.subCategoryByIdOrSlugL1.set(idOrSlug, { data: payload, expiresAt: now + 86_400_000 });
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.subCategoryByIdOrSlugL1.set(idOrSlug, { data: payload, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS });
+    }
+    this.catalogCache.setIfCurrent(baseKey, rev, payload, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
     return payload;
   }
 
-  /**
-   * Fetch active services with optional filters, pagination, Redis caching, and real dynamic stats
-   */
   async getServices(params: {
     categoryId?: string;
     categorySlug?: string;
@@ -786,41 +732,42 @@ export class CatalogService implements OnApplicationBootstrap {
     page?: number;
     limit?: number;
   }) {
+    const rev = await this.catalogCache.getRevision();
     const page = Math.max(1, params.page ? Number(params.page) : 1);
-    const limit = Math.min(
-      50,
-      Math.max(1, params.limit ? Number(params.limit) : 50),
-    );
+    const limit = Math.min(50, Math.max(1, params.limit ? Number(params.limit) : 50));
     const skip = (page - 1) * limit;
 
     const effectiveCategory = (params.categoryId || params.categorySlug || '').trim();
     const effectiveSubCategory = (params.subCategoryId || params.subCategorySlug || '').trim();
 
-    const cacheKey = `catalog:services:${effectiveCategory || 'all'}:${effectiveSubCategory || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
+    const baseKey = `catalog:services:${effectiveCategory || 'all'}:${effectiveSubCategory || 'all'}:${params.parentId || 'all'}:${params.search || ''}:${params.isPopular ? 'pop' : 'all'}:${page}:${limit}`;
 
     const now = Date.now();
-    const l1Cached = this.servicesL1.get(cacheKey);
-    if (l1Cached && l1Cached.expiresAt > now) {
+    const l1Cached = this.servicesL1.get(baseKey);
+    if (l1Cached && l1Cached.rev === rev && l1Cached.expiresAt > now) {
       return l1Cached.data;
     }
 
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.servicesL1.set(cacheKey, { data: parsed, expiresAt: now + 86_400_000 });
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.servicesL1.set(baseKey, { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+        }
         return parsed;
       }
-    } catch {
-      // Redis read fallback to DB
-    }
+    } catch {}
 
-    const where: any = { isActive: true };
-
-    const andConditions: any[] = [];
+    const baseWhere = buildEffectiveServiceWhere();
+    const andConditions: any[] = [...(baseWhere.AND || [])];
+    const where: any = {
+      isActive: true,
+      Category: baseWhere.Category,
+    };
 
     if (effectiveCategory) {
-      const resolvedCatId = await this.resolveCategorySlugOrId(effectiveCategory);
+      const resolvedCatId = await this.resolveCategorySlugOrId(effectiveCategory, rev);
       if (resolvedCatId) {
         where.categoryId = resolvedCatId;
       } else {
@@ -835,7 +782,7 @@ export class CatalogService implements OnApplicationBootstrap {
     }
 
     if (effectiveSubCategory) {
-      const resolvedSubCatId = await this.resolveSubCategorySlugOrId(effectiveSubCategory);
+      const resolvedSubCatId = await this.resolveSubCategorySlugOrId(effectiveSubCategory, rev);
       if (resolvedSubCatId) {
         where.subCategoryId = resolvedSubCatId;
       } else {
@@ -849,42 +796,39 @@ export class CatalogService implements OnApplicationBootstrap {
       }
     }
 
-    if (andConditions.length > 0) {
-      where.AND = andConditions;
-    }
-
-    if (params.parentId) {
-      where.parentId = params.parentId;
-    }
-
-    if (params.isPopular) {
-      where.isPopular = true;
-    }
-
+    if (andConditions.length > 0) where.AND = andConditions;
+    if (params.parentId) where.parentId = params.parentId;
+    if (params.isPopular) where.isPopular = true;
     if (params.search) {
-      where.title = { contains: params.search, mode: 'insensitive' };
+      andConditions.push({
+        OR: [
+          { title: { contains: params.search, mode: 'insensitive' } },
+          { description: { contains: params.search, mode: 'insensitive' } },
+        ],
+      });
+      where.AND = andConditions;
     }
 
     const [total, rawServices] = await Promise.all([
       this.prisma.service.count({ where }),
       this.prisma.service.findMany({
         where,
-        orderBy: { title: 'asc' },
+        orderBy: [{ title: 'asc' }, { id: 'asc' }],
         skip,
         take: limit,
         include: {
           Category: {
-            select: { id: true, name: true, slug: true },
+            select: { id: true, name: true, slug: true, isActive: true },
           },
           subCategory: {
-            select: { id: true, name: true, slug: true, image: true },
+            select: { id: true, name: true, slug: true, image: true, isActive: true },
           },
           subServices: {
             where: { isActive: true },
-            orderBy: { price: 'asc' },
+            orderBy: [{ price: 'asc' }, { id: 'asc' }],
           },
           parent: {
-            select: { id: true, title: true, categoryId: true },
+            select: { id: true, title: true, categoryId: true, isActive: true },
           },
         },
       }),
@@ -892,90 +836,93 @@ export class CatalogService implements OnApplicationBootstrap {
 
     const enrichedServices = await this.attachServiceStats(rawServices);
     const totalPages = Math.ceil(total / limit);
-    const hasNextPage = page < totalPages;
 
     const responsePayload = {
       data: enrichedServices,
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages,
-        hasNextPage,
-      },
+      meta: { total, page, limit, totalPages, hasNextPage: page < totalPages },
     };
 
-    try {
-      await this.redis.set(cacheKey, JSON.stringify(responsePayload), 86400); // 24 Hours TTL
-    } catch {
-      // Ignore Redis write errors
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.servicesL1.set(baseKey, { data: responsePayload, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS });
     }
-
-    this.servicesL1.set(cacheKey, { data: responsePayload, expiresAt: now + 86_400_000 });
+    this.catalogCache.setIfCurrent(baseKey, rev, responsePayload, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
     return responsePayload;
   }
 
-  /**
-   * Fetch single service details by ID with real dynamic stats and L1 + Redis caching (< 1ms)
-   */
   async getServiceById(id: string) {
+    const rev = await this.catalogCache.getRevision();
     const now = Date.now();
     const l1 = this.serviceByIdL1.get(id);
-    if (l1 && l1.expiresAt > now) {
+    if (l1 && l1.rev === rev && l1.expiresAt > now) {
       return l1.data;
     }
 
-    const cacheKey = `catalog:service:${id}`;
+    const baseKey = `catalog:service:${id}`;
     try {
-      const cached = await this.redis.get(cacheKey);
+      const cached = await this.redis.get(this.catalogCache.versionedKey(baseKey, rev));
       if (cached) {
         const parsed = JSON.parse(cached);
-        this.serviceByIdL1.set(id, { data: parsed, expiresAt: now + 86_400_000 });
+        if (rev === this.catalogCache.getLocalRevision()) {
+          this.serviceByIdL1.set(id, { data: parsed, rev, expiresAt: now + CATALOG_L1_TTL_MS });
+        }
         return parsed;
       }
     } catch {}
 
-    const service = await this.prisma.service.findUnique({
-      where: { id },
-      include: {
-        Category: true,
-        subCategory: {
-          select: { id: true, name: true, slug: true, image: true },
-        },
-        parent: {
-          select: { id: true, title: true, categoryId: true },
-        },
-        subServices: {
-          where: { isActive: true },
-          orderBy: { price: 'asc' },
-        },
-        reviews: {
-          include: {
-            customer: {
-              select: {
-                id: true,
-                name: true,
-              },
+    const [{ categoryMap, subCategoryMap }, service] = await Promise.all([
+      this.loadHierarchyMaps(),
+      this.prisma.service.findUnique({
+        where: { id },
+        include: {
+          Category: true,
+          subCategory: {
+            select: { id: true, name: true, slug: true, image: true, isActive: true, parentId: true },
+          },
+          parent: {
+            select: { id: true, title: true, categoryId: true, isActive: true, parentId: true },
+          },
+          subServices: {
+            where: { isActive: true },
+            orderBy: [{ price: 'asc' }, { id: 'asc' }],
+          },
+          reviews: {
+            include: {
+              customer: { select: { id: true, name: true } },
             },
+            orderBy: { createdAt: 'desc' },
+            take: 10,
           },
-          orderBy: {
-            createdAt: 'desc',
-          },
-          take: 10,
         },
-      },
-    });
+      }),
+    ]);
 
     if (!service) {
       throw new NotFoundException(`Service '${id}' not found`);
     }
 
-    const enriched = await this.attachServiceStats(service);
-    try {
-      await this.redis.set(cacheKey, JSON.stringify(enriched), 86400);
-    } catch {}
+    const parentMap = service.parent
+      ? new Map<string, HierarchyNode>([
+          [service.parent.id, { id: service.parent.id, title: service.parent.title, isActive: service.parent.isActive, parentId: service.parent.parentId }],
+        ])
+      : undefined;
 
-    this.serviceByIdL1.set(id, { data: enriched, expiresAt: now + 86_400_000 });
+    const availability = computeServiceEffectiveAvailability(
+      service,
+      categoryMap,
+      subCategoryMap,
+      parentMap,
+    );
+
+    if (!availability.effectivelyAvailable) {
+      throw new NotFoundException(`Service '${id}' not found`);
+    }
+
+    const enriched = await this.attachServiceStats(service);
+
+    if (rev === this.catalogCache.getLocalRevision()) {
+      this.serviceByIdL1.set(id, { data: enriched, rev, expiresAt: Date.now() + CATALOG_L1_TTL_MS });
+    }
+    this.catalogCache.setIfCurrent(baseKey, rev, enriched, CATALOG_REDIS_TTL_SECONDS).catch(() => {});
     return enriched;
   }
 }
