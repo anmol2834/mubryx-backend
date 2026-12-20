@@ -48,4 +48,27 @@ describe('PartCatalogService scope', () => {
     expect(scope.available).toBe(false);
     expect(scope.reason).toMatch(/no category/);
   });
+
+  it('keeps VRV-only parts scoped to VRV/VRF titles without requiring a subcategory', async () => {
+    const prisma = prismaWith({ maps: true });
+    const svc = new PartCatalogService(prisma as any);
+
+    const normalScope = await svc.scopeForService('svc-normal', { title: 'AC Gas Refilling' });
+    await svc.search(normalScope, { channel: 'B2B' });
+    const normalCalls = (prisma.partMaster.findMany as jest.Mock).mock.calls;
+    const normalWhere = normalCalls[normalCalls.length - 1][0].where;
+    expect(JSON.stringify(normalWhere)).toContain('vrv-ac');
+    expect(JSON.stringify(normalWhere)).toContain('"applicableDesign":null');
+
+    prisma.service.findUnique.mockResolvedValueOnce({
+      title: 'VRV/VRF Diagnostic & Performance Audit',
+      categoryId: 'cat-ac',
+      subCategory: null,
+    } as any);
+    const vrvScope = await svc.scopeForService('svc-vrv');
+    await svc.search(vrvScope, { channel: 'B2B' });
+    const vrvCalls = (prisma.partMaster.findMany as jest.Mock).mock.calls;
+    const vrvWhere = vrvCalls[vrvCalls.length - 1][0].where;
+    expect(JSON.stringify(vrvWhere)).not.toContain('vrv-ac');
+  });
 });

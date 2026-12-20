@@ -194,18 +194,38 @@ export class PartCatalogService implements OnModuleInit {
     };
   }
 
+  private isVrvServiceTitle(title: string | null | undefined): boolean {
+    return /\b(vrv|vrf)\b/i.test(title || '');
+  }
+
   private eligibleWhere(scope: PartScope): Prisma.PartMasterWhereInput {
     const mapWhere: Prisma.PartCategoryMapWhereInput = {
       categoryId: { in: scope.categoryIds },
       OR: [{ scopeKey: '*' }, ...(scope.subCategoryId ? [{ subCategoryId: scope.subCategoryId }] : [])],
     };
+    const isVrvService = this.isVrvServiceTitle(scope.serviceTitle);
+    const vrvGuard: Prisma.PartMasterWhereInput[] = isVrvService
+      ? []
+      : [
+          {
+            OR: [
+              { applicableDesign: null },
+              { NOT: { applicableDesign: { contains: 'vrv-ac', mode: 'insensitive' } } },
+            ],
+          },
+        ];
     return {
       isActive: true,
       approvalState: { not: 'RETIRED' },
-      OR: [
-        { categoryMaps: { some: mapWhere } },
-        // An approved variant inherits its family's applicability.
-        { kind: 'VARIANT', family: { is: { isActive: true, categoryMaps: { some: mapWhere } } } },
+      AND: [
+        {
+          OR: [
+            { categoryMaps: { some: mapWhere } },
+            // An approved variant inherits its family's applicability.
+            { kind: 'VARIANT', family: { is: { isActive: true, categoryMaps: { some: mapWhere } } } },
+          ],
+        },
+        ...vrvGuard,
       ],
     };
   }
@@ -217,6 +237,9 @@ export class PartCatalogService implements OnModuleInit {
     const priced = (p.sellingPricePaise ?? 0) > 0;
     const confirm = approved && (channel === 'B2B' || priced);
     const restricted = p.categoryMaps.find((m) => m.scopeKey !== '*');
+    const vrvRestricted =
+      restricted?.subCategory?.slug ??
+      (p.applicableDesign?.toLowerCase().includes('vrv-ac') ? 'vrv-ac' : null);
     return {
       id: p.id,
       kind: p.kind,
@@ -230,7 +253,7 @@ export class PartCatalogService implements OnModuleInit {
       itemKind: p.itemKind,
       applicableDesign: p.applicableDesign,
       selectionChecks: p.selectionChecks,
-      restrictedTo: restricted?.subCategory?.slug ?? null,
+      restrictedTo: vrvRestricted,
       approvalState: p.approvalState,
       action: confirm ? 'RECORD' : 'REQUEST_VERIFICATION',
       price: channel === 'RETAIL' && confirm ? (p.sellingPricePaise as number) / 100 : null,
