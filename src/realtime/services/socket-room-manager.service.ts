@@ -225,10 +225,9 @@ export class SocketRoomManagerService {
       rooms.push(this.getB2bWorkOrderAllRoom(actor.organizationId));
       rooms.push(this.getB2bBillingAllRoom(actor.organizationId));
     } else {
-      if (
-        actor.roles.includes('ADMIN') ||
-        actor.roles.includes('COORDINATOR')
-      ) {
+      // Match REST authorization (seesBranchWide): only ADMIN & Owner see all branch WOs.
+      // COORDINATOR receives updates solely for their own requests via b2b:member:<id>.
+      if (actor.roles.includes('ADMIN')) {
         for (const branchId of actor.branchIds) {
           rooms.push(this.getB2bBranchWorkOrderRoom(actor.organizationId, branchId));
         }

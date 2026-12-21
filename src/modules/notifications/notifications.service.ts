@@ -688,7 +688,9 @@ export class NotificationsService {
   ): Promise<void> {
     try {
       const workOrderId = message.data.workOrderId;
-      const dedupKey = `fcm:dedup:b2bjob:${technicianUserId}:${workOrderId}:${kind}:${message.data.action ?? ''}`;
+      // Include version in dedupe key so rapid accept->release within 20s still alerts.
+      const versionPart = message.data.version ? `:v${message.data.version}` : '';
+      const dedupKey = `fcm:dedup:b2bjob:${technicianUserId}:${workOrderId}:${kind}:${message.data.action ?? ''}${versionPart}`;
       if (workOrderId && this.redisService?.isReady()) {
         const isNew = await this.redisService.setNx(dedupKey, '1', 20);
         if (!isNew) return;

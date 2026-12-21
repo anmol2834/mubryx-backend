@@ -229,14 +229,7 @@ export class SocketAuthMiddleware {
       return authHeader.slice(7).trim();
     }
 
-    // 3. Check handshake.query.token
-    if (
-      socket.handshake.query &&
-      typeof socket.handshake.query.token === 'string'
-    ) {
-      return socket.handshake.query.token.trim();
-    }
-
+    // Never accept tokens/tickets in URL query strings (prevents access-log leakage).
     return null;
   }
 }

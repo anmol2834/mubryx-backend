@@ -280,6 +280,7 @@ describe('B2B Billing & Invoicing', () => {
         b2bOrganization: { findMany: jest.fn() },
         b2bInvoice: {
           groupBy: jest.fn(),
+          count: jest.fn(),
           findMany: jest.fn(),
           findUnique: jest.fn(),
           findFirst: jest.fn(),
@@ -574,6 +575,8 @@ describe('B2B Billing & Invoicing', () => {
       ).rejects.toThrow(ForbiddenException);
 
       prisma.b2bInvoice.findMany.mockResolvedValueOnce([]);
+      prisma.b2bInvoice.count.mockResolvedValueOnce(0);
+      prisma.b2bInvoice.groupBy.mockResolvedValueOnce([]);
       await service.listForPortal(billingContact, {});
       expect(prisma.b2bInvoice.findMany).toHaveBeenCalledWith(
         expect.objectContaining({

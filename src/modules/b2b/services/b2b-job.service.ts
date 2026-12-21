@@ -295,16 +295,31 @@ export class B2bJobService {
       );
     }
     const skillRows = Array.isArray(t.skills) ? t.skills : [];
+    const directSkillIds = skillRows.map((s) => s.id);
+    const childCategories = directSkillIds.length
+      ? await this.prisma.category.findMany({
+          where: { parentId: { in: directSkillIds } },
+          select: { id: true, slug: true },
+        })
+      : [];
+    const skillIds = Array.from(
+      new Set([...directSkillIds, ...childCategories.map((c) => c.id)]),
+    );
+    const skillSlugs = Array.from(
+      new Set(
+        [...skillRows, ...childCategories]
+          .map((s) => String(s.slug ?? '').trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
     return {
       id: t.id,
       userId: t.userId,
       fullName: t.fullName ?? 'Technician',
       phone: t.user.phone ?? null,
       workforceMode: t.workforceMode,
-      skillIds: skillRows.map((s) => s.id),
-      skillSlugs: skillRows
-        .map((s) => String(s.slug ?? '').trim().toLowerCase())
-        .filter(Boolean),
+      skillIds,
+      skillSlugs,
     };
   }
 
@@ -905,22 +920,26 @@ export class B2bJobService {
     const w = await this.lockedJob(tech, id, ['IN_PROGRESS']);
     // Optional: today's report says what was found and done.
     const notes = cleanText(body.notes) ?? null;
-    const photos = await this.prisma.b2bJobPhoto.count({
-      where: { workOrderId: w.id, kind: 'DIAGNOSIS' },
-    });
-    if (photos < 1) {
-      throw err(
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        'Add at least one photo of the problem first.',
-        'DIAGNOSIS_PHOTO_REQUIRED',
-        'photos',
-      );
-    }
     await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ diagnosedAt: Date | null }[]>`
+        SELECT "diagnosedAt" FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE
+      `;
+      const photos = await tx.b2bJobPhoto.count({
+        where: { workOrderId: w.id, kind: 'DIAGNOSIS' },
+      });
+      if (photos < 1) {
+        throw err(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          'Add at least one photo of the problem first.',
+          'DIAGNOSIS_PHOTO_REQUIRED',
+          'photos',
+        );
+      }
       await this.touch(tx, tech, w.id, ['IN_PROGRESS'], {
         issueCause: body.cause,
         diagnosisNotes: notes,
-        diagnosedAt: new Date(),
+        // Preserve original diagnosedAt on edits so completion proof stays valid.
+        diagnosedAt: locked[0]?.diagnosedAt ?? new Date(),
       });
       await this.event(
         tx,
@@ -969,7 +988,15 @@ export class B2bJobService {
       where: { id: workOrderId },
       select: { serviceId: true, categorySlug: true, serviceTitle: true },
     });
+    const svc = wo?.serviceId
+      ? await this.prisma.service.findUnique({
+          where: { id: wo.serviceId },
+          select: { categoryId: true, subCategoryId: true },
+        })
+      : null;
     return this.catalog.scopeForService(wo?.serviceId, {
+      categoryId: svc?.categoryId,
+      subCategoryId: svc?.subCategoryId,
       categorySlug: wo?.categorySlug,
       title: wo?.serviceTitle,
     });
@@ -1004,16 +1031,6 @@ export class B2bJobService {
         : catalogue.entry.unit
       : checkUnit(body.unit, 'pcs');
     const quantity = checkQuantity(body.quantity, unit);
-    const active = await this.prisma.b2bJobPart.count({
-      where: { workOrderId: w.id, removedAt: null },
-    });
-    if (active >= MAX_ACTIVE_PARTS) {
-      throw err(
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        `A job can list at most ${MAX_ACTIVE_PARTS} parts.`,
-        'TOO_MANY_PARTS',
-      );
-    }
     if (!body.photoId) {
       throw err(
         HttpStatus.UNPROCESSABLE_ENTITY,
@@ -1022,22 +1039,31 @@ export class B2bJobService {
         'photoId',
       );
     }
-    let photoId: string | null = null;
-    if (body.photoId) {
-      const ph = await this.prisma.b2bJobPhoto.findFirst({
-        where: { id: body.photoId, workOrderId: w.id, kind: 'PART' },
-        select: { id: true },
-      });
-      if (!ph)
-        throw new BadRequestException({
-          message: 'That part photo is not on this job.',
-          field: 'photoId',
-        });
-      photoId = ph.id;
-    }
+    const requestedPhotoId = body.photoId;
     const status = catalogue?.confirm ? 'CONFIRMED' : 'PENDING_VERIFICATION';
     try {
       await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+        const active = await tx.b2bJobPart.count({
+          where: { workOrderId: w.id, removedAt: null },
+        });
+        if (active >= MAX_ACTIVE_PARTS) {
+          throw err(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            `A job can list at most ${MAX_ACTIVE_PARTS} parts.`,
+            'TOO_MANY_PARTS',
+          );
+        }
+        const ph = await tx.b2bJobPhoto.findFirst({
+          where: { id: requestedPhotoId, workOrderId: w.id, kind: 'PART' },
+          select: { id: true },
+        });
+        if (!ph) {
+          throw new BadRequestException({
+            message: 'That part photo is not on this job.',
+            field: 'photoId',
+          });
+        }
         await this.touch(tx, tech, w.id, ['IN_PROGRESS'], { noPartsUsed: false });
         await tx.b2bJobPart.create({
           data: {
@@ -1055,7 +1081,7 @@ export class B2bJobService {
             quantity,
             unit,
             notes: cleanText(body.notes),
-            photoId,
+            photoId: ph.id,
           },
         });
         await this.event(tx, w, tech, 'PART_ADDED', {
@@ -1102,6 +1128,7 @@ export class B2bJobService {
         field: 'reason',
       });
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
       const res = await tx.b2bJobPart.updateMany({
         where: {
           id: String(partId ?? '').slice(0, 64),

@@ -277,9 +277,13 @@ export class B2bRosterService {
         const storedRoles = isOwnerTarget
           ? Array.from(new Set([...v.roles, 'ADMIN']))
           : v.roles;
+        const hasRemovedBranch = currentBranchIds.some(
+          (id) => !nextBranchIds.includes(id),
+        );
         const sensitive =
           nextPhone !== current.phone ||
           nextStatus !== current.status ||
+          hasRemovedBranch ||
           JSON.stringify([...current.roles].sort()) !==
             JSON.stringify([...storedRoles].sort());
 

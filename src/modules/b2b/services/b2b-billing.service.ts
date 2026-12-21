@@ -931,6 +931,17 @@ export class B2bBillingService {
     const isInterState = defaultIsInterState(wo.branchState);
     const placeOfSupply = defaultPlaceOfSupply(wo.branchState, isInterState);
 
+    const slugLower = (wo.categorySlug || '').toLowerCase();
+    const defaultPartHsn = slugLower.includes('ac')
+      ? '8415'
+      : slugLower.includes('refrigerator') || slugLower.includes('fridge')
+        ? '8418'
+        : slugLower.includes('geyser')
+          ? '8516'
+          : slugLower.includes('washing')
+            ? '8450'
+            : DEFAULT_HSN_SAC;
+
     const suggestedLines = [
       {
         lineType: 'SERVICE' as const,
@@ -950,7 +961,7 @@ export class B2bBillingService {
           description: p.name,
           partCode: p.part?.partCode ?? p.partNumber ?? null,
           sourcePartId: p.id,
-          hsnSacCode: '8415',
+          hsnSacCode: defaultPartHsn,
           quantity: p.quantity,
           unit: p.unit || 'pcs',
           // Admin enters spare part prices manually; pre-seed catalog selling price only if configured
@@ -1392,41 +1403,44 @@ export class B2bBillingService {
 
     // Atomic CAS: clear pdfStorageKey before re-uploading so a transient S3 error
     // never leaves downloads serving the stale unpaid "ISSUED" PDF.
-    const cas = await this.prisma.b2bInvoice.updateMany({
-      where: { id: invoiceId, status: 'ISSUED' },
-      data: {
-        status: 'SETTLED',
-        settledAt,
-        settledReference,
-        settledByAdminId: admin.id,
-        pdfStorageKey: null,
-        pdfGeneratedAt: null,
-      },
+    const settleResult = await this.prisma.$transaction(async (tx) => {
+      const cas = await tx.b2bInvoice.updateMany({
+        where: { id: invoiceId, status: 'ISSUED' },
+        data: {
+          status: 'SETTLED',
+          settledAt,
+          settledReference,
+          settledByAdminId: admin.id,
+          pdfStorageKey: null,
+          pdfGeneratedAt: null,
+        },
+      });
+      const row = await tx.b2bInvoice.findUnique({
+        where: { id: invoiceId },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (!row) throw new NotFoundException('Invoice not found.');
+      if (cas.count === 1) {
+        await tx.b2bWorkOrderEvent.create({
+          data: {
+            workOrderId: row.workOrderId,
+            organizationId: row.organizationId,
+            type: 'INVOICE_SETTLED',
+            actorType: 'ADMIN',
+            actorAdminId: admin.id,
+            actorName: admin.name,
+            internal: true,
+            note: `Marked tax invoice ${row.invoiceNumber} settled${settledReference ? ` (Ref: ${settledReference})` : ''}.`,
+          },
+        });
+      }
+      return { didSettle: cas.count === 1, row };
     });
 
-    const updated = await this.prisma.b2bInvoice.findUnique({
-      where: { id: invoiceId },
-      include: { lines: { orderBy: { sortOrder: 'asc' } } },
-    });
-    if (!updated) throw new NotFoundException('Invoice not found.');
-    if (cas.count !== 1) {
+    const updated = settleResult.row;
+    if (!settleResult.didSettle) {
       return this.toAdminInvoiceDto(updated);
     }
-
-    await this.prisma.b2bWorkOrderEvent
-      .create({
-        data: {
-          workOrderId: updated.workOrderId,
-          organizationId: updated.organizationId,
-          type: 'INVOICE_SETTLED',
-          actorType: 'ADMIN',
-          actorAdminId: admin.id,
-          actorName: admin.name,
-          internal: true,
-          note: `Marked tax invoice ${updated.invoiceNumber} settled${settledReference ? ` (Ref: ${settledReference})` : ''}.`,
-        },
-      })
-      .catch(() => undefined);
 
     // Refresh PDF so the PAID / SETTLED status stamp appears in downloaded copies
     const refreshed = await this.persistPdfSnapshot(updated);
@@ -1510,11 +1524,20 @@ export class B2bBillingService {
       ];
     }
 
-    const rows = await this.prisma.b2bInvoice.findMany({
-      where,
-      orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
-      take: 200,
-    });
+    const [rows, totalCount, grouped] = await Promise.all([
+      this.prisma.b2bInvoice.findMany({
+        where,
+        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
+        take: 200,
+      }),
+      this.prisma.b2bInvoice.count({ where }),
+      this.prisma.b2bInvoice.groupBy({
+        by: ['status'],
+        where,
+        _count: { _all: true },
+        _sum: { totalPaise: true },
+      }),
+    ]);
 
     const items = rows.map((r) =>
       this.toPortalInvoiceDto({ ...r, lines: [] }),
@@ -1524,20 +1547,23 @@ export class B2bBillingService {
     let issuedCount = 0;
     let settledCount = 0;
 
-    for (const inv of rows) {
-      totalBilledMinor += inv.totalPaise;
-      if (inv.status === 'SETTLED') {
-        settledMinor += inv.totalPaise;
-        settledCount++;
+    for (const g of grouped) {
+      const amt = g._sum.totalPaise ?? 0;
+      const cnt = g._count._all ?? 0;
+      totalBilledMinor += amt;
+      if (g.status === 'SETTLED') {
+        settledMinor += amt;
+        settledCount += cnt;
       } else {
-        issuedCount++;
+        issuedCount += cnt;
       }
     }
 
     return {
       items,
+      truncated: totalCount > rows.length,
       summary: {
-        totalCount: rows.length,
+        totalCount,
         issuedCount,
         settledCount,
         totalBilledMinor,

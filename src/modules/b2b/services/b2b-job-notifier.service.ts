@@ -139,9 +139,13 @@ export class B2bJobNotifierService {
       workOrderId: data.workOrderId,
       requestNumber: data.requestNumber,
       status: data.status,
+      version: String(data.version),
+      urgency: data.urgency,
+      branchPinCode: data.branchPinCode,
       serviceTitle: data.serviceTitle,
       organizationName: data.organizationName,
       branchName: data.branchName,
+      at: data.at,
     };
   }
 
@@ -186,6 +190,17 @@ export class B2bJobNotifierService {
               (!opts.only || opts.only.includes(r.technicianId)),
           )
           .map(async (r) => {
+            const stillValid = await this.technicians
+              .isDeliveryStillValid({
+                organizationId: job.organizationId,
+                branchId: job.branchId,
+                technicianId: r.technicianId,
+                assignmentVersion: r.assignmentVersion,
+                categorySlug: job.categorySlug,
+                serviceId: job.serviceId,
+              })
+              .catch(() => true);
+            if (!stillValid) return;
             this.emit(r, data);
             await this.push.sendB2bJobPush(r.technicianUserId, 'alert', {
               title: `🚨 ${urgent}New business job`,
@@ -211,31 +226,33 @@ export class B2bJobNotifierService {
         categorySlug: job.categorySlug,
         serviceId: job.serviceId,
       });
-      let targets = res.eligible ? res.recipients : [];
-      if (!targets.length) {
-        // Fallback when org/branch is disabled/suspended or roster changed:
-        // still silence active or recently removed dedicated technicians for this org.
-        const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
-          where: {
-            organizationId: job.organizationId,
-          },
-          select: {
-            technicianId: true,
-            technician: { select: { userId: true } },
-          },
-        });
-        const seen = new Set<string>();
-        targets = assignments
-          .filter((a) => {
-            if (!a.technician?.userId || seen.has(a.technicianId)) return false;
-            seen.add(a.technicianId);
-            return true;
-          })
-          .map((a) => ({
+      const targetMap = new Map<string, { technicianId: string; technicianUserId: string }>();
+      if (res.eligible) {
+        for (const r of res.recipients) {
+          targetMap.set(r.technicianId, {
+            technicianId: r.technicianId,
+            technicianUserId: r.technicianUserId,
+          });
+        }
+      }
+      // Always include all dedicated technicians ever assigned to this org so
+      // anyone who heard AVAILABLE before losing skill/PIN/assignment is silenced.
+      const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
+        where: { organizationId: job.organizationId },
+        select: {
+          technicianId: true,
+          technician: { select: { userId: true } },
+        },
+      });
+      for (const a of assignments) {
+        if (a.technician?.userId && !targetMap.has(a.technicianId)) {
+          targetMap.set(a.technicianId, {
             technicianId: a.technicianId,
             technicianUserId: a.technician.userId,
-          })) as typeof targets;
+          });
+        }
       }
+      const targets = Array.from(targetMap.values());
       if (!targets.length) return;
       const data = this.payload(job, 'WITHDRAWN');
       await Promise.all(
@@ -300,11 +317,19 @@ export class B2bJobNotifierService {
         at: new Date().toISOString(),
       },
     );
-    if (
-      action !== 'REMARK_MISSED' &&
-      action !== 'INTERNAL_NOTE' &&
-      action !== 'NOTE'
-    ) {
+    const PORTAL_HIDDEN_WORK_ORDER_ACTIONS = new Set([
+      'REMARK_MISSED',
+      'REMARK_EDITED',
+      'INTERNAL_NOTE',
+      'NOTE',
+      'PARTS',
+      'START_CODE_REGENERATED',
+      'HAPPY_CODE_REGENERATED',
+      'URGENCY_CHANGED',
+      'INVOICE_ISSUED',
+      'INVOICE_SETTLED',
+    ]);
+    if (!PORTAL_HIDDEN_WORK_ORDER_ACTIONS.has(action)) {
       void this.toPortalWorkOrder(workOrderId, action);
     }
   }

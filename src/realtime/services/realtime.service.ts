@@ -444,7 +444,6 @@ export class RealtimeService {
     const rooms = new Set<string>([
       `b2b:org:${params.organizationId}:admin`,
       `b2b:org:${params.organizationId}:wo:all`,
-      `b2b:org:${params.organizationId}:all`,
     ]);
     if (params.branchId) {
       rooms.add(`b2b:org:${params.organizationId}:branch:${params.branchId}:wo`);

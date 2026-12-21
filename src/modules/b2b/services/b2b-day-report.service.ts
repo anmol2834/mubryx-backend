@@ -295,15 +295,27 @@ export class B2bDayReportService
       this.logger.warn(
         `Day report settle failed for ${workOrderId}: ${(e as Error).message}`,
       );
+      // Never swallow SQL errors inside an enclosing transaction (causes 25P02 downstream).
+      if (tx) throw e;
       return new Set();
     }
   }
 
-  /** Unfiled past days for this technician (any business, any job). */
+  /** Unfiled past days for this technician (only orgs where technician is still assigned). */
   async overdue(technicianId: string) {
     await this.settle({ assignedTechnicianId: technicianId });
     const rows = await this.prisma.b2bJobRemark.findMany({
-      where: { technicianId, status: 'MISSED' },
+      where: {
+        technicianId,
+        status: 'MISSED',
+        workOrder: {
+          organization: {
+            technicianAssignments: {
+              some: { technicianId },
+            },
+          },
+        },
+      },
       orderBy: { workDate: 'asc' },
       take: 50,
       select: {
@@ -446,9 +458,12 @@ export class B2bDayReportService
     let nextVisitOn: Date | null = null;
     if (body.nextVisitOn) {
       const d = new Date(`${body.nextVisitOn}T00:00:00.000Z`);
+      const isStrictCalendarDate =
+        !Number.isNaN(d.getTime()) &&
+        d.toISOString().slice(0, 10) === body.nextVisitOn;
       const min = late ? ctx.workDate : istDay();
       if (
-        Number.isNaN(d.getTime()) ||
+        !isStrictCalendarDate ||
         d < min ||
         d > addDays(istDay(), MAX_NEXT_VISIT_DAYS)
       ) {

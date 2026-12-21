@@ -570,7 +570,7 @@ export class B2bWorkOrderService {
         errorCode: 'IDEMPOTENCY_KEY_REUSED',
       });
     }
-    return this.detailFor(actor, existing.id, { allowAnyBranch: true });
+    return this.detailFor(actor, existing.id);
   }
 
   // ── Read ────────────────────────────────────────────────────────────────

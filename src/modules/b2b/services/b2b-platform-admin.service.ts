@@ -935,6 +935,10 @@ export class B2bPlatformAdminService {
       branchId,
       action: 'BRANCH_UPDATED',
     });
+    if (input.isActive === false && current.isActive) {
+      // Force live sockets to re-authenticate and drop the deactivated branch room.
+      this.realtime?.disconnectB2bOrganization?.(id);
+    }
     return this.getBranch(id, branchId);
   }
 
@@ -1305,10 +1309,14 @@ export class B2bPlatformAdminService {
       }
       return {
         ownerMemberId: ownerId,
+        affectedMemberIds: Array.from(affected),
         revoked,
         transferred: Boolean(body.newOwnerMemberId),
       };
     });
+    if (result.affectedMemberIds.length > 0) {
+      this.realtime?.disconnectB2bMembers?.(result.affectedMemberIds);
+    }
     void this.audit.log({
       userId: adminId,
       action: 'B2B_OWNER_RECOVERY',

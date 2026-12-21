@@ -36,6 +36,7 @@ interface CachedSession {
 
 /** `typ` claim of the short-lived tickets the admin browser uses for sockets. */
 export const SOCKET_TICKET_TYPE = 'socket';
+export const B2B_SOCKET_TICKET_TYPE = 'b2b_socket_ticket';
 
 export async function validateAccessTokenPayload(
   prisma: PrismaService,
@@ -48,7 +49,10 @@ export async function validateAccessTokenPayload(
   }
   // Socket tickets are only valid for the Socket.IO handshake, never as an
   // HTTP bearer or for file access.
-  if (payload.typ === SOCKET_TICKET_TYPE && !options.allowSocketTicket) {
+  if (
+    payload.typ === B2B_SOCKET_TICKET_TYPE ||
+    (payload.typ === SOCKET_TICKET_TYPE && !options.allowSocketTicket)
+  ) {
     return null;
   }
 
