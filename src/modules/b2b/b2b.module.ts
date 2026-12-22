@@ -9,6 +9,7 @@ import { B2bPortalController } from './controllers/b2b-portal.controller';
 import { AdminB2bController } from './controllers/admin-b2b.controller';
 import { B2bAuthService } from './services/b2b-auth.service';
 import { B2bPasswordService } from './services/b2b-password.service';
+import { B2bOwnerSecurityService } from './services/b2b-owner-security.service';
 import { B2bPlatformAdminService } from './services/b2b-platform-admin.service';
 import { B2bRosterService } from './services/b2b-roster.service';
 import { B2bRecoveryService } from './services/b2b-recovery.service';
@@ -49,6 +50,7 @@ import { PartsCatalogModule } from '../parts-catalog/parts-catalog.module';
     B2bConfig,
     B2bAuthService,
     B2bPasswordService,
+    B2bOwnerSecurityService,
     B2bPlatformAdminService,
     B2bRosterService,
     B2bRecoveryService,

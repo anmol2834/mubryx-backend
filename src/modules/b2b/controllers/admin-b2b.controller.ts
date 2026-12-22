@@ -35,6 +35,7 @@ import {
 } from '../dto/b2b-attendance.dto';
 import {
   IssueB2bInvoiceDto,
+  ReissueB2bInvoiceDto,
   SettleB2bInvoiceDto,
 } from '../dto/b2b-billing.dto';
 import {
@@ -93,6 +94,7 @@ export class AdminB2bController {
     @Query('organizationId') organizationId?: string,
     @Query('branchId') branchId?: string,
     @Query('status') status?: string,
+    @Query('warranty') warranty?: string,
     @Query('search') search?: string,
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
@@ -101,6 +103,7 @@ export class AdminB2bController {
       organizationId,
       branchId,
       status: status?.slice(0, 200),
+      warranty: warranty?.slice(0, 16),
       search,
       cursor: cursor?.slice(0, 400),
       limit,
@@ -110,6 +113,12 @@ export class AdminB2bController {
   @Get('work-orders/:id')
   workOrderDetail(@Param('id') id: string) {
     return this.workOrders.detail(id);
+  }
+
+  /** Complete warranty reopen audit chain (every visit sharing the root work order). */
+  @Get('work-orders/:id/previous-audit')
+  workOrderAudit(@Param('id') id: string) {
+    return this.jobs.previousAudit(id, { audience: 'ADMIN' });
   }
 
   @Post('work-orders/:id/hold')
@@ -188,16 +197,15 @@ export class AdminB2bController {
     @Param('id') id: string,
     @Body() body: AdminAssignJobDto,
   ) {
-    const admin = await this.prisma.user.findUnique({
-      where: { id: user.sub },
-      select: { name: true },
-    });
-    await this.jobs.assignByAdmin(
-      user.sub,
-      admin?.name?.trim() || 'Mubryx admin',
-      id,
-      body,
-    );
+    let adminName: string = user?.name?.trim?.() || '';
+    if (!adminName) {
+      const admin = await this.prisma.user.findUnique({
+        where: { id: user.sub },
+        select: { name: true },
+      });
+      adminName = admin?.name?.trim() || 'Mubryx admin';
+    }
+    await this.jobs.assignByAdmin(user.sub, adminName, id, body);
     return this.workOrders.detail(id);
   }
 
@@ -523,6 +531,17 @@ export class AdminB2bController {
     @Body() body: SettleB2bInvoiceDto,
   ) {
     return this.billing.settleInvoice(invoiceId, body, user.sub);
+  }
+
+  /** Edit & reissue an invoice ONLY after the business owner rejected it (DISPUTED). */
+  @Post('billing/invoices/:invoiceId/reissue')
+  @HttpCode(HttpStatus.OK)
+  reissueBillingInvoice(
+    @CurrentUser() user: any,
+    @Param('invoiceId') invoiceId: string,
+    @Body() body: ReissueB2bInvoiceDto,
+  ) {
+    return this.billing.reissueInvoice(invoiceId, body, user.sub);
   }
 
   @Get('billing/invoices/:invoiceId/pdf')

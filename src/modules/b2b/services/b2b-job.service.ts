@@ -38,16 +38,25 @@ import {
   type MultipartPart,
   type MultipartRequest,
 } from './b2b-work-order.service';
-import type {
+import {
   AdminAssignJobDto,
   JobCompleteDto,
   JobDayReportDto,
   JobDiagnosisDto,
+  JobMarkNewFaultDto,
+  JobNotAvailableDto,
   JobPartDto,
   JobPhotoKind,
   JobStartDto,
 } from '../dto/b2b-job.dto';
 import { JOB_PHOTO_KINDS } from '../dto/b2b-job.dto';
+import {
+  B2B_WARRANTY_DAYS,
+  NEW_FAULT_RESOLUTION,
+  computeWarrantyExpiresAt,
+  computeWarrantyMeta,
+  resolveWarrantyRootId,
+} from '../b2b-warranty.util';
 
 /** Wrong code attempts before a code locks (the business regenerates it). */
 export const MAX_CODE_ATTEMPTS = 5;
@@ -142,6 +151,16 @@ const JOB_ROW_SELECT = {
   assignedAt: true,
   startedAt: true,
   completedAt: true,
+  verifiedAt: true,
+  isWarrantyReopen: true,
+  reopenedFromId: true,
+  warrantyRootId: true,
+  warrantyExpiresAt: true,
+  reopenCount: true,
+  reopenReason: true,
+  previousTechnicianId: true,
+  previousTechnicianName: true,
+  unavailableTechnicianIds: true,
   createdAt: true,
   updatedAt: true,
   organization: { select: { displayName: true } },
@@ -173,6 +192,10 @@ function toJobRow(w: JobRow) {
     branchAddress: [w.branchAddress, w.branchCity].filter(Boolean).join(', '),
     branchPinCode: w.branchPinCode,
     photoCount: w._count.attachments,
+    isWarrantyReopen: w.isWarrantyReopen,
+    reopenCount: w.reopenCount,
+    reopenReason: w.reopenReason,
+    previousTechnicianName: w.previousTechnicianName,
     assignedAt: w.assignedAt?.toISOString() ?? null,
     startedAt: w.startedAt?.toISOString() ?? null,
     completedAt: w.completedAt?.toISOString() ?? null,
@@ -264,6 +287,116 @@ export class B2bJobService {
     tx?: any,
   ): Promise<Set<string>> {
     return this.dayReports.settleJob(workOrderId, tx);
+  }
+
+  /** Exposed so B2bWorkOrderService.reopen() shares the exact CSPRNG code generator. */
+  generateCode(): string {
+    return newCode();
+  }
+
+  /**
+   * Returns eligible dedicated technicians STRICTLY within `job.organizationId`
+   * (active assignment, branch PIN covered, approved, active user, JOB_BASED,
+   * and skill matching `job.categorySlug` or its parent category).
+   * Never routes outside the organization.
+   */
+  async resolveReopenTechPool(
+    db: PrismaService | Prisma.TransactionClient,
+    job: {
+      organizationId: string;
+      branchPinCode: string;
+      categorySlug: string;
+    },
+    excludeIds: readonly string[],
+  ): Promise<
+    Array<{
+      technicianId: string;
+      userId: string;
+      fullName: string;
+      phone: string | null;
+      activeJobs: number;
+    }>
+  > {
+    const excluded = new Set(excludeIds.filter(Boolean));
+    const slugLower = String(job.categorySlug ?? '').trim().toLowerCase();
+
+    const assignments = await db.b2bTechnicianAssignment.findMany({
+      where: {
+        organizationId: job.organizationId,
+        status: 'ACTIVE',
+        coveredPinCodes: { has: job.branchPinCode },
+        technician: {
+          onboardingStatus: 'APPROVED',
+          workforceMode: 'JOB_BASED',
+          user: { isActive: true },
+        },
+      },
+      select: {
+        technicianId: true,
+        technician: {
+          select: {
+            id: true,
+            userId: true,
+            fullName: true,
+            user: { select: { phone: true } },
+            skills: { select: { id: true, slug: true } },
+          },
+        },
+      },
+    });
+
+    if (!assignments.length) return [];
+
+    // Resolve category parent so a tech holding the parent category skill matches.
+    const cat = slugLower
+      ? await db.category.findFirst({
+          where: { slug: { equals: slugLower, mode: 'insensitive' } },
+          select: { id: true, slug: true, parentId: true },
+        })
+      : null;
+    const validCatIds = new Set(
+      [cat?.id, cat?.parentId].filter((v): v is string => Boolean(v)),
+    );
+
+    const eligible = assignments
+      .filter((a) => {
+        if (excluded.has(a.technicianId)) return false;
+        const skills = a.technician.skills ?? [];
+        if (!skills.length) return false;
+        if (!slugLower) return true;
+        return skills.some(
+          (s) =>
+            validCatIds.has(s.id) ||
+            String(s.slug ?? '').trim().toLowerCase() === slugLower,
+        );
+      })
+      .map((a) => ({
+        technicianId: a.technicianId,
+        userId: a.technician.userId,
+        fullName: a.technician.fullName ?? 'Technician',
+        phone: a.technician.user?.phone ?? null,
+      }));
+
+    if (!eligible.length) return [];
+
+    const loads = await db.b2bWorkOrder.groupBy({
+      by: ['assignedTechnicianId'],
+      where: {
+        assignedTechnicianId: { in: eligible.map((e) => e.technicianId) },
+        status: { in: ['ASSIGNED', 'IN_PROGRESS'] },
+      },
+      _count: { _all: true },
+    });
+    const loadMap = new Map(
+      loads.map((l) => [l.assignedTechnicianId, l._count._all]),
+    );
+
+    return eligible
+      .map((e) => ({ ...e, activeJobs: loadMap.get(e.technicianId) ?? 0 }))
+      .sort(
+        (a, b) =>
+          a.activeJobs - b.activeJobs || a.fullName.localeCompare(b.fullName),
+      );
   }
 
   notifySettledTechnician(workOrderId: string, technicianId: string): void {
@@ -438,6 +571,7 @@ export class B2bJobService {
         happyCodeAttempts: true,
         issueCause: true,
         noPartsUsed: true,
+        isWarrantyReopen: true,
         startedAt: true,
         startLat: true,
         startLng: true,
@@ -596,6 +730,7 @@ export class B2bJobService {
         ...JOB_ROW_SELECT,
         issueCause: true,
         noPartsUsed: true,
+        isWarrantyReopen: true,
         diagnosedAt: true,
         remarks: { where: { workDate: istWorkDate() }, select: { id: true } },
         parts: {
@@ -794,6 +929,561 @@ export class B2bJobService {
     void this.notifier.announce(w.id, { exclude: tech.id });
     this.notifier.toAdmins(w.id, 'RELEASED');
     return { released: true };
+  }
+
+  /**
+   * On a warranty reopen job, an assigned technician who cannot attend marks
+   * themselves unavailable with a mandatory reason. The job transfers strictly
+   * to another eligible technician in the SAME organization.
+   */
+  async markNotAvailable(
+    userId: string,
+    id: string,
+    body: JobNotAvailableDto,
+  ) {
+    const tech = await this.me(userId);
+    const reason = cleanText(body.reason);
+    if (!reason || reason.length < 5) {
+      throw new BadRequestException({
+        message: 'Tell us why you are not available (at least 5 characters).',
+        field: 'reason',
+      });
+    }
+    const workOrderId = String(id ?? '').slice(0, 64);
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${workOrderId} FOR UPDATE`;
+      }
+      const w = await tx.b2bWorkOrder.findUnique({
+        where: { id: workOrderId },
+        select: {
+          id: true,
+          organizationId: true,
+          branchPinCode: true,
+          categorySlug: true,
+          serviceTitle: true,
+          branchName: true,
+          status: true,
+          version: true,
+          assignedTechnicianId: true,
+          isWarrantyReopen: true,
+          unavailableTechnicianIds: true,
+        },
+      });
+      if (!w || w.assignedTechnicianId !== tech.id) {
+        throw new NotFoundException('Job not found.');
+      }
+      if (!w.isWarrantyReopen) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'Only warranty reopen jobs support unavailable handoff.',
+          'NOT_WARRANTY_REOPEN',
+        );
+      }
+      if (w.status !== 'ASSIGNED') {
+        throw err(
+          HttpStatus.CONFLICT,
+          this.statusMessage(w.status),
+          'JOB_STATE',
+        );
+      }
+      if (body.expectedVersion && body.expectedVersion !== w.version) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'This job changed a moment ago. Refresh and try again.',
+          'VERSION_CONFLICT',
+        );
+      }
+      const nextUnavailable = Array.from(
+        new Set([...(w.unavailableTechnicianIds ?? []), tech.id]),
+      );
+      const pool = await this.resolveReopenTechPool(tx, w, nextUnavailable);
+      if (!pool.length) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'No other eligible technician is assigned to this organization.',
+          'NO_OTHER_ORG_TECHNICIAN',
+        );
+      }
+      const nextTech = pool[0];
+      const upd = await tx.b2bWorkOrder.updateMany({
+        where: {
+          id: w.id,
+          assignedTechnicianId: tech.id,
+          status: 'ASSIGNED',
+          version: w.version,
+        },
+        data: {
+          assignedTechnicianId: nextTech.technicianId,
+          assignedTechnicianName: nextTech.fullName,
+          assignedAt: new Date(),
+          assignedByAdminId: null,
+          unavailableTechnicianIds: nextUnavailable,
+          startOtp: newCode(),
+          startOtpAttempts: 0,
+          happyCode: newCode(),
+          happyCodeAttempts: 0,
+          version: { increment: 1 },
+        },
+      });
+      if (upd.count !== 1) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'This job changed a moment ago. Refresh and try again.',
+          'VERSION_CONFLICT',
+        );
+      }
+      await this.event(tx, w, tech, 'REOPEN_UNAVAILABLE', {
+        from: 'ASSIGNED',
+        to: 'ASSIGNED',
+        note: reason,
+        internal: false,
+      });
+      await tx.b2bWorkOrderEvent.create({
+        data: {
+          workOrderId: w.id,
+          organizationId: w.organizationId,
+          type: 'REASSIGNED',
+          fromStatus: 'ASSIGNED',
+          toStatus: 'ASSIGNED',
+          actorType: 'SYSTEM',
+          actorName: 'Mubryx dispatch',
+          note: `Transferred to ${nextTech.fullName} (same organization).`,
+          internal: false,
+        },
+      });
+      return { w, nextTech };
+    });
+
+    void this.notifier.toTechnician(outcome.w.id, tech.id, 'UNASSIGNED', {
+      title: 'Warranty job transferred',
+      body: `Transferred to ${outcome.nextTech.fullName}.`,
+    });
+    void this.notifier.toTechnician(
+      outcome.w.id,
+      outcome.nextTech.technicianId,
+      'ASSIGNED',
+      {
+        title: 'Warranty reopen job',
+        body: `${outcome.w.serviceTitle} · ${outcome.w.branchName} (${outcome.w.branchPinCode})`,
+        ring: true,
+      },
+    );
+    this.notifier.toAdmins(outcome.w.id, 'REASSIGNED');
+    return {
+      transferred: true,
+      workOrderId: outcome.w.id,
+      toTechnicianName: outcome.nextTech.fullName,
+    };
+  }
+
+  /** Technician-scoped Previous Audit loader (checks ownership/eligibility first). */
+  async previousAuditForTechnician(userId: string, id: string) {
+    const tech = await this.me(userId);
+    const scopes = await this.scopes(tech.id);
+    const v = await this.visibleJob(tech, scopes, id);
+    return this.previousAudit(v.id, { audience: 'TECHNICIAN' });
+  }
+
+  /**
+   * Close a warranty reopen visit on site when the fault found is completely
+   * new and unrelated to the original complaint. Requires arriving on site
+   * (IN_PROGRESS via Start Code) and an explicit reason. Clears the active
+   * reopen lock on the root without resetting the root's 30-day expiry window.
+   */
+  async markNewFault(
+    userId: string,
+    id: string,
+    body: JobMarkNewFaultDto,
+  ) {
+    const tech = await this.me(userId);
+    const explanation = cleanText(body.explanation);
+    if (!explanation || explanation.length < 15) {
+      throw new BadRequestException({
+        message:
+          'Explain why this is a new fault unrelated to the original service (at least 15 characters).',
+        field: 'explanation',
+      });
+    }
+    const w = await this.lockedJob(tech, id, ['IN_PROGRESS']);
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+      }
+      const live = await tx.b2bWorkOrder.findUnique({
+        where: { id: w.id },
+        select: {
+          version: true,
+          status: true,
+          assignedTechnicianId: true,
+          isWarrantyReopen: true,
+          diagnosedAt: true,
+          issueCause: true,
+        },
+      });
+      if (!live || live.assignedTechnicianId !== tech.id) {
+        throw new NotFoundException('Job not found.');
+      }
+      if (!live.isWarrantyReopen) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'Only warranty reopen visits can be closed as a new fault.',
+          'NOT_WARRANTY_REOPEN',
+        );
+      }
+      if (live.status !== 'IN_PROGRESS') {
+        throw err(
+          HttpStatus.CONFLICT,
+          this.statusMessage(live.status),
+          'JOB_STATE',
+        );
+      }
+      if (body.expectedVersion && body.expectedVersion !== live.version) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'This job changed a moment ago. Refresh and try again.',
+          'VERSION_CONFLICT',
+        );
+      }
+      const res = await tx.b2bWorkOrder.updateMany({
+        where: {
+          id: w.id,
+          assignedTechnicianId: tech.id,
+          status: 'IN_PROGRESS',
+          version: live.version,
+        },
+        data: {
+          status: 'CLOSED',
+          resolution: NEW_FAULT_RESOLUTION,
+          issueCause: body.cause ?? live.issueCause ?? null,
+          diagnosisNotes: explanation,
+          diagnosedAt: live.diagnosedAt ?? now,
+          workSummary: explanation,
+          completedAt: now,
+          verifiedAt: now,
+          completeLat: body.lat ?? null,
+          completeLng: body.lng ?? null,
+          version: { increment: 1 },
+        },
+      });
+      if (res.count !== 1) {
+        throw err(
+          HttpStatus.CONFLICT,
+          'This job changed a moment ago. Refresh and try again.',
+          'VERSION_CONFLICT',
+        );
+      }
+      await this.event(tx, w, tech, 'NEW_FAULT_CLOSED', {
+        from: 'IN_PROGRESS',
+        to: 'CLOSED',
+        note: `Closed as new fault (not covered under original ${B2B_WARRANTY_DAYS}-day warranty): ${explanation}`,
+        internal: false,
+      });
+    });
+    this.afterChange(w.id, tech.id, 'NEW_FAULT_CLOSED');
+    return this.view(w.id, { audience: 'TECHNICIAN', technicianId: tech.id });
+  }
+
+  /**
+   * Chronological audit of prior visit(s) sharing the same warranty root.
+   * For ADMIN, also returns `allChainVisits` covering EVERY visit in the chain
+   * (original + all reopens + new fault closures) anchored to the root expiry.
+   * Privacy-safe: never exposes OTP/happy codes, prices, or admin staff names.
+   */
+  async previousAudit(
+    workOrderId: string,
+    opts: { audience: 'TECHNICIAN' | 'BUSINESS' | 'ADMIN' },
+  ) {
+    const current = await this.prisma.b2bWorkOrder.findUnique({
+      where: { id: workOrderId },
+      select: {
+        id: true,
+        requestNumber: true,
+        isWarrantyReopen: true,
+        reopenedFromId: true,
+        warrantyRootId: true,
+        reopenCount: true,
+        reopenReason: true,
+        warrantyExpiresAt: true,
+        completedAt: true,
+        verifiedAt: true,
+        createdAt: true,
+      },
+    });
+    if (!current) throw new NotFoundException('Service request not found.');
+    const rootId = resolveWarrantyRootId(current);
+    const includeAll = opts.audience === 'ADMIN';
+    const chainRows = await this.prisma.b2bWorkOrder.findMany({
+      where: includeAll
+        ? { OR: [{ id: rootId }, { warrantyRootId: rootId }] }
+        : {
+            OR: [{ id: rootId }, { warrantyRootId: rootId }],
+            id: { not: current.id },
+            createdAt: { lt: current.createdAt },
+          },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        requestNumber: true,
+        status: true,
+        serviceTitle: true,
+        categoryName: true,
+        issueSummary: true,
+        branchName: true,
+        branchAddress: true,
+        branchCity: true,
+        branchPinCode: true,
+        assignedTechnicianName: true,
+        isWarrantyReopen: true,
+        reopenReason: true,
+        reopenCount: true,
+        warrantyExpiresAt: true,
+        resolution: true,
+        workSummary: true,
+        issueCause: true,
+        diagnosisNotes: true,
+        diagnosedAt: true,
+        noPartsUsed: true,
+        startedAt: true,
+        completedAt: true,
+        verifiedAt: true,
+        createdAt: true,
+        attachments: {
+          where: { status: 'ATTACHED' },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            storageKey: true,
+            mimeType: true,
+            sizeBytes: true,
+          },
+        },
+        jobPhotos: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            kind: true,
+            storageKey: true,
+            mimeType: true,
+            sizeBytes: true,
+            createdAt: true,
+          },
+        },
+        parts: {
+          where: {
+            removedAt: null,
+            ...(opts.audience === 'BUSINESS'
+              ? { status: { not: 'REJECTED' } }
+              : {}),
+          },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            partCode: true,
+            partNumber: true,
+            serialNumber: true,
+            quantity: true,
+            unit: true,
+            notes: true,
+            photoId: true,
+            status: true,
+            createdAt: true,
+          },
+        },
+        remarks: {
+          where:
+            opts.audience === 'BUSINESS'
+              ? { status: { not: 'MISSED' } }
+              : undefined,
+          orderBy: { workDate: 'asc' },
+          select: {
+            id: true,
+            workDate: true,
+            status: true,
+            progress: true,
+            note: true,
+            pendingNote: true,
+            visitedSite: true,
+            nextVisitOn: true,
+            technicianName: true,
+            submittedAt: true,
+          },
+        },
+        events: {
+          where: opts.audience === 'ADMIN' ? undefined : { internal: false },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            type: true,
+            fromStatus: true,
+            toStatus: true,
+            actorType: true,
+            actorName: true,
+            note: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+
+    const allAttachments = chainRows.flatMap((v) => v.attachments);
+    const allJobPhotos = chainRows.flatMap((v) => v.jobPhotos);
+    const [signedAttachments, signedJobPhotos] = await Promise.all([
+      allAttachments.length
+        ? this.media.urlsFor(allAttachments)
+        : Promise.resolve([]),
+      allJobPhotos.length
+        ? this.media.urlsFor(allJobPhotos)
+        : Promise.resolve([]),
+    ]);
+    const attUrl = new Map(signedAttachments.map((a) => [a.id, a.url]));
+    const jobPhotoUrl = new Map(signedJobPhotos.map((p) => [p.id, p.url]));
+
+    const mapVisit = (v: (typeof chainRows)[number], idx: number) => {
+      const photosByKind = (k: JobPhotoKind) =>
+        v.jobPhotos
+          .filter((p) => p.kind === k)
+          .map((p) => ({
+            id: p.id,
+            url: jobPhotoUrl.get(p.id) ?? '',
+            createdAt: p.createdAt.toISOString(),
+          }))
+          .filter((p) => Boolean(p.url));
+
+      return {
+        visitNumber: idx + 1,
+        id: v.id,
+        requestNumber: v.requestNumber,
+        status: v.status,
+        isOriginal: !v.isWarrantyReopen,
+        isCurrent: v.id === current.id,
+        reopenCount: v.reopenCount,
+        reopenReason: v.reopenReason,
+        serviceTitle: v.serviceTitle,
+        serviceCategory: v.categoryName,
+        issueSummary: v.issueSummary,
+        branchName: v.branchName,
+        branchAddress: [v.branchAddress, v.branchCity]
+          .filter(Boolean)
+          .join(', '),
+        branchPinCode: v.branchPinCode,
+        technicianName: v.assignedTechnicianName ?? 'Unassigned',
+        startedAt: v.startedAt?.toISOString() ?? null,
+        completedAt: v.completedAt?.toISOString() ?? null,
+        verifiedAt: v.verifiedAt?.toISOString() ?? null,
+        createdAt: v.createdAt.toISOString(),
+        resolution: v.resolution,
+        isNewFaultClosed: v.resolution === NEW_FAULT_RESOLUTION,
+        workSummary: v.workSummary,
+        diagnosis: v.issueCause
+          ? {
+              cause: v.issueCause,
+              notes: v.diagnosisNotes,
+              at: v.diagnosedAt?.toISOString() ?? null,
+            }
+          : null,
+        noPartsUsed: v.noPartsUsed,
+        requestPhotos: v.attachments
+          .map((a) => ({ id: a.id, url: attUrl.get(a.id) ?? '' }))
+          .filter((p) => Boolean(p.url)),
+        photos: {
+          diagnosis: photosByKind('DIAGNOSIS'),
+          part: photosByKind('PART'),
+          completion: photosByKind('COMPLETION'),
+        },
+        parts: v.parts.map((p) => ({
+          id: p.id,
+          name: p.name,
+          partCode: p.partCode,
+          partNumber: p.partNumber,
+          serialNumber: p.serialNumber,
+          quantity: p.quantity,
+          unit: p.unit,
+          notes: p.notes,
+          photoUrl: p.photoId ? (jobPhotoUrl.get(p.photoId) ?? null) : null,
+          createdAt: p.createdAt.toISOString(),
+          ...(opts.audience === 'BUSINESS' ? {} : { status: p.status }),
+        })),
+        dayReports: v.remarks.map((r) => ({
+          id: r.id,
+          workDate: dayKey(r.workDate),
+          status: r.status,
+          progress: r.progress,
+          note: r.note,
+          pendingNote: r.pendingNote,
+          visitedSite: r.visitedSite,
+          nextVisitOn: r.nextVisitOn ? dayKey(r.nextVisitOn) : null,
+          technicianName: r.technicianName,
+          submittedAt: r.submittedAt?.toISOString() ?? null,
+        })),
+        timeline: v.events
+          .filter(
+            (e) =>
+              opts.audience === 'ADMIN' ||
+              (e.type !== 'INVOICE_ISSUED' && e.type !== 'INVOICE_SETTLED'),
+          )
+          .map((e) => ({
+            id: e.id,
+            type: e.type,
+            fromStatus: e.fromStatus,
+            toStatus: e.toStatus,
+            actorName:
+              opts.audience !== 'ADMIN' && e.actorType === 'ADMIN'
+                ? 'Mubryx team'
+                : e.actorName,
+            actorType: e.actorType,
+            note: e.note,
+            createdAt: e.createdAt.toISOString(),
+          })),
+      };
+    };
+
+    const mappedAll = chainRows.map(mapVisit);
+    const priorVisits = mappedAll.filter(
+      (v) =>
+        v.id !== current.id &&
+        new Date(v.createdAt).getTime() < current.createdAt.getTime(),
+    );
+    const rootRow = chainRows.find((r) => r.id === rootId) ?? current;
+    const rootExpiry = computeWarrantyExpiresAt({
+      warrantyExpiresAt: rootRow.warrantyExpiresAt ?? current.warrantyExpiresAt,
+      completedAt: rootRow.completedAt,
+      verifiedAt: rootRow.verifiedAt,
+    });
+    const msLeft = rootExpiry ? rootExpiry.getTime() - Date.now() : -1;
+    const warrantyDaysLeft =
+      rootExpiry && msLeft > 0
+        ? Math.max(1, Math.ceil(msLeft / (24 * 60 * 60 * 1000)))
+        : 0;
+    const newFaultCount = mappedAll.filter((v) => v.isNewFaultClosed).length;
+    const totalReopens = mappedAll.filter((v) => !v.isOriginal).length;
+    const totalHandoffs = mappedAll.reduce(
+      (acc, v) =>
+        acc + v.timeline.filter((e) => e.type === 'REOPEN_UNAVAILABLE').length,
+      0,
+    );
+
+    return {
+      currentWorkOrderId: current.id,
+      currentRequestNumber: current.requestNumber,
+      warrantyRootId: rootId,
+      rootRequestNumber: rootRow.requestNumber,
+      isWarrantyReopen: current.isWarrantyReopen,
+      reopenReason: current.reopenReason,
+      warrantyExpiresAt: rootExpiry ? rootExpiry.toISOString() : null,
+      warrantyDaysLeft: rootExpiry ? warrantyDaysLeft : null,
+      warrantyDaysTotal: B2B_WARRANTY_DAYS,
+      warrantyExpired: Boolean(rootExpiry && msLeft <= 0),
+      totalPriorVisits: priorVisits.length,
+      totalChainVisits: includeAll ? mappedAll.length : priorVisits.length,
+      totalReopens: includeAll ? totalReopens : undefined,
+      newFaultCount: includeAll ? newFaultCount : undefined,
+      totalHandoffs: includeAll ? totalHandoffs : undefined,
+      visits: includeAll ? priorVisits : mappedAll,
+      ...(includeAll ? { allChainVisits: mappedAll } : {}),
+    };
   }
 
   /**
@@ -1261,6 +1951,7 @@ export class B2bJobService {
         cleanText(todayReport?.note) ??
         ''
       ).slice(0, 2000);
+      const nextStatus = w.isWarrantyReopen ? 'CLOSED' : 'VERIFIED';
       const res = await tx.b2bWorkOrder.updateMany({
         where: {
           id: w.id,
@@ -1269,7 +1960,7 @@ export class B2bJobService {
           version: w.version,
         },
         data: {
-          status: 'VERIFIED',
+          status: nextStatus,
           resolution: body.resolution,
           workSummary: summary || null,
           completedAt: now,
@@ -1286,12 +1977,15 @@ export class B2bJobService {
           'VERSION_CONFLICT',
         );
       }
+      const resLabel = body.resolution.replace(/_/g, ' ').toLowerCase();
       await this.event(tx, w, tech, 'COMPLETED', {
         from: 'IN_PROGRESS',
-        to: 'VERIFIED',
-        note: summary
-          ? `${body.resolution.replace(/_/g, ' ').toLowerCase()}: ${summary}`
-          : body.resolution.replace(/_/g, ' ').toLowerCase(),
+        to: nextStatus,
+        note: w.isWarrantyReopen
+          ? `${resLabel}${summary ? `: ${summary}` : ''} — completed under 30-day free warranty (covered under original service bill; no separate invoice required).`
+          : summary
+            ? `${resLabel}: ${summary}`
+            : resLabel,
       });
     });
     this.afterChange(w.id, tech.id, 'COMPLETED');
@@ -1566,40 +2260,64 @@ export class B2bJobService {
   async checklist(
     workOrderId: string,
     db: PrismaService | Prisma.TransactionClient = this.prisma,
+    preloaded?: {
+      status: string;
+      startedAt: Date | null;
+      issueCause: string | null;
+      diagnosedAt: Date | null;
+      noPartsUsed: boolean;
+      resolution: string | null;
+      happyCodeAttempts: number;
+      assignedTechnicianId: string | null;
+      remarks: Array<{ workDate: Date; status: string; technicianId?: string | null }>;
+      parts: Array<{ createdAt: Date; removedAt?: Date | null }>;
+      jobPhotos: Array<{ kind: string; createdAt: Date }>;
+    },
   ) {
-    const w = await db.b2bWorkOrder.findUnique({
-      where: { id: workOrderId },
-      select: {
-        status: true,
-        startedAt: true,
-        issueCause: true,
-        diagnosedAt: true,
-        noPartsUsed: true,
-        resolution: true,
-        happyCodeAttempts: true,
-        assignedTechnicianId: true,
-        remarks: {
-          where: { status: { in: ['MISSED', 'LATE'] } },
-          orderBy: { workDate: 'asc' },
-          select: { workDate: true, status: true, technicianId: true },
-        },
-        parts: {
-          where: { removedAt: null },
-          orderBy: { createdAt: 'desc' },
-          select: { createdAt: true },
-        },
-        jobPhotos: { select: { kind: true, createdAt: true } },
-      },
-    });
+    const w = preloaded
+      ? {
+          ...preloaded,
+          parts: preloaded.parts
+            .filter((p) => !p.removedAt)
+            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+        }
+      : await db.b2bWorkOrder.findUnique({
+          where: { id: workOrderId },
+          select: {
+            status: true,
+            startedAt: true,
+            issueCause: true,
+            diagnosedAt: true,
+            noPartsUsed: true,
+            resolution: true,
+            happyCodeAttempts: true,
+            assignedTechnicianId: true,
+            remarks: {
+              where: { status: { in: ['MISSED', 'LATE'] } },
+              orderBy: { workDate: 'asc' },
+              select: { workDate: true, status: true, technicianId: true },
+            },
+            parts: {
+              where: { removedAt: null },
+              orderBy: { createdAt: 'desc' },
+              select: { createdAt: true },
+            },
+            jobPhotos: { select: { kind: true, createdAt: true } },
+          },
+        });
     if (!w) throw new NotFoundException('Job not found.');
-    const reportedToday =
-      (await db.b2bJobRemark.count({
-        where: {
-          workOrderId,
-          workDate: istWorkDate(),
-          status: { not: 'MISSED' },
-        },
-      })) > 0;
+    const todayKey = dayKey(istWorkDate());
+    const reportedToday = preloaded
+      ? w.remarks.some(
+          (r) => dayKey(r.workDate) === todayKey && r.status !== 'MISSED',
+        )
+      : (await db.b2bJobRemark.count({
+          where: {
+            workOrderId,
+            workDate: istWorkDate(),
+            status: { not: 'MISSED' },
+          },
+        })) > 0;
     const photos = (k: JobPhotoKind) => w.jobPhotos.filter((p) => p.kind === k);
     const done = w.status === 'VERIFIED' || w.status === 'CLOSED';
     const repairedAt = repairDoneAt(w.diagnosedAt, w.parts[0]?.createdAt);
@@ -1762,6 +2480,7 @@ export class B2bJobService {
             workDate: true,
             progress: true,
             note: true,
+            technicianId: true,
             technicianName: true,
             lat: true,
             lng: true,
@@ -1783,14 +2502,73 @@ export class B2bJobService {
     const mine = Boolean(
       opts.technicianId && w.assignedTechnicianId === opts.technicianId,
     );
-    const [requestPhotos, jobPhotos, checklist] = await Promise.all([
-      // The business and admins already get these on the request itself.
-      audience === 'TECHNICIAN'
-        ? this.media.urlsFor(w.attachments)
-        : Promise.resolve([]),
-      this.media.urlsFor(w.jobPhotos),
-      w.assignedTechnicianId ? this.checklist(w.id) : Promise.resolve(null),
-    ]);
+    const [requestPhotos, jobPhotos, checklist, otherEligiblePool, parentRef, previousVisitCount, transferEvents] =
+      await Promise.all([
+        // The business and admins already get these on the request itself.
+        audience === 'TECHNICIAN'
+          ? this.media.urlsFor(w.attachments)
+          : Promise.resolve([]),
+        this.media.urlsFor(w.jobPhotos),
+        w.assignedTechnicianId
+          ? this.checklist(w.id, this.prisma, w)
+          : Promise.resolve(null),
+        audience === 'TECHNICIAN' &&
+        mine &&
+        w.isWarrantyReopen &&
+        w.status === 'ASSIGNED'
+          ? this.resolveReopenTechPool(this.prisma, w, [
+              ...(w.unavailableTechnicianIds ?? []),
+              w.assignedTechnicianId ?? '',
+            ])
+          : Promise.resolve([]),
+        w.reopenedFromId
+          ? this.prisma.b2bWorkOrder.findUnique({
+              where: { id: w.reopenedFromId },
+              select: { requestNumber: true },
+            })
+          : Promise.resolve(null),
+        w.isWarrantyReopen
+          ? this.prisma.b2bWorkOrder.count({
+              where: {
+                OR: [
+                  { id: resolveWarrantyRootId(w) },
+                  { warrantyRootId: resolveWarrantyRootId(w) },
+                ],
+                id: { not: w.id },
+                createdAt: { lt: w.createdAt },
+              },
+            })
+          : Promise.resolve(0),
+        w.isWarrantyReopen
+          ? this.prisma.b2bWorkOrderEvent.findMany({
+              where: { workOrderId: w.id, type: 'REOPEN_UNAVAILABLE' },
+              orderBy: { createdAt: 'asc' },
+              select: { id: true, actorName: true, note: true, createdAt: true },
+            })
+          : Promise.resolve([]),
+      ]);
+    const warrantyMeta = computeWarrantyMeta(w, null);
+    const otherEligibleOrgTechCount = otherEligiblePool.length;
+    const canMarkUnavailable =
+      audience === 'TECHNICIAN' &&
+      mine &&
+      w.isWarrantyReopen &&
+      w.status === 'ASSIGNED' &&
+      otherEligibleOrgTechCount > 0;
+    const notAvailableDisabledReason =
+      audience === 'TECHNICIAN' &&
+      mine &&
+      w.isWarrantyReopen &&
+      w.status === 'ASSIGNED' &&
+      otherEligibleOrgTechCount === 0
+        ? 'No other technician is assigned to this organization for this service.'
+        : null;
+    const transferHistory = transferEvents.map((e) => ({
+      id: e.id,
+      technicianName: e.actorName,
+      reason: e.note ?? '',
+      createdAt: e.createdAt.toISOString(),
+    }));
     const kindOf = new Map(w.jobPhotos.map((p) => [p.id, p]));
     const photosOf = (k: JobPhotoKind) =>
       jobPhotos
@@ -1927,6 +2705,15 @@ export class B2bJobService {
       resolution: w.resolution,
       workSummary: w.workSummary,
       verifiedAt: w.verifiedAt?.toISOString() ?? null,
+      warranty: {
+        ...warrantyMeta,
+        reopenedFromRequestNumber: parentRef?.requestNumber ?? null,
+        previousVisitCount,
+        otherEligibleOrgTechCount,
+        canMarkUnavailable,
+        notAvailableDisabledReason,
+        transferHistory,
+      },
       checklist,
       ...(showPositions
         ? {
@@ -2239,10 +3026,10 @@ export class B2bJobService {
       categorySlug: wo.categorySlug,
       serviceId: wo.serviceId,
     });
-    if (
-      !res.eligible ||
-      !res.recipients.some((r) => r.technicianId === body.technicianId)
-    ) {
+    const targetRecipient = res.eligible
+      ? res.recipients.find((r) => r.technicianId === body.technicianId)
+      : undefined;
+    if (!targetRecipient) {
       throw err(
         HttpStatus.UNPROCESSABLE_ENTITY,
         'That technician is not eligible for this request (must be dedicated, job-based, covering the branch PIN, and skilled in this service category).',
@@ -2250,11 +3037,14 @@ export class B2bJobService {
         'technicianId',
       );
     }
-    const tech = await this.prisma.technicianProfile.findUnique({
-      where: { id: body.technicianId },
-      select: { id: true, fullName: true },
-    });
-    const name = tech?.fullName ?? 'Technician';
+    let name = targetRecipient.fullName?.trim() || '';
+    if (!name) {
+      const tech = await this.prisma.technicianProfile.findUnique({
+        where: { id: body.technicianId },
+        select: { fullName: true },
+      });
+      name = tech?.fullName?.trim() || 'Technician';
+    }
     const reason = cleanText(body.reason) ?? '';
     const previous = wo.assignedTechnicianId;
     const toStatus = wo.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'ASSIGNED';
@@ -2305,37 +3095,44 @@ export class B2bJobService {
         },
       });
     });
-    for (const tid of settledAffected) {
-      this.notifySettledTechnician(wo.id, tid);
-    }
-    void this.audit.log({
-      userId: adminId,
-      action: previous
-        ? 'B2B_WORK_ORDER_REASSIGNED'
-        : 'B2B_WORK_ORDER_ASSIGNED',
-      resourceType: 'B2B_WORK_ORDER',
-      resourceId: wo.id,
-      details: {
-        organizationId: wo.organizationId,
-        technicianId: body.technicianId,
-        previous,
-        reason,
-      },
-    });
-    if (wo.status === 'PENDING_ASSIGNMENT')
-      void this.notifier.withdraw(wo.id, { keep: body.technicianId });
-    if (previous) {
-      void this.notifier.toTechnician(wo.id, previous, 'UNASSIGNED', {
-        title: 'Job reassigned',
-        body: 'Mubryx moved one of your business jobs to another technician.',
+    // Defer non-critical notifications and audit logging to the next tick so the
+    // HTTP response returns immediately without competing for DB pool connections.
+    const previousStatus = wo.status;
+    setImmediate(() => {
+      for (const tid of settledAffected) {
+        this.notifySettledTechnician(wo.id, tid);
+      }
+      void this.audit.log({
+        userId: adminId,
+        action: previous
+          ? 'B2B_WORK_ORDER_REASSIGNED'
+          : 'B2B_WORK_ORDER_ASSIGNED',
+        resourceType: 'B2B_WORK_ORDER',
+        resourceId: wo.id,
+        details: {
+          organizationId: wo.organizationId,
+          technicianId: body.technicianId,
+          previous,
+          reason,
+        },
       });
-    }
-    void this.notifier.toTechnician(wo.id, body.technicianId, 'ASSIGNED', {
-      title: '🚨 Business job assigned to you',
-      body: 'Open Mubryx to see the details.',
-      ring: true,
+      // Ring the newly assigned technician first before withdrawing other offers.
+      void this.notifier.toTechnician(wo.id, body.technicianId, 'ASSIGNED', {
+        title: '🚨 Business job assigned to you',
+        body: 'Open Mubryx to see the details.',
+        ring: true,
+      });
+      if (previous) {
+        void this.notifier.toTechnician(wo.id, previous, 'UNASSIGNED', {
+          title: 'Job reassigned',
+          body: 'Mubryx moved one of your business jobs to another technician.',
+        });
+      }
+      if (previousStatus === 'PENDING_ASSIGNMENT') {
+        void this.notifier.withdraw(wo.id, { keep: body.technicianId });
+      }
+      this.notifier.toAdmins(wo.id, 'ASSIGNED');
     });
-    this.notifier.toAdmins(wo.id, 'ASSIGNED');
   }
 
   /**

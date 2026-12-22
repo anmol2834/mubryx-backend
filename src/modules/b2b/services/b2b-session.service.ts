@@ -199,4 +199,32 @@ export class B2bSessionService {
     });
     return res.count;
   }
+
+  /**
+   * Revokes every active session of an organization EXCEPT the caller's
+   * current session (used when the owner rotates the password from Settings
+   * so they stay signed in while other devices are logged out immediately).
+   */
+  async revokeOtherOrganizationSessionsInTx(
+    tx: any,
+    organizationId: string,
+    keepSessionId: string,
+    reason: string,
+  ): Promise<string[]> {
+    const others = await tx.b2bSession.findMany({
+      where: {
+        organizationId,
+        revokedAt: null,
+        id: { not: keepSessionId },
+      },
+      select: { id: true },
+    });
+    if (others.length === 0) return [];
+    const ids = others.map((s: { id: string }) => s.id);
+    await tx.b2bSession.updateMany({
+      where: { id: { in: ids }, revokedAt: null },
+      data: { revokedAt: new Date(), revokedReason: reason },
+    });
+    return ids;
+  }
 }

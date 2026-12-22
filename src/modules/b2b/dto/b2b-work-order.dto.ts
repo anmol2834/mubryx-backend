@@ -49,6 +49,17 @@ export class B2bCancelWorkOrderDto {
   @IsOptional() @IsInt() @Min(1) expectedVersion?: number;
 }
 
+export class B2bReopenWorkOrderDto {
+  @IsString() @Length(5, 1000) reason!: string;
+  @IsOptional() @IsString() @MaxLength(60) preferredWindow?: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_WORK_ORDER_PHOTOS)
+  @IsString({ each: true })
+  @MaxLength(64, { each: true })
+  attachmentIds?: string[];
+}
+
 // ── Mubryx platform admin ──────────────────────────────────────────────────
 
 export class AdminWorkOrderReasonDto {

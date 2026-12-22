@@ -1,11 +1,7 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-  Optional,
-} from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional, BadRequestException, ConflictException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { RealtimeService } from '../../../realtime/services/realtime.service';
+import { EmailService } from '../../../infrastructure/mail/email.service';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
@@ -87,6 +83,8 @@ export interface OnboardInput {
  */
 @Injectable()
 export class B2bPlatformAdminService {
+  private readonly logger = new Logger(B2bPlatformAdminService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly passwords: B2bPasswordService,
@@ -96,6 +94,8 @@ export class B2bPlatformAdminService {
     private readonly audit: AuditLogService,
     private readonly workOrderMedia: B2bWorkOrderMediaService,
     @Optional() private readonly realtime?: RealtimeService,
+    @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   // ── Onboarding (idempotent, single transaction) ────────────────────────
@@ -243,9 +243,79 @@ export class B2bPlatformAdminService {
       throw err;
     }
 
+    const organization = await this.getSummary(orgId);
+    const portalUrl = (
+      this.config?.get<string>('urls.businessApp') ||
+      process.env.B2B_PORTAL_URL ||
+      process.env.BUSINESS_APP_URL ||
+      'https://business.mubryx.com'
+    )
+      .trim()
+      .replace(/\/+$/, '');
+
+    // Non-blocking welcome email to the owner after commit. Never rolls back
+    // onboarding and never logs the plaintext password or activation token.
+    let welcomeEmail: {
+      sent: boolean;
+      status: 'ACCEPTED' | 'SKIPPED' | 'FAILED';
+      to: string;
+      error?: string;
+    };
+    if (!this.emailService) {
+      welcomeEmail = {
+        sent: false,
+        status: 'SKIPPED',
+        to: v.owner.email,
+        error: 'MAILER_UNAVAILABLE',
+      };
+    } else {
+      try {
+        const dispatch = await this.emailService.sendB2bOrganizationWelcomeEmail({
+          to: v.owner.email,
+          ownerName: v.owner.fullName,
+          ownerPhone: v.owner.phone,
+          organizationName: v.displayName,
+          businessType: v.businessType,
+          loginId: v.loginId,
+          internalCode: v.internalCode,
+          password: input.password,
+          portalUrl,
+          requireActivation: Boolean(v.requireActivation),
+          activationToken,
+          branch: {
+            name: v.branch.name,
+            code: v.branch.code,
+            addressLine: v.branch.addressLine,
+            city: v.branch.city,
+            state: v.branch.state,
+            pinCode: v.branch.pinCode,
+            buildings: v.branch.buildings,
+          },
+        });
+        welcomeEmail = {
+          sent: dispatch.status === 'ACCEPTED',
+          status: dispatch.status,
+          to: v.owner.email,
+          ...(dispatch.error ? { error: dispatch.error } : {}),
+        };
+      } catch (err: any) {
+        const msg = err?.message || 'Unexpected mail dispatch error';
+        this.logger.warn(
+          `Welcome email failed for org=${orgId}: ${msg}`,
+        );
+        welcomeEmail = {
+          sent: false,
+          status: 'FAILED',
+          to: v.owner.email,
+          error: msg,
+        };
+      }
+    }
+
     return {
       replayed: false,
-      organization: await this.getSummary(orgId),
+      organization,
+      welcomeEmail,
       // Shown once, for out-of-band handoff. Never logged or audited.
       ...(activationToken ? { activationToken } : {}),
     };

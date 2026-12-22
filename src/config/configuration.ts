@@ -82,5 +82,9 @@ export default () => ({
     customerApp: process.env['CUSTOMER_APP_URL'],
     technicianApp: process.env['TECHNICIAN_APP_URL'],
     adminApp: process.env['ADMIN_APP_URL'],
+    businessApp:
+      process.env['B2B_PORTAL_URL'] ||
+      process.env['BUSINESS_APP_URL'] ||
+      'https://business.mubryx.com',
   },
 });

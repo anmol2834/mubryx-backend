@@ -11,6 +11,7 @@ import { maskPhone } from '../b2b-crypto.util';
 import { B2bWorkOrderMediaService } from './b2b-work-order-media.service';
 import { B2bJobService } from './b2b-job.service';
 import { B2bJobNotifierService } from './b2b-job-notifier.service';
+import { resolveWarrantyRootId } from '../b2b-warranty.util';
 import {
   KEYSET_ORDER,
   OPEN_STATUSES,
@@ -84,6 +85,7 @@ export class B2bWorkOrderAdminService {
     organizationId?: string;
     branchId?: string;
     status?: string;
+    warranty?: string;
     search?: string;
   }): Prisma.B2bWorkOrderWhereInput {
     const where: Prisma.B2bWorkOrderWhereInput = {};
@@ -91,6 +93,9 @@ export class B2bWorkOrderAdminService {
     const branch = clean(q.branchId)?.slice(0, 64);
     if (org) where.organizationId = org;
     if (branch) where.branchId = branch;
+    if (q.warranty === 'true' || q.warranty === '1') {
+      where.isWarrantyReopen = true;
+    }
     const statuses = this.parseStatuses(q.status);
     if (statuses) where.status = { in: statuses };
     const term = clean(q.search)?.slice(0, 80);
@@ -262,6 +267,7 @@ export class B2bWorkOrderAdminService {
     organizationId?: string;
     branchId?: string;
     status?: string;
+    warranty?: string;
     search?: string;
     cursor?: string;
     limit?: unknown;
@@ -284,10 +290,28 @@ export class B2bWorkOrderAdminService {
       after ? Promise.resolve(null) : this.prisma.b2bWorkOrder.count({ where }),
     ]);
     const page = rows.slice(0, limit);
+    const rootIds = Array.from(new Set(page.map((w) => resolveWarrantyRootId(w))));
+    const chainRows = rootIds.length
+      ? await this.prisma.b2bWorkOrder.findMany({
+          where: {
+            OR: [
+              { id: { in: rootIds } },
+              { warrantyRootId: { in: rootIds } },
+            ],
+          },
+          select: { id: true, warrantyRootId: true },
+        })
+      : [];
+    const chainCount = new Map<string, number>();
+    for (const r of chainRows) {
+      const k = r.warrantyRootId || r.id;
+      chainCount.set(k, (chainCount.get(k) ?? 0) + 1);
+    }
     const last = page[page.length - 1];
     return {
       items: page.map((w) => ({
         ...toWorkOrderCore(w),
+        chainVisitCount: chainCount.get(resolveWarrantyRootId(w)) ?? 1,
         organization: w.organization,
       })),
       nextCursor:
@@ -377,13 +401,34 @@ export class B2bWorkOrderAdminService {
       },
     });
     if (!w) throw new NotFoundException('Service request not found.');
-    const [attachments, job] = await Promise.all([
+    const rootId = resolveWarrantyRootId(w);
+    const [attachments, job, chainVisitCount, parentRef] = await Promise.all([
       this.media.urlsFor(w.attachments),
       this.jobs.view(w.id, { audience: 'ADMIN' }),
+      this.prisma.b2bWorkOrder.count({
+        where: { OR: [{ id: rootId }, { warrantyRootId: rootId }] },
+      }),
+      w.reopenedFromId
+        ? this.prisma.b2bWorkOrder.findUnique({
+            where: { id: w.reopenedFromId },
+            select: { requestNumber: true },
+          })
+        : Promise.resolve(null),
     ]);
+    const transferHistory = w.events
+      .filter((e) => e.type === 'REOPEN_UNAVAILABLE')
+      .map((e) => ({
+        id: e.id,
+        technicianName: e.actorName ?? 'Technician',
+        reason: e.note ?? '',
+        createdAt: e.createdAt.toISOString(),
+      }));
     const status = w.status;
     return {
       ...toWorkOrderCore(w),
+      chainVisitCount,
+      reopenedFromRequestNumber: parentRef?.requestNumber ?? null,
+      transferHistory,
       policyVersion: w.policyVersion,
       organization: w.organization,
       branch: w.branch,

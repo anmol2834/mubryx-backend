@@ -252,3 +252,29 @@ export class B2bBranchRequestDto {
   @MaxLength(80, { each: true })
   buildings?: string[];
 }
+
+// ── Business web: owner password change (Settings page) ──────────────────
+
+export class B2bOwnerChangePasswordByOldDto {
+  @IsString()
+  @Length(1, 256)
+  currentPassword!: string;
+
+  @IsString()
+  @Length(10, 128)
+  newPassword!: string;
+}
+
+export class B2bOwnerChangePasswordByOtpDto {
+  @IsString()
+  @Length(1, 64)
+  challengeId!: string;
+
+  @IsString()
+  @Length(4, 12)
+  otp!: string;
+
+  @IsString()
+  @Length(10, 128)
+  newPassword!: string;
+}

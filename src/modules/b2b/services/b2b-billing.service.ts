@@ -26,6 +26,8 @@ import { toCapabilities } from '../b2b.mappers';
 import {
   B2bInvoiceLineTypeValue,
   IssueB2bInvoiceDto,
+  ReissueB2bInvoiceDto,
+  RejectB2bInvoiceDto,
   SettleB2bInvoiceDto,
 } from '../dto/b2b-billing.dto';
 import { B2bJobNotifierService } from './b2b-job-notifier.service';
@@ -49,14 +51,56 @@ import {
 export type BillingStage =
   | 'IN_PROGRESS'
   | 'BILL_PENDING'
+  | 'DISPUTED'
+  | 'WARRANTY_COVERED'
   | 'ISSUED'
   | 'CANCELLED';
 
 export type EntityBillingStatus =
+  | 'DISPUTED'
   | 'BILL_PENDING'
   | 'IN_PROGRESS'
   | 'ISSUED'
   | 'IDLE';
+
+export interface InvoiceRevisionEntry {
+  revisionNumber: number;
+  outcome: 'REJECTED';
+  issuedAt: string;
+  issuedByAdminName: string;
+  subtotalPaise: number;
+  taxPaise: number;
+  totalPaise: number;
+  serviceChargePaise: number;
+  sparePartsPaise: number;
+  otherFeesPaise: number;
+  organizationGstin: string | null;
+  isInterState: boolean;
+  placeOfSupply: string;
+  dueDate: string;
+  notes: string | null;
+  lines: Array<{
+    lineType: B2bInvoiceLineTypeValue;
+    description: string;
+    partCode: string | null;
+    hsnSacCode: string | null;
+    quantity: number;
+    unit: string;
+    unitPricePaise: number;
+    totalPaise: number;
+  }>;
+  rejectedAt: string;
+  rejectedByMemberName: string;
+  rejectionReason: string;
+  reissuedAt?: string | null;
+  reissuedByAdminName?: string | null;
+  reissueNote?: string | null;
+}
+
+function parseRevisionHistory(raw: unknown): InvoiceRevisionEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw as InvoiceRevisionEntry[];
+}
 
 export type AdminUserRef =
   | {
@@ -169,19 +213,29 @@ export function formatB2bInvoiceNumber(issuedAt: Date, seq: number): string {
 export function workOrderBillingStage(
   status: WorkOrderStatus | string,
   hasActiveInvoice: boolean,
+  invoiceStatus?: B2bInvoiceStatus | string | null,
+  isWarrantyReopen = false,
 ): BillingStage {
-  if (hasActiveInvoice) return 'ISSUED';
+  if (hasActiveInvoice) {
+    if (invoiceStatus === 'DISPUTED') return 'DISPUTED';
+    return 'ISSUED';
+  }
+  if (status === 'CANCELLED') return 'CANCELLED';
+  if (isWarrantyReopen && (status === 'VERIFIED' || status === 'CLOSED')) {
+    return 'WARRANTY_COVERED';
+  }
   if (status === 'VERIFIED') return 'BILL_PENDING';
   if (status === 'CLOSED') return 'ISSUED';
-  if (status === 'CANCELLED') return 'CANCELLED';
   return 'IN_PROGRESS';
 }
 
 export function aggregateBillingStatus(counts: {
   inProgress: number;
   billPending: number;
+  disputed?: number;
   issued: number;
 }): EntityBillingStatus {
+  if ((counts.disputed ?? 0) > 0) return 'DISPUTED';
   if (counts.billPending > 0) return 'BILL_PENDING';
   if (counts.inProgress > 0) return 'IN_PROGRESS';
   if (counts.issued > 0) return 'ISSUED';
@@ -298,12 +352,13 @@ export class B2bBillingService {
           where: woFilter,
           _count: { _all: true },
         }),
-        // Verify exact VERIFIED jobs that do NOT yet have an invoice
+        // Verify exact billable VERIFIED jobs that do NOT yet have an invoice (warranty revisits share the original bill)
         this.prisma.b2bWorkOrder.groupBy({
           by: ['organizationId', 'branchId'],
           where: {
             ...woFilter,
             status: 'VERIFIED',
+            isWarrantyReopen: false,
             invoice: { is: null },
           },
           _count: { _all: true },
@@ -340,6 +395,8 @@ export class B2bBillingService {
       {
         inProgress: number;
         billPending: number;
+        disputed: number;
+        accepted: number;
         issued: number;
         totalBilledPaise: number;
         settledPaise: number;
@@ -350,6 +407,8 @@ export class B2bBillingService {
       {
         inProgress: number;
         billPending: number;
+        disputed: number;
+        accepted: number;
         issued: number;
         totalBilledPaise: number;
         settledPaise: number;
@@ -369,6 +428,8 @@ export class B2bBillingService {
         row = {
           inProgress: 0,
           billPending: 0,
+          disputed: 0,
+          accepted: 0,
           issued: 0,
           totalBilledPaise: 0,
           settledPaise: 0,
@@ -384,6 +445,8 @@ export class B2bBillingService {
         row = {
           inProgress: 0,
           billPending: 0,
+          disputed: 0,
+          accepted: 0,
           issued: 0,
           totalBilledPaise: 0,
           settledPaise: 0,
@@ -417,6 +480,12 @@ export class B2bBillingService {
       if (inv.status === 'SETTLED') {
         o.settledPaise += amt;
         b.settledPaise += amt;
+      } else if (inv.status === 'DISPUTED') {
+        o.disputed += inv._count._all;
+        b.disputed += inv._count._all;
+      } else if (inv.status === 'ACCEPTED') {
+        o.accepted += inv._count._all;
+        b.accepted += inv._count._all;
       }
     }
 
@@ -457,6 +526,8 @@ export class B2bBillingService {
         const s = orgStats.get(o.id) ?? {
           inProgress: 0,
           billPending: 0,
+          disputed: 0,
+          accepted: 0,
           issued: 0,
           totalBilledPaise: 0,
           settledPaise: 0,
@@ -473,6 +544,8 @@ export class B2bBillingService {
           branchCount,
           inProgressCount: s.inProgress,
           billPendingCount: s.billPending,
+          disputedCount: s.disputed,
+          acceptedCount: s.accepted,
           issuedCount: s.issued,
           totalBilledPaise: s.totalBilledPaise,
           settledPaise: s.settledPaise,
@@ -481,6 +554,9 @@ export class B2bBillingService {
         };
       })
       .sort((a, b) => {
+        if (b.disputedCount !== a.disputedCount) {
+          return b.disputedCount - a.disputedCount;
+        }
         if (b.billPendingCount !== a.billPendingCount) {
           return b.billPendingCount - a.billPendingCount;
         }
@@ -494,6 +570,8 @@ export class B2bBillingService {
     // so compute accurate summary directly across the current scope (`orgs` when organizationId passed).
     let summaryInProgress = 0;
     let summaryBillPending = 0;
+    let summaryDisputed = 0;
+    let summaryAccepted = 0;
     let summaryIssued = 0;
     let summaryTotalBilled = 0;
     let summarySettled = 0;
@@ -503,6 +581,8 @@ export class B2bBillingService {
       if (!s) continue;
       summaryInProgress += s.inProgress;
       summaryBillPending += s.billPending;
+      summaryDisputed += s.disputed;
+      summaryAccepted += s.accepted;
       summaryIssued += s.issued;
       summaryTotalBilled += s.totalBilledPaise;
       summarySettled += s.settledPaise;
@@ -518,7 +598,11 @@ export class B2bBillingService {
         }),
         this.prisma.b2bWorkOrder.groupBy({
           by: ['organizationId'],
-          where: { status: 'VERIFIED', invoice: { is: null } },
+          where: {
+            status: 'VERIFIED',
+            isWarrantyReopen: false,
+            invoice: { is: null },
+          },
           _count: { _all: true },
         }),
         this.prisma.b2bInvoice.groupBy({
@@ -534,6 +618,8 @@ export class B2bBillingService {
         {
           inProgress: number;
           billPending: number;
+          disputed: number;
+          accepted: number;
           issued: number;
           totalBilledPaise: number;
           settledPaise: number;
@@ -545,6 +631,8 @@ export class B2bBillingService {
           r = {
             inProgress: 0,
             billPending: 0,
+            disputed: 0,
+            accepted: 0,
             issued: 0,
             totalBilledPaise: 0,
             settledPaise: 0,
@@ -565,6 +653,8 @@ export class B2bBillingService {
         g.issued += inv._count._all;
         g.totalBilledPaise += amt;
         if (inv.status === 'SETTLED') g.settledPaise += amt;
+        else if (inv.status === 'DISPUTED') g.disputed += inv._count._all;
+        else if (inv.status === 'ACCEPTED') g.accepted += inv._count._all;
       }
 
       railOrganizations = railOrganizations
@@ -572,6 +662,8 @@ export class B2bBillingService {
           const s = globalMap.get(o.id) ?? {
             inProgress: 0,
             billPending: 0,
+            disputed: 0,
+            accepted: 0,
             issued: 0,
             totalBilledPaise: 0,
             settledPaise: 0,
@@ -580,6 +672,8 @@ export class B2bBillingService {
             ...o,
             inProgressCount: s.inProgress,
             billPendingCount: s.billPending,
+            disputedCount: s.disputed,
+            acceptedCount: s.accepted,
             issuedCount: s.issued,
             totalBilledPaise: s.totalBilledPaise,
             settledPaise: s.settledPaise,
@@ -588,6 +682,9 @@ export class B2bBillingService {
           };
         })
         .sort((a, b) => {
+          if (b.disputedCount !== a.disputedCount) {
+            return b.disputedCount - a.disputedCount;
+          }
           if (b.billPendingCount !== a.billPendingCount) {
             return b.billPendingCount - a.billPendingCount;
           }
@@ -605,6 +702,8 @@ export class B2bBillingService {
             const bs = branchStats.get(`${selectedOrg.id}::${b.id}`) ?? {
               inProgress: 0,
               billPending: 0,
+              disputed: 0,
+              accepted: 0,
               issued: 0,
               totalBilledPaise: 0,
               settledPaise: 0,
@@ -622,6 +721,8 @@ export class B2bBillingService {
               approvalStatus: b.status,
               inProgressCount: bs.inProgress,
               billPendingCount: bs.billPending,
+              disputedCount: bs.disputed,
+              acceptedCount: bs.accepted,
               issuedCount: bs.issued,
               totalBilledPaise: bs.totalBilledPaise,
               settledPaise: bs.settledPaise,
@@ -631,6 +732,9 @@ export class B2bBillingService {
             };
           })
           .sort((a, b) => {
+            if (b.disputedCount !== a.disputedCount) {
+              return b.disputedCount - a.disputedCount;
+            }
             if (b.billPendingCount !== a.billPendingCount) {
               return b.billPendingCount - a.billPendingCount;
             }
@@ -645,6 +749,8 @@ export class B2bBillingService {
       summary: {
         inProgress: summaryInProgress,
         billPending: summaryBillPending,
+        disputed: summaryDisputed,
+        accepted: summaryAccepted,
         issued: summaryIssued,
         totalBilledPaise: summaryTotalBilled,
         settledPaise: summarySettled,
@@ -672,7 +778,16 @@ export class B2bBillingService {
     const stage = (query.stage || 'ALL').toUpperCase();
     if (stage === 'BILL_PENDING') {
       where.status = 'VERIFIED';
+      where.isWarrantyReopen = false;
       where.invoice = { is: null };
+    } else if (stage === 'WARRANTY_COVERED') {
+      where.isWarrantyReopen = true;
+      where.status = { in: ['VERIFIED', 'CLOSED'] };
+      where.invoice = { is: null };
+    } else if (stage === 'DISPUTED') {
+      where.invoice = { is: { status: 'DISPUTED' } };
+    } else if (stage === 'ACCEPTED') {
+      where.invoice = { is: { status: 'ACCEPTED' } };
     } else if (stage === 'IN_PROGRESS') {
       where.status = { in: OPEN_STATUSES };
     } else if (stage === 'ISSUED') {
@@ -723,7 +838,15 @@ export class B2bBillingService {
         branchState: true,
         branchPinCode: true,
         status: true,
+        resolution: true,
         urgency: true,
+        isWarrantyReopen: true,
+        reopenedFromId: true,
+        reopenedFrom: { select: { requestNumber: true } },
+        warrantyRootId: true,
+        warrantyExpiresAt: true,
+        reopenCount: true,
+        reopenReason: true,
         serviceId: true,
         serviceTitle: true,
         categoryName: true,
@@ -756,6 +879,10 @@ export class B2bBillingService {
             id: true,
             invoiceNumber: true,
             status: true,
+            revisionNumber: true,
+            rejectionReason: true,
+            rejectedAt: true,
+            acceptedAt: true,
             serviceChargePaise: true,
             sparePartsPaise: true,
             otherFeesPaise: true,
@@ -773,14 +900,40 @@ export class B2bBillingService {
     const hasMore = rows.length > take;
     const slice = rows.slice(0, take);
 
-    // Batch lookup catalog service prices
+    // Batch lookup catalog service prices & root invoices for warranty revisits
     const serviceIds = Array.from(new Set(slice.map((r) => r.serviceId)));
-    const services = serviceIds.length
-      ? await this.prisma.service.findMany({
-          where: { id: { in: serviceIds } },
-          select: { id: true, price: true, discountPrice: true },
-        })
-      : [];
+    const warrantyRootIds = Array.from(
+      new Set(
+        slice
+          .filter((r) => r.isWarrantyReopen)
+          .map((r) => r.warrantyRootId || r.reopenedFromId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const [services, rootInvoices] = await Promise.all([
+      serviceIds.length
+        ? this.prisma.service.findMany({
+            where: { id: { in: serviceIds } },
+            select: { id: true, price: true, discountPrice: true },
+          })
+        : Promise.resolve([]),
+      warrantyRootIds.length
+        ? this.prisma.b2bInvoice.findMany({
+            where: {
+              workOrderId: { in: warrantyRootIds },
+              status: { not: 'CANCELLED' },
+            },
+            select: {
+              id: true,
+              workOrderId: true,
+              invoiceNumber: true,
+              status: true,
+              totalPaise: true,
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+    const rootInvoiceByWoId = new Map(rootInvoices.map((i) => [i.workOrderId, i]));
     const priceByService = new Map(
       services.map((s) => [
         s.id,
@@ -818,13 +971,40 @@ export class B2bBillingService {
         billingStage: workOrderBillingStage(
           r.status,
           Boolean(r.invoice && r.invoice.status !== 'CANCELLED'),
+          r.invoice?.status ?? null,
+          r.isWarrantyReopen,
         ),
+        rootInvoice: r.isWarrantyReopen
+          ? (() => {
+              const rootId = r.warrantyRootId || r.reopenedFromId;
+              const ri = rootId ? rootInvoiceByWoId.get(rootId) : null;
+              return ri
+                ? {
+                    id: ri.id,
+                    invoiceNumber: ri.invoiceNumber,
+                    status: ri.status,
+                    totalPaise: ri.totalPaise,
+                  }
+                : null;
+            })()
+          : null,
         urgency: r.urgency,
+        resolution: r.resolution ?? null,
+        isWarrantyReopen: r.isWarrantyReopen,
+        reopenedFromId: r.reopenedFromId,
+        warrantyRootId: r.warrantyRootId,
+        warrantyExpiresAt: r.warrantyExpiresAt?.toISOString() ?? null,
+        reopenCount: r.reopenCount,
+        reopenReason: r.reopenReason,
         serviceId: r.serviceId,
         serviceTitle: r.serviceTitle,
         categoryName: r.categoryName,
         issueSummary: r.issueSummary,
-        catalogServicePricePaise: priceByService.get(r.serviceId) ?? 0,
+        reopenedFromRequestNumber: r.reopenedFrom?.requestNumber ?? null,
+        referenceServicePricePaise: priceByService.get(r.serviceId) ?? 0,
+        catalogServicePricePaise: r.isWarrantyReopen
+          ? 0
+          : (priceByService.get(r.serviceId) ?? 0),
         technicianName: techName,
         partsSummary: {
           totalActive: r.parts.length,
@@ -840,6 +1020,10 @@ export class B2bBillingService {
               id: r.invoice.id,
               invoiceNumber: r.invoice.invoiceNumber,
               status: r.invoice.status,
+              revisionNumber: r.invoice.revisionNumber ?? 1,
+              rejectionReason: r.invoice.rejectionReason ?? null,
+              rejectedAt: r.invoice.rejectedAt?.toISOString() ?? null,
+              acceptedAt: r.invoice.acceptedAt?.toISOString() ?? null,
               serviceChargePaise: r.invoice.serviceChargePaise,
               sparePartsPaise: r.invoice.sparePartsPaise,
               otherFeesPaise: r.invoice.otherFeesPaise,
@@ -882,6 +1066,9 @@ export class B2bBillingService {
               businessType: true,
             },
           },
+          reopenedFrom: {
+            select: { requestNumber: true },
+          },
           parts: {
             where: { removedAt: null },
             orderBy: { createdAt: 'asc' },
@@ -909,16 +1096,35 @@ export class B2bBillingService {
 
     if (!wo) throw new NotFoundException('Work order not found.');
 
-    const serviceCatalog = await this.prisma.service.findUnique({
-      where: { id: wo.serviceId },
-      select: {
-        id: true,
-        title: true,
-        price: true,
-        discountPrice: true,
-        duration: true,
-      },
-    });
+    const rootIdForWarranty = wo.isWarrantyReopen
+      ? (wo.warrantyRootId || wo.reopenedFromId)
+      : null;
+    const [serviceCatalog, rootInvoice] = await Promise.all([
+      this.prisma.service.findUnique({
+        where: { id: wo.serviceId },
+        select: {
+          id: true,
+          title: true,
+          price: true,
+          discountPrice: true,
+          duration: true,
+        },
+      }),
+      rootIdForWarranty
+        ? this.prisma.b2bInvoice.findFirst({
+            where: {
+              workOrderId: rootIdForWarranty,
+              status: { not: 'CANCELLED' },
+            },
+            select: {
+              id: true,
+              invoiceNumber: true,
+              status: true,
+              totalPaise: true,
+            },
+          })
+        : Promise.resolve(null),
+    ]);
 
     const catalogPricePaise = serviceCatalog
       ? Math.round(
@@ -945,13 +1151,15 @@ export class B2bBillingService {
     const suggestedLines = [
       {
         lineType: 'SERVICE' as const,
-        description: wo.serviceTitle,
+        description: wo.isWarrantyReopen
+          ? `${wo.serviceTitle} (Free Warranty Revisit)`
+          : wo.serviceTitle,
         partCode: null as string | null,
         sourcePartId: null as string | null,
         hsnSacCode: DEFAULT_HSN_SAC,
         quantity: 1,
         unit: 'service',
-        unitPricePaise: catalogPricePaise,
+        unitPricePaise: wo.isWarrantyReopen ? 0 : catalogPricePaise,
         partStatus: null as string | null,
       },
       ...wo.parts
@@ -978,7 +1186,17 @@ export class B2bBillingService {
         billingStage: workOrderBillingStage(
           wo.status,
           Boolean(wo.invoice && wo.invoice.status !== 'CANCELLED'),
+          wo.invoice?.status ?? null,
+          wo.isWarrantyReopen,
         ),
+        isWarrantyReopen: wo.isWarrantyReopen,
+        reopenedFromId: wo.reopenedFromId,
+        reopenedFromRequestNumber: wo.reopenedFrom?.requestNumber ?? null,
+        warrantyRootId: wo.warrantyRootId,
+        warrantyExpiresAt: wo.warrantyExpiresAt?.toISOString() ?? null,
+        resolution: wo.resolution ?? null,
+        reopenCount: wo.reopenCount,
+        reopenReason: wo.reopenReason,
         serviceId: wo.serviceId,
         serviceTitle: wo.serviceTitle,
         categoryName: wo.categoryName,
@@ -1012,6 +1230,14 @@ export class B2bBillingService {
         isInterState,
         placeOfSupply,
       },
+      rootInvoice: rootInvoice
+        ? {
+            id: rootInvoice.id,
+            invoiceNumber: rootInvoice.invoiceNumber,
+            status: rootInvoice.status,
+            totalPaise: rootInvoice.totalPaise,
+          }
+        : null,
       existingInvoice: wo.invoice ? this.toAdminInvoiceDto(wo.invoice) : null,
     };
   }
@@ -1114,6 +1340,11 @@ export class B2bBillingService {
         if (wo.invoice) {
           throw new ConflictException(
             `Invoice ${wo.invoice.invoiceNumber} has already been issued for this work order.`,
+          );
+        }
+        if (wo.isWarrantyReopen) {
+          throw new ConflictException(
+            `Work order ${wo.requestNumber} is a 30-day free warranty revisit covered under the original service bill. No separate invoice should be issued.`,
           );
         }
         if (wo.status !== 'VERIFIED') {
@@ -1390,6 +1621,11 @@ export class B2bBillingService {
     if (inv.status === 'CANCELLED') {
       throw new BadRequestException('Cancelled invoices cannot be marked settled.');
     }
+    if (inv.status === 'DISPUTED') {
+      throw new ConflictException(
+        'This invoice was rejected by the business owner. Edit and reissue it before marking settled.',
+      );
+    }
     if (inv.status === 'SETTLED') {
       return this.toAdminInvoiceDto(inv);
     }
@@ -1401,11 +1637,10 @@ export class B2bBillingService {
 
     const settledReference = cleanMax(dto.reference, 120);
 
-    // Atomic CAS: clear pdfStorageKey before re-uploading so a transient S3 error
-    // never leaves downloads serving the stale unpaid "ISSUED" PDF.
+    // Atomic CAS: allow settling ISSUED or ACCEPTED invoices; clear cached PDF before re-uploading.
     const settleResult = await this.prisma.$transaction(async (tx) => {
       const cas = await tx.b2bInvoice.updateMany({
-        where: { id: invoiceId, status: 'ISSUED' },
+        where: { id: invoiceId, status: { in: ['ISSUED', 'ACCEPTED'] } },
         data: {
           status: 'SETTLED',
           settledAt,
@@ -1462,6 +1697,438 @@ export class B2bBillingService {
     return this.toAdminInvoiceDto(refreshed);
   }
 
+  // ── Admin Edit & Reissue (only after owner rejection / DISPUTED) ──────────
+
+  async reissueInvoice(
+    invoiceId: string,
+    dto: ReissueB2bInvoiceDto,
+    adminUser: AdminUserRef,
+  ) {
+    const admin = await this.loadAdminIdentity(adminUser);
+
+    const seenSourceParts = new Set<string>();
+    const normalizedLines: NormalizedBillLine[] = dto.lines.map((l, idx) => {
+      const desc = cleanMax(l.description, 240);
+      if (!desc) {
+        throw new BadRequestException(`Line #${idx + 1} requires a description.`);
+      }
+      const rawQty = Number(l.quantity);
+      if (!Number.isFinite(rawQty) || rawQty < 0.001 || rawQty > 10000) {
+        throw new BadRequestException(
+          `Line #${idx + 1} quantity must be between 0.001 and 10000.`,
+        );
+      }
+      const quantity = Math.round(rawQty * 1000) / 1000;
+      const unitPricePaise = Math.round(Number(l.unitPricePaise));
+      const totalPaise = computeLineTotalPaise(unitPricePaise, quantity);
+      const unit = cleanMax(l.unit, 24) || defaultUnitForLineType(l.lineType);
+      const hsnSacCode =
+        cleanMax(l.hsnSacCode, 24) ||
+        (l.lineType === 'SERVICE' ? DEFAULT_HSN_SAC : '8415');
+      const sourcePartId = cleanMax(l.sourcePartId, 64);
+      if (sourcePartId) {
+        if (seenSourceParts.has(sourcePartId)) {
+          throw new BadRequestException(
+            `Duplicate reference to spare part "${desc}" across invoice lines.`,
+          );
+        }
+        seenSourceParts.add(sourcePartId);
+      }
+      return {
+        sortOrder: idx,
+        lineType: l.lineType,
+        description: desc,
+        partCode: cleanMax(l.partCode, 80),
+        sourcePartId,
+        hsnSacCode,
+        quantity,
+        unit,
+        unitPricePaise,
+        totalPaise,
+      };
+    });
+
+    const parsedDue = dto.dueDate ? new Date(dto.dueDate) : null;
+    if (parsedDue && Number.isNaN(parsedDue.getTime())) {
+      throw new BadRequestException('Invalid dueDate format.');
+    }
+    const orgGstin = cleanMax(dto.organizationGstin, 24)?.toUpperCase() ?? null;
+    const notes = cleanTextMax(dto.notes, 1000);
+    const reissueNote = cleanTextMax(dto.reissueNote, 500);
+    const reissuedAt = new Date();
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_invoices" WHERE id = ${invoiceId} FOR UPDATE`;
+      }
+      const current = await tx.b2bInvoice.findUnique({
+        where: { id: invoiceId },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (!current) throw new NotFoundException('Invoice not found.');
+      if (current.status === 'ACCEPTED') {
+        throw new ConflictException(
+          'This invoice has been accepted by the business owner and is permanently locked.',
+        );
+      }
+      if (current.status === 'SETTLED') {
+        throw new ConflictException(
+          'Settled invoices cannot be edited or reissued.',
+        );
+      }
+      if (current.status === 'CANCELLED') {
+        throw new ConflictException(
+          'Cancelled invoices cannot be edited or reissued.',
+        );
+      }
+      if (current.status !== 'DISPUTED') {
+        throw new ConflictException(
+          'This invoice is awaiting owner review and can only be edited after the owner rejects it with a reason.',
+        );
+      }
+
+      const isInterState =
+        typeof dto.isInterState === 'boolean'
+          ? dto.isInterState
+          : current.isInterState;
+      const placeOfSupply =
+        cleanMax(dto.placeOfSupply, 80) ||
+        defaultPlaceOfSupply(current.branchState, isInterState);
+      const totals = computeGstBreakdown(normalizedLines, isInterState);
+      const nextRevision = (current.revisionNumber ?? 1) + 1;
+      const dueDate = parsedDue ?? current.dueDate;
+
+      // Enrich the latest rejected snapshot with reissue metadata for full audit traceability.
+      const history = [...parseRevisionHistory(current.revisionHistory)];
+      if (
+        history.length > 0 &&
+        history[history.length - 1].revisionNumber === (current.revisionNumber ?? 1)
+      ) {
+        history[history.length - 1] = {
+          ...history[history.length - 1],
+          reissuedAt: reissuedAt.toISOString(),
+          reissuedByAdminName: admin.name,
+          reissueNote,
+        };
+      }
+
+      await tx.b2bInvoiceLine.deleteMany({ where: { invoiceId: current.id } });
+      const saved = await tx.b2bInvoice.update({
+        where: { id: current.id },
+        data: {
+          status: 'ISSUED',
+          revisionNumber: nextRevision,
+          organizationGstin: orgGstin,
+          serviceChargePaise: totals.serviceChargePaise,
+          sparePartsPaise: totals.sparePartsPaise,
+          otherFeesPaise: totals.otherFeesPaise,
+          subtotalPaise: totals.subtotalPaise,
+          gstRatePercent: totals.gstRatePercent,
+          isInterState: totals.isInterState,
+          placeOfSupply,
+          cgstPaise: totals.cgstPaise,
+          sgstPaise: totals.sgstPaise,
+          igstPaise: totals.igstPaise,
+          taxPaise: totals.taxPaise,
+          totalPaise: totals.totalPaise,
+          notes,
+          dueDate,
+          issuedAt: reissuedAt,
+          reissuedAt,
+          reissuedByAdminId: admin.id,
+          reissuedByAdminName: admin.name,
+          reissueNote,
+          // Clear active rejection fields now that the revised bill is awaiting review again;
+          // historical rejection remains permanently inside revisionHistory and work-order events.
+          rejectedAt: null,
+          rejectedByMemberId: null,
+          rejectedByMemberName: null,
+          rejectionReason: null,
+          revisionHistory: history as unknown as Prisma.InputJsonValue,
+          pdfStorageKey: null,
+          pdfGeneratedAt: null,
+          lines: {
+            create: normalizedLines.map((l) => ({
+              sortOrder: l.sortOrder,
+              lineType: l.lineType as B2bInvoiceLineType,
+              description: l.description,
+              partCode: l.partCode,
+              sourcePartId: l.sourcePartId,
+              hsnSacCode: l.hsnSacCode,
+              quantity: l.quantity,
+              unit: l.unit,
+              unitPricePaise: l.unitPricePaise,
+              totalPaise: l.totalPaise,
+            })),
+          },
+        },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+
+      await tx.b2bWorkOrderEvent.create({
+        data: {
+          workOrderId: saved.workOrderId,
+          organizationId: saved.organizationId,
+          type: 'INVOICE_REISSUED',
+          actorType: 'ADMIN',
+          actorAdminId: admin.id,
+          actorName: admin.name,
+          note: `Reissued invoice ${saved.invoiceNumber} (Rev ${nextRevision}) for ${formatInrFromPaise(totals.totalPaise)} (incl. 18% GST)${reissueNote ? ` — ${reissueNote}` : ''}.`,
+        },
+      });
+
+      return saved;
+    });
+
+    const withPdf = await this.persistPdfSnapshot(updated);
+
+    void this.audit.log({
+      userId: admin.id,
+      action: 'B2B_INVOICE_REISSUED',
+      resourceType: 'B2B_INVOICE',
+      resourceId: withPdf.id,
+      details: {
+        invoiceNumber: withPdf.invoiceNumber,
+        workOrderId: withPdf.workOrderId,
+        organizationId: withPdf.organizationId,
+        revisionNumber: withPdf.revisionNumber,
+        subtotalPaise: withPdf.subtotalPaise,
+        taxPaise: withPdf.taxPaise,
+        totalPaise: withPdf.totalPaise,
+        reissueNote,
+      },
+    });
+    this.notifier.toAdmins(withPdf.workOrderId, 'INVOICE_REISSUED');
+    (this.notifier as any).toPortalInvoice?.(withPdf, 'INVOICE_REISSUED');
+
+    return this.toAdminInvoiceDto(withPdf);
+  }
+
+  // ── Business Owner: Accept (Permanent Lock) / Reject (Request Revision) ───
+
+  private assertOwnerInvoiceAction(actor: B2bActor): void {
+    if (!actor.isOwner) {
+      throw new ForbiddenException(
+        'Only the organization owner can accept or reject a tax invoice.',
+      );
+    }
+  }
+
+  async acceptForOwner(actor: B2bActor, invoiceId: string) {
+    this.assertOwnerInvoiceAction(actor);
+    const member = await this.prisma.b2bMember.findFirst({
+      where: { id: actor.memberId, organizationId: actor.organizationId },
+      select: { fullName: true },
+    });
+    const ownerName = clean(member?.fullName) || 'Organization Owner';
+    const acceptedAt = new Date();
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_invoices" WHERE id = ${invoiceId} FOR UPDATE`;
+      }
+      const inv = await tx.b2bInvoice.findFirst({
+        where: { id: invoiceId, organizationId: actor.organizationId },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (!inv) throw new NotFoundException('Invoice not found.');
+      if (inv.status === 'ACCEPTED') {
+        return inv;
+      }
+      if (inv.status === 'SETTLED') {
+        throw new ConflictException('This invoice is already settled and locked.');
+      }
+      if (inv.status === 'CANCELLED') {
+        throw new ConflictException('Cancelled invoices cannot be accepted.');
+      }
+      if (inv.status === 'DISPUTED') {
+        throw new ConflictException(
+          'This invoice is currently awaiting revision from Mubryx Billing. Wait for the reissued bill before accepting.',
+        );
+      }
+
+      const saved = await tx.b2bInvoice.update({
+        where: { id: inv.id },
+        data: {
+          status: 'ACCEPTED',
+          acceptedAt,
+          acceptedByMemberId: actor.memberId,
+          acceptedByMemberName: ownerName,
+          pdfStorageKey: null,
+          pdfGeneratedAt: null,
+        },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+
+      await tx.b2bWorkOrderEvent.create({
+        data: {
+          workOrderId: saved.workOrderId,
+          organizationId: saved.organizationId,
+          type: 'INVOICE_ACCEPTED',
+          actorType: 'MEMBER',
+          actorMemberId: actor.memberId,
+          actorName: ownerName,
+          note: `Business owner accepted and permanently locked invoice ${saved.invoiceNumber} (Rev ${saved.revisionNumber ?? 1}).`,
+        },
+      });
+
+      return saved;
+    });
+
+    const withPdf = await this.persistPdfSnapshot(updated);
+
+    void this.audit.log({
+      action: 'B2B_INVOICE_ACCEPTED',
+      resourceType: 'B2B_INVOICE',
+      resourceId: withPdf.id,
+      details: {
+        invoiceNumber: withPdf.invoiceNumber,
+        organizationId: withPdf.organizationId,
+        memberId: actor.memberId,
+        revisionNumber: withPdf.revisionNumber,
+      },
+    });
+    this.notifier.toAdmins(withPdf.workOrderId, 'INVOICE_ACCEPTED');
+    (this.notifier as any).toPortalInvoice?.(withPdf, 'INVOICE_ACCEPTED');
+
+    return this.toPortalInvoiceDto(withPdf);
+  }
+
+  async rejectForOwner(
+    actor: B2bActor,
+    invoiceId: string,
+    dto: RejectB2bInvoiceDto,
+  ) {
+    this.assertOwnerInvoiceAction(actor);
+    const reason = cleanTextMax(dto.reason, 500);
+    if (!reason || reason.length < 5) {
+      throw new BadRequestException({
+        field: 'reason',
+        message: 'Please provide a clear reason (at least 5 characters) explaining what needs to be changed.',
+      });
+    }
+
+    const member = await this.prisma.b2bMember.findFirst({
+      where: { id: actor.memberId, organizationId: actor.organizationId },
+      select: { fullName: true },
+    });
+    const ownerName = clean(member?.fullName) || 'Organization Owner';
+    const rejectedAt = new Date();
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_invoices" WHERE id = ${invoiceId} FOR UPDATE`;
+      }
+      const inv = await tx.b2bInvoice.findFirst({
+        where: { id: invoiceId, organizationId: actor.organizationId },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (!inv) throw new NotFoundException('Invoice not found.');
+      if (inv.status === 'ACCEPTED') {
+        throw new ConflictException(
+          'This invoice has already been accepted and permanently locked. It cannot be rejected.',
+        );
+      }
+      if (inv.status === 'SETTLED') {
+        throw new ConflictException(
+          'Settled invoices cannot be rejected.',
+        );
+      }
+      if (inv.status === 'CANCELLED') {
+        throw new ConflictException('Cancelled invoices cannot be rejected.');
+      }
+      if (inv.status === 'DISPUTED') {
+        throw new ConflictException(
+          'This invoice has already been sent back for revision.',
+        );
+      }
+
+      const history = [...parseRevisionHistory(inv.revisionHistory)];
+      const snapshot: InvoiceRevisionEntry = {
+        revisionNumber: inv.revisionNumber ?? 1,
+        outcome: 'REJECTED',
+        issuedAt: inv.issuedAt.toISOString(),
+        issuedByAdminName: inv.reissuedByAdminName || inv.issuedByAdminName,
+        subtotalPaise: inv.subtotalPaise,
+        taxPaise: inv.taxPaise,
+        totalPaise: inv.totalPaise,
+        serviceChargePaise: inv.serviceChargePaise,
+        sparePartsPaise: inv.sparePartsPaise,
+        otherFeesPaise: inv.otherFeesPaise,
+        organizationGstin: inv.organizationGstin,
+        isInterState: inv.isInterState,
+        placeOfSupply: inv.placeOfSupply,
+        dueDate: inv.dueDate.toISOString(),
+        notes: inv.notes,
+        lines: inv.lines.map((l) => ({
+          lineType: l.lineType,
+          description: l.description,
+          partCode: l.partCode,
+          hsnSacCode: l.hsnSacCode,
+          quantity: l.quantity,
+          unit: l.unit,
+          unitPricePaise: l.unitPricePaise,
+          totalPaise: l.totalPaise,
+        })),
+        rejectedAt: rejectedAt.toISOString(),
+        rejectedByMemberName: ownerName,
+        rejectionReason: reason,
+        reissuedAt: null,
+        reissuedByAdminName: null,
+        reissueNote: null,
+      };
+      history.push(snapshot);
+
+      const saved = await tx.b2bInvoice.update({
+        where: { id: inv.id },
+        data: {
+          status: 'DISPUTED',
+          rejectedAt,
+          rejectedByMemberId: actor.memberId,
+          rejectedByMemberName: ownerName,
+          rejectionReason: reason,
+          revisionHistory: history as unknown as Prisma.InputJsonValue,
+          pdfStorageKey: null,
+          pdfGeneratedAt: null,
+        },
+        include: { lines: { orderBy: { sortOrder: 'asc' } } },
+      });
+
+      await tx.b2bWorkOrderEvent.create({
+        data: {
+          workOrderId: saved.workOrderId,
+          organizationId: saved.organizationId,
+          type: 'INVOICE_REJECTED',
+          actorType: 'MEMBER',
+          actorMemberId: actor.memberId,
+          actorName: ownerName,
+          note: `Business owner rejected invoice ${saved.invoiceNumber} (Rev ${saved.revisionNumber ?? 1}) for revision: ${reason}`,
+        },
+      });
+
+      return saved;
+    });
+
+    const withPdf = await this.persistPdfSnapshot(updated);
+
+    void this.audit.log({
+      action: 'B2B_INVOICE_REJECTED',
+      resourceType: 'B2B_INVOICE',
+      resourceId: withPdf.id,
+      details: {
+        invoiceNumber: withPdf.invoiceNumber,
+        organizationId: withPdf.organizationId,
+        memberId: actor.memberId,
+        revisionNumber: withPdf.revisionNumber,
+        reason,
+      },
+    });
+    this.notifier.toAdmins(withPdf.workOrderId, 'INVOICE_DISPUTED');
+    (this.notifier as any).toPortalInvoice?.(withPdf, 'INVOICE_DISPUTED');
+
+    return this.toPortalInvoiceDto(withPdf);
+  }
+
   async getAdminInvoicePdf(
     invoiceId: string,
   ): Promise<{ buffer: Buffer; fileName: string }> {
@@ -1485,10 +2152,12 @@ export class B2bBillingService {
     if (!canSeeAllBranches && actor.branchIds.length === 0) {
       return {
         items: [],
+        pendingWorkOrders: [],
         summary: {
           totalCount: 0,
           issuedCount: 0,
           settledCount: 0,
+          pendingBillCount: 0,
           totalBilledMinor: 0,
           outstandingMinor: 0,
         },
@@ -1500,17 +2169,31 @@ export class B2bBillingService {
       status: { not: 'CANCELLED' },
     };
 
+    const pendingWoWhere: Prisma.B2bWorkOrderWhereInput = {
+      organizationId: actor.organizationId,
+      status: 'VERIFIED',
+      isWarrantyReopen: false,
+      invoice: { is: null },
+    };
+
     if (query.branchId) {
       if (!canSeeAllBranches && !actor.branchIds.includes(query.branchId)) {
         throw new ForbiddenException('You do not have access to this branch.');
       }
       where.branchId = query.branchId;
+      pendingWoWhere.branchId = query.branchId;
     } else if (!canSeeAllBranches) {
       where.branchId = { in: actor.branchIds };
+      pendingWoWhere.branchId = { in: actor.branchIds };
     }
 
     const statusParam = cleanMax(query.status, 24)?.toUpperCase();
-    if (statusParam === 'ISSUED' || statusParam === 'SETTLED') {
+    if (
+      statusParam === 'ISSUED' ||
+      statusParam === 'ACCEPTED' ||
+      statusParam === 'DISPUTED' ||
+      statusParam === 'SETTLED'
+    ) {
       where.status = statusParam;
     }
 
@@ -1522,26 +2205,74 @@ export class B2bBillingService {
         { branchName: { contains: term, mode: 'insensitive' } },
         { serviceTitle: { contains: term, mode: 'insensitive' } },
       ];
+      pendingWoWhere.OR = [
+        { requestNumber: { contains: term, mode: 'insensitive' } },
+        { branchName: { contains: term, mode: 'insensitive' } },
+        { serviceTitle: { contains: term, mode: 'insensitive' } },
+      ];
     }
 
-    const [rows, totalCount, grouped] = await Promise.all([
-      this.prisma.b2bInvoice.findMany({
-        where,
-        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
-        take: 200,
-      }),
-      this.prisma.b2bInvoice.count({ where }),
-      this.prisma.b2bInvoice.groupBy({
-        by: ['status'],
-        where,
-        _count: { _all: true },
-        _sum: { totalPaise: true },
-      }),
-    ]);
+    const [rows, totalCount, grouped, pendingRows, pendingBillCount] =
+      await Promise.all([
+        this.prisma.b2bInvoice.findMany({
+          where,
+          orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
+          take: 200,
+        }),
+        this.prisma.b2bInvoice.count({ where }),
+        this.prisma.b2bInvoice.groupBy({
+          by: ['status'],
+          where,
+          _count: { _all: true },
+          _sum: { totalPaise: true },
+        }),
+        this.prisma.b2bWorkOrder.findMany({
+          where: pendingWoWhere,
+          orderBy: [{ verifiedAt: 'desc' }, { createdAt: 'desc' }],
+          take: 50,
+          select: {
+            id: true,
+            requestNumber: true,
+            branchId: true,
+            branchName: true,
+            branchCode: true,
+            serviceTitle: true,
+            categoryName: true,
+            isWarrantyReopen: true,
+            reopenCount: true,
+            verifiedAt: true,
+            completedAt: true,
+            assignedTechnician: {
+              select: {
+                fullName: true,
+                user: { select: { name: true } },
+              },
+            },
+          },
+        }),
+        this.prisma.b2bWorkOrder.count({ where: pendingWoWhere }),
+      ]);
 
     const items = rows.map((r) =>
       this.toPortalInvoiceDto({ ...r, lines: [] }),
     );
+    const pendingWorkOrders = pendingRows.map((w) => ({
+      id: w.id,
+      requestNumber: w.requestNumber,
+      branchId: w.branchId,
+      branchName: w.branchName,
+      branchCode: w.branchCode,
+      serviceTitle: w.serviceTitle,
+      categoryName: w.categoryName,
+      isWarrantyReopen: w.isWarrantyReopen,
+      reopenCount: w.reopenCount,
+      verifiedAt: w.verifiedAt?.toISOString() ?? null,
+      completedAt: w.completedAt?.toISOString() ?? null,
+      technicianName:
+        clean(w.assignedTechnician?.fullName) ??
+        clean(w.assignedTechnician?.user.name) ??
+        null,
+    }));
     let totalBilledMinor = 0;
     let settledMinor = 0;
     let issuedCount = 0;
@@ -1561,11 +2292,13 @@ export class B2bBillingService {
 
     return {
       items,
+      pendingWorkOrders,
       truncated: totalCount > rows.length,
       summary: {
         totalCount,
         issuedCount,
         settledCount,
+        pendingBillCount,
         totalBilledMinor,
         outstandingMinor: totalBilledMinor - settledMinor,
       },
@@ -1728,6 +2461,16 @@ export class B2bBillingService {
       dueDate: inv.dueDate.toISOString(),
       issuedAt: inv.issuedAt.toISOString(),
       issuedByAdminName: inv.issuedByAdminName,
+      revisionNumber: inv.revisionNumber ?? 1,
+      acceptedAt: inv.acceptedAt?.toISOString() ?? null,
+      acceptedByMemberName: inv.acceptedByMemberName ?? null,
+      rejectedAt: inv.rejectedAt?.toISOString() ?? null,
+      rejectedByMemberName: inv.rejectedByMemberName ?? null,
+      rejectionReason: inv.rejectionReason ?? null,
+      reissuedAt: inv.reissuedAt?.toISOString() ?? null,
+      reissuedByAdminName: inv.reissuedByAdminName ?? null,
+      reissueNote: inv.reissueNote ?? null,
+      revisionHistory: parseRevisionHistory(inv.revisionHistory),
       settledAt: inv.settledAt?.toISOString() ?? null,
       settledReference: inv.settledReference,
       pdfReady: true,
@@ -1781,6 +2524,16 @@ export class B2bBillingService {
       issuedByAdminName: inv.issuedByAdminName,
       issuedAt: inv.issuedAt.toISOString(),
       dueDate: inv.dueDate.toISOString(),
+      revisionNumber: inv.revisionNumber ?? 1,
+      acceptedAt: inv.acceptedAt?.toISOString() ?? null,
+      acceptedByMemberName: inv.acceptedByMemberName ?? null,
+      rejectedAt: inv.rejectedAt?.toISOString() ?? null,
+      rejectedByMemberName: inv.rejectedByMemberName ?? null,
+      rejectionReason: inv.rejectionReason ?? null,
+      reissuedAt: inv.reissuedAt?.toISOString() ?? null,
+      reissuedByAdminName: inv.reissuedByAdminName ?? null,
+      reissueNote: inv.reissueNote ?? null,
+      revisionHistory: parseRevisionHistory(inv.revisionHistory),
       settledAt: inv.settledAt?.toISOString() ?? null,
       settledReference: inv.settledReference ?? null,
       pdfReady: true,

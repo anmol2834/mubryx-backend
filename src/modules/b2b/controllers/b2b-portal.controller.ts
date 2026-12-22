@@ -20,13 +20,25 @@ import { B2bActor, B2bRoute, CurrentB2bActor } from '../b2b.decorators';
 import { B2bRosterService } from '../services/b2b-roster.service';
 import { B2bCatalogQueryService } from '../services/b2b-catalog.service';
 import { B2bBillingService } from '../services/b2b-billing.service';
-import { B2bBranchRequestDto, B2bMemberWriteDto } from '../dto/b2b-auth.dto';
+import { B2bOwnerSecurityService } from '../services/b2b-owner-security.service';
+import {
+  B2bBranchRequestDto,
+  B2bMemberWriteDto,
+  B2bOwnerChangePasswordByOldDto,
+  B2bOwnerChangePasswordByOtpDto,
+} from '../dto/b2b-auth.dto';
+import { clientIp } from './b2b-auth.controller';
 import {
   B2bWorkOrderService,
   MultipartRequest,
 } from '../services/b2b-work-order.service';
-import { B2bCancelWorkOrderDto, B2bCreateWorkOrderDto } from '../dto/b2b-work-order.dto';
+import {
+  B2bCancelWorkOrderDto,
+  B2bCreateWorkOrderDto,
+  B2bReopenWorkOrderDto,
+} from '../dto/b2b-work-order.dto';
 import { RegenerateCodeDto } from '../dto/b2b-job.dto';
+import { RejectB2bInvoiceDto } from '../dto/b2b-billing.dto';
 import { B2B_SOCKET_TICKET_TYPE } from '../../../realtime/middleware/socket-auth.middleware';
 
 export const B2B_SOCKET_TICKET_TTL_SECONDS = 120;
@@ -44,6 +56,7 @@ export class B2bPortalController {
     private readonly catalog: B2bCatalogQueryService,
     private readonly workOrders: B2bWorkOrderService,
     private readonly billing: B2bBillingService,
+    private readonly ownerSecurity: B2bOwnerSecurityService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {}
@@ -133,6 +146,27 @@ export class B2bPortalController {
     @Body() body: B2bCancelWorkOrderDto,
   ) {
     return this.workOrders.cancel(actor, id, body);
+  }
+
+  /** Reopen a completed work order within 30 days under free warranty. */
+  @Post('work-orders/:id/reopen')
+  @HttpCode(HttpStatus.CREATED)
+  reopenWorkOrder(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('id') id: string,
+    @Body() body: B2bReopenWorkOrderDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.workOrders.reopen(actor, id, body, idempotencyKey);
+  }
+
+  /** Chronological audit of prior visit(s) linked to a reopened work order. */
+  @Get('work-orders/:id/previous-audit')
+  previousAudit(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('id') id: string,
+  ) {
+    return this.workOrders.previousAudit(actor, id);
   }
 
   /** New start code / happy code (a locked or shared code); resets attempts. */
@@ -226,6 +260,46 @@ export class B2bPortalController {
     return this.roster.removeMember(actor, id);
   }
 
+  // ── Owner Security & Password Change (Settings page) ─────────────────────
+
+  @Post('settings/password/change')
+  @HttpCode(HttpStatus.OK)
+  changePasswordWithOld(
+    @CurrentB2bActor() actor: B2bActor,
+    @Body() body: B2bOwnerChangePasswordByOldDto,
+    @Req() req: any,
+  ) {
+    return this.ownerSecurity.changePasswordWithOld(actor, body, {
+      ip: clientIp(req),
+      userAgent: req.headers?.['user-agent'],
+    });
+  }
+
+  @Post('settings/password/otp/request')
+  @HttpCode(HttpStatus.OK)
+  requestPasswordChangeOtp(
+    @CurrentB2bActor() actor: B2bActor,
+    @Req() req: any,
+  ) {
+    return this.ownerSecurity.requestPasswordChangeOtp(actor, {
+      ip: clientIp(req),
+      userAgent: req.headers?.['user-agent'],
+    });
+  }
+
+  @Post('settings/password/otp/verify-and-change')
+  @HttpCode(HttpStatus.OK)
+  changePasswordWithOtp(
+    @CurrentB2bActor() actor: B2bActor,
+    @Body() body: B2bOwnerChangePasswordByOtpDto,
+    @Req() req: any,
+  ) {
+    return this.ownerSecurity.changePasswordWithOtp(actor, body, {
+      ip: clientIp(req),
+      userAgent: req.headers?.['user-agent'],
+    });
+  }
+
   // ── Billing & Official Invoices ──────────────────────────────────────────
 
   @Get('billing/invoices')
@@ -244,6 +318,27 @@ export class B2bPortalController {
     @Param('invoiceId') invoiceId: string,
   ) {
     return this.billing.getForPortal(actor, invoiceId);
+  }
+
+  /** Owner permanently accepts and locks an issued bill. */
+  @Post('billing/invoices/:invoiceId/accept')
+  @HttpCode(HttpStatus.OK)
+  acceptBillingInvoice(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('invoiceId') invoiceId: string,
+  ) {
+    return this.billing.acceptForOwner(actor, invoiceId);
+  }
+
+  /** Owner rejects an issued bill with a mandatory reason so Admin can edit & reissue. */
+  @Post('billing/invoices/:invoiceId/reject')
+  @HttpCode(HttpStatus.OK)
+  rejectBillingInvoice(
+    @CurrentB2bActor() actor: B2bActor,
+    @Param('invoiceId') invoiceId: string,
+    @Body() body: RejectB2bInvoiceDto,
+  ) {
+    return this.billing.rejectForOwner(actor, invoiceId, body);
   }
 
   @Get('billing/invoices/:invoiceId/pdf')

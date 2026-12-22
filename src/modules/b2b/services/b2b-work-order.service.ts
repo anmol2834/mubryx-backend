@@ -27,8 +27,19 @@ import {
 } from './b2b-work-order-media.service';
 import {
   B2bCreateWorkOrderDto,
+  B2bReopenWorkOrderDto,
   MAX_WORK_ORDER_PHOTOS,
 } from '../dto/b2b-work-order.dto';
+import {
+  type ActiveReopenRef,
+  B2B_WARRANTY_DAYS,
+  COMPLETED_WARRANTY_STATUSES,
+  NEW_FAULT_RESOLUTION,
+  TERMINAL_WORK_ORDER_STATUSES,
+  computeWarrantyExpiresAt,
+  computeWarrantyMeta,
+  resolveWarrantyRootId,
+} from '../b2b-warranty.util';
 
 // ── Shared vocabulary ─────────────────────────────────────────────────────
 
@@ -181,6 +192,19 @@ export const WORK_ORDER_CORE_SELECT = {
   holdReason: true,
   cancelReason: true,
   cancelledAt: true,
+  completedAt: true,
+  verifiedAt: true,
+  resolution: true,
+  assignedTechnicianId: true,
+  assignedTechnicianName: true,
+  isWarrantyReopen: true,
+  reopenedFromId: true,
+  warrantyRootId: true,
+  warrantyExpiresAt: true,
+  reopenCount: true,
+  reopenReason: true,
+  previousTechnicianId: true,
+  previousTechnicianName: true,
   createdAt: true,
   updatedAt: true,
   _count: { select: { attachments: true } },
@@ -191,7 +215,10 @@ type CoreRow = Prisma.B2bWorkOrderGetPayload<{
 }>;
 
 /** Price-free DTO shared by portal list/detail (mirrors business-web B2bWorkOrder). */
-export function toWorkOrderCore(w: CoreRow) {
+export function toWorkOrderCore(
+  w: CoreRow,
+  activeReopen?: ActiveReopenRef | null,
+) {
   return {
     id: w.id,
     requestNumber: w.requestNumber,
@@ -222,6 +249,12 @@ export function toWorkOrderCore(w: CoreRow) {
     notes: w.notes ?? undefined,
     status: w.status,
     version: w.version,
+    assignedTechnicianName: w.assignedTechnicianName ?? null,
+    completedAt: w.completedAt?.toISOString() ?? null,
+    verifiedAt: w.verifiedAt?.toISOString() ?? null,
+    resolution: w.resolution ?? null,
+    isWarrantyReopen: w.isWarrantyReopen,
+    warranty: computeWarrantyMeta(w, activeReopen),
     holdReasonSummary:
       w.status === 'ON_HOLD'
         ? (w.holdReason ?? undefined)
@@ -593,10 +626,11 @@ export class B2bWorkOrderService {
       after ? Promise.resolve(null) : this.prisma.b2bWorkOrder.count({ where }),
     ]);
     const page = rows.slice(0, limit);
+    const activeReopens = await this.activeReopensByRoot(page);
     const last = page[page.length - 1];
     return {
       items: page.map((w) => ({
-        ...toWorkOrderCore(w),
+        ...toWorkOrderCore(w, activeReopens.get(resolveWarrantyRootId(w))),
         canCancel: this.canCancel(actor, w),
       })),
       nextCursor:
@@ -606,6 +640,54 @@ export class B2bWorkOrderService {
       total,
       scope: B2bWorkOrderService.seesBranchWide(actor) ? 'BRANCH' : 'OWN',
     };
+  }
+
+  private async activeReopensByRoot(
+    rows: ReadonlyArray<{
+      id: string;
+      status: string;
+      warrantyRootId: string | null;
+    }>,
+  ): Promise<Map<string, ActiveReopenRef>> {
+    const rootIds = Array.from(
+      new Set(
+        rows
+          .filter((r) =>
+            (COMPLETED_WARRANTY_STATUSES as readonly string[]).includes(
+              r.status,
+            ),
+          )
+          .map((r) => resolveWarrantyRootId(r)),
+      ),
+    );
+    const map = new Map<string, ActiveReopenRef>();
+    if (!rootIds.length) return map;
+    const active = await this.prisma.b2bWorkOrder.findMany({
+      where: {
+        warrantyRootId: { in: rootIds },
+        isWarrantyReopen: true,
+        status: {
+          notIn: [...TERMINAL_WORK_ORDER_STATUSES] as WorkOrderStatus[],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        requestNumber: true,
+        status: true,
+        warrantyRootId: true,
+      },
+    });
+    for (const a of active) {
+      if (a.warrantyRootId && !map.has(a.warrantyRootId)) {
+        map.set(a.warrantyRootId, {
+          id: a.id,
+          requestNumber: a.requestNumber,
+          status: a.status,
+        });
+      }
+    }
+    return map;
   }
 
   /** Status counters for the dashboard (same visibility as the list). */
@@ -694,12 +776,41 @@ export class B2bWorkOrderService {
       },
     });
     if (!w) throw new NotFoundException('Service request not found.');
-    const [attachments, job] = await Promise.all([
-      this.media.urlsFor(w.attachments),
-      this.jobs.view(w.id, { audience: 'BUSINESS' }),
-    ]);
+    const rootId = resolveWarrantyRootId(w);
+    const [attachments, job, activeReopens, parentRef, previousVisitCount] =
+      await Promise.all([
+        this.media.urlsFor(w.attachments),
+        this.jobs.view(w.id, { audience: 'BUSINESS' }),
+        this.activeReopensByRoot([w]),
+        w.reopenedFromId
+          ? this.prisma.b2bWorkOrder.findUnique({
+              where: { id: w.reopenedFromId },
+              select: { requestNumber: true },
+            })
+          : Promise.resolve(null),
+        w.isWarrantyReopen
+          ? this.prisma.b2bWorkOrder.count({
+              where: {
+                OR: [{ id: rootId }, { warrantyRootId: rootId }],
+                id: { not: w.id },
+                createdAt: { lt: w.createdAt },
+              },
+            })
+          : Promise.resolve(0),
+      ]);
+    const transferHistory = w.events
+      .filter((e) => e.type === 'REOPEN_UNAVAILABLE')
+      .map((e) => ({
+        id: e.id,
+        technicianName: e.actorName,
+        reason: e.note ?? '',
+        createdAt: e.createdAt.toISOString(),
+      }));
     return {
-      ...toWorkOrderCore(w),
+      ...toWorkOrderCore(w, activeReopens.get(rootId)),
+      reopenedFromRequestNumber: parentRef?.requestNumber ?? null,
+      previousVisitCount,
+      transferHistory,
       photoUrls: attachments.map((a) => a.url),
       attachments,
       job,
@@ -734,6 +845,397 @@ export class B2bWorkOrderService {
             }
           : null,
     };
+  }
+
+  // ── Warranty Reopen (30 days, ₹0 free revisit) ──────────────────────────
+
+  async reopen(
+    actor: B2bActor,
+    id: string,
+    body: B2bReopenWorkOrderDto,
+    rawKey?: unknown,
+  ) {
+    const sourceId = String(id ?? '').slice(0, 64);
+    const reason = cleanText(body.reason);
+    if (!reason || reason.length < 5) {
+      throw new BadRequestException({
+        message: 'Describe what issue returned (at least 5 characters).',
+        field: 'reason',
+      });
+    }
+    const preferredWindow = clean(body.preferredWindow);
+    const attachmentIds = [
+      ...new Set(
+        (body.attachmentIds ?? []).map((s) => s.trim()).filter(Boolean),
+      ),
+    ];
+    if (attachmentIds.length > MAX_WORK_ORDER_PHOTOS) {
+      throw new BadRequestException({
+        message: `Attach at most ${MAX_WORK_ORDER_PHOTOS} photos.`,
+        field: 'attachmentIds',
+      });
+    }
+    const providedKey = typeof rawKey === 'string' ? rawKey.trim() : '';
+    const key =
+      providedKey && /^[A-Za-z0-9_.:-]{8,120}$/.test(providedKey)
+        ? providedKey
+        : `reopen-${crypto.randomUUID()}`;
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          op: 'REOPEN',
+          m: actor.memberId,
+          sourceId,
+          reason,
+          preferredWindow,
+          attachmentIds: [...attachmentIds].sort(),
+        }),
+      )
+      .digest('hex');
+
+    if (providedKey) {
+      const replay = await this.findReplay(actor, key, fingerprint);
+      if (replay) return replay;
+    }
+
+    const member = await this.prisma.b2bMember.findFirst({
+      where: {
+        id: actor.memberId,
+        organizationId: actor.organizationId,
+        status: 'ACTIVE',
+      },
+      select: { fullName: true },
+    });
+    if (!member) {
+      throw new ForbiddenException('Your membership is no longer active.');
+    }
+
+    const branchWide = B2bWorkOrderService.seesBranchWide(actor);
+    let assignedTarget: {
+      technicianId: string;
+      fullName: string;
+      isOriginal: boolean;
+    } | null = null;
+    let createdId = '';
+
+    try {
+      const txResult = await this.prisma.$transaction(async (tx) => {
+        if (tx.$queryRaw) {
+          await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${sourceId} FOR UPDATE`;
+        }
+        const source = await tx.b2bWorkOrder.findFirst({
+          where: {
+            id: sourceId,
+            organizationId: actor.organizationId,
+            ...(actor.isOwner ? {} : { branchId: { in: actor.branchIds } }),
+            ...(branchWide ? {} : { requesterMemberId: actor.memberId }),
+          },
+          select: {
+            id: true,
+            requestNumber: true,
+            organizationId: true,
+            branchId: true,
+            status: true,
+            resolution: true,
+            serviceId: true,
+            serviceTitle: true,
+            categorySlug: true,
+            categoryName: true,
+            categoryImage: true,
+            serviceImage: true,
+            contactAvailability: true,
+            building: true,
+            floor: true,
+            room: true,
+            assetRef: true,
+            branchName: true,
+            branchCode: true,
+            branchAddress: true,
+            branchCity: true,
+            branchState: true,
+            branchPinCode: true,
+            policyVersion: true,
+            completedAt: true,
+            verifiedAt: true,
+            assignedTechnicianId: true,
+            assignedTechnicianName: true,
+            warrantyRootId: true,
+            warrantyExpiresAt: true,
+            reopenCount: true,
+          },
+        });
+        if (!source) throw new NotFoundException('Service request not found.');
+        if (
+          !(COMPLETED_WARRANTY_STATUSES as readonly string[]).includes(
+            source.status,
+          )
+        ) {
+          throw new ConflictException({
+            message: 'Only completed service requests can be reopened.',
+            errorCode: 'REOPEN_NOT_COMPLETED',
+          });
+        }
+        if (source.resolution === NEW_FAULT_RESOLUTION) {
+          throw new ConflictException({
+            message:
+              'This visit was closed as a new fault outside the original complaint. Book a new service request for the new fault, or reopen the original covered visit if the original issue returned.',
+            errorCode: 'REOPEN_NEW_FAULT_CLOSED',
+          });
+        }
+
+        const rootId = resolveWarrantyRootId(source);
+        let root = source;
+        if (rootId !== source.id) {
+          if (tx.$queryRaw) {
+            await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${rootId} FOR UPDATE`;
+          }
+          const foundRoot = await tx.b2bWorkOrder.findUnique({
+            where: { id: rootId },
+            select: {
+              completedAt: true,
+              verifiedAt: true,
+              warrantyExpiresAt: true,
+            },
+          });
+          if (foundRoot) {
+            // Strictly anchor expiry to the root original completion timestamp — never reset!
+            const rootExpiry =
+              foundRoot.warrantyExpiresAt ??
+              computeWarrantyExpiresAt({
+                completedAt: foundRoot.completedAt,
+                verifiedAt: foundRoot.verifiedAt,
+              });
+            root = { ...source, ...foundRoot, warrantyExpiresAt: rootExpiry };
+          }
+        }
+
+        const warrantyExpiresAt = computeWarrantyExpiresAt({
+          warrantyExpiresAt: root.warrantyExpiresAt,
+          completedAt: root.completedAt,
+          verifiedAt: root.verifiedAt,
+        });
+        const now = new Date();
+        if (!warrantyExpiresAt || warrantyExpiresAt.getTime() <= now.getTime()) {
+          throw new UnprocessableEntityException({
+            message: `The ${B2B_WARRANTY_DAYS}-day free warranty window has expired for this request. Please book a new service request.`,
+            errorCode: 'WARRANTY_EXPIRED',
+          });
+        }
+
+        const existingActive = await tx.b2bWorkOrder.findFirst({
+          where: {
+            warrantyRootId: rootId,
+            isWarrantyReopen: true,
+            status: {
+              notIn: [...TERMINAL_WORK_ORDER_STATUSES] as WorkOrderStatus[],
+            },
+          },
+          select: { id: true, requestNumber: true },
+        });
+        if (existingActive) {
+          throw new ConflictException({
+            message: `A warranty reopen (${existingActive.requestNumber}) is already open for this service.`,
+            errorCode: 'REOPEN_ALREADY_ACTIVE',
+            activeReopenId: existingActive.id,
+            activeReopenRequestNumber: existingActive.requestNumber,
+          });
+        }
+
+        const branch = await tx.b2bBranch.findFirst({
+          where: { id: source.branchId, organizationId: actor.organizationId },
+          select: { isActive: true, status: true },
+        });
+        if (!branch || branch.status !== 'APPROVED' || !branch.isActive) {
+          throw new UnprocessableEntityException({
+            message: 'This branch is currently inactive. Contact Mubryx support.',
+            errorCode: 'BRANCH_NOT_ACTIVE',
+          });
+        }
+
+        const maxAgg = await tx.b2bWorkOrder.aggregate({
+          where: { OR: [{ id: rootId }, { warrantyRootId: rootId }] },
+          _max: { reopenCount: true },
+        });
+        const nextReopenCount = (maxAgg._max.reopenCount ?? 0) + 1;
+
+        // Strictly same-organization eligible technicians; original technician first!
+        const pool = await this.jobs.resolveReopenTechPool(
+          tx,
+          {
+            organizationId: source.organizationId,
+            branchPinCode: source.branchPinCode,
+            categorySlug: source.categorySlug,
+          },
+          [],
+        );
+        const original = source.assignedTechnicianId
+          ? pool.find((t) => t.technicianId === source.assignedTechnicianId)
+          : undefined;
+        const picked = original ?? pool[0] ?? null;
+        const target = picked
+          ? {
+              technicianId: picked.technicianId,
+              fullName: picked.fullName,
+              isOriginal: Boolean(original),
+            }
+          : null;
+
+        const [{ seq }] = await tx.$queryRaw<Array<{ seq: bigint | number }>>`
+          SELECT nextval(pg_get_serial_sequence('"b2b_work_orders"', 'seq')) AS seq`;
+        const seqNum = Number(seq);
+        const created = await tx.b2bWorkOrder.create({
+          data: {
+            seq: seqNum,
+            requestNumber: requestNumberFor(seqNum),
+            organizationId: source.organizationId,
+            branchId: source.branchId,
+            requesterMemberId: actor.memberId,
+            requesterName: member.fullName,
+            status: target ? 'ASSIGNED' : 'PENDING_ASSIGNMENT',
+            urgency: 'HIGH',
+            serviceId: source.serviceId,
+            serviceTitle: source.serviceTitle,
+            categorySlug: source.categorySlug,
+            categoryName: source.categoryName,
+            categoryImage: source.categoryImage,
+            serviceImage: source.serviceImage,
+            issueSummary: reason,
+            preferredWindow,
+            contactAvailability: source.contactAvailability,
+            building: source.building,
+            floor: source.floor,
+            room: source.room,
+            assetRef: source.assetRef,
+            notes: null,
+            branchName: source.branchName,
+            branchCode: source.branchCode,
+            branchAddress: source.branchAddress,
+            branchCity: source.branchCity,
+            branchState: source.branchState,
+            branchPinCode: source.branchPinCode,
+            policyVersion: source.policyVersion,
+            isWarrantyReopen: true,
+            reopenedFromId: source.id,
+            warrantyRootId: rootId,
+            warrantyExpiresAt,
+            reopenCount: nextReopenCount,
+            reopenReason: reason,
+            previousTechnicianId: source.assignedTechnicianId,
+            previousTechnicianName: source.assignedTechnicianName,
+            unavailableTechnicianIds: [],
+            assignedTechnicianId: target?.technicianId ?? null,
+            assignedTechnicianName: target?.fullName ?? null,
+            assignedAt: target ? now : null,
+            assignedByAdminId: null,
+            startOtp: target ? this.jobs.generateCode() : null,
+            startOtpAttempts: 0,
+            happyCode: target ? this.jobs.generateCode() : null,
+            happyCodeAttempts: 0,
+            idempotencyKey: key,
+            requestFingerprint: fingerprint,
+          },
+          select: { id: true, requestNumber: true },
+        });
+
+        if (attachmentIds.length) {
+          const bound = await tx.b2bWorkOrderAttachment.updateMany({
+            where: {
+              id: { in: attachmentIds },
+              organizationId: actor.organizationId,
+              uploadedByMemberId: actor.memberId,
+              status: 'STAGED',
+              workOrderId: null,
+              createdAt: { gt: new Date(Date.now() - STAGED_TTL_MS) },
+            },
+            data: {
+              status: 'ATTACHED',
+              workOrderId: created.id,
+              attachedAt: now,
+            },
+          });
+          if (bound.count !== attachmentIds.length) {
+            throw new UnprocessableEntityException({
+              message:
+                'Some photos expired or were already used. Remove them and upload again.',
+              field: 'attachmentIds',
+              errorCode: 'ATTACHMENT_UNAVAILABLE',
+            });
+          }
+        }
+
+        await tx.b2bWorkOrderEvent.create({
+          data: {
+            workOrderId: created.id,
+            organizationId: source.organizationId,
+            type: 'WARRANTY_REOPENED',
+            toStatus: target ? 'ASSIGNED' : 'PENDING_ASSIGNMENT',
+            actorType: 'MEMBER',
+            actorMemberId: actor.memberId,
+            actorName: member.fullName,
+            note: `Reopened from ${source.requestNumber} (30-day free warranty). ${reason}`,
+            internal: false,
+          },
+        });
+        if (target) {
+          await tx.b2bWorkOrderEvent.create({
+            data: {
+              workOrderId: created.id,
+              organizationId: source.organizationId,
+              type: 'ASSIGNED',
+              fromStatus: 'PENDING_ASSIGNMENT',
+              toStatus: 'ASSIGNED',
+              actorType: 'SYSTEM',
+              actorName: 'Mubryx dispatch',
+              note: target.isOriginal
+                ? `Routed to original technician ${target.fullName}.`
+                : `Original technician unavailable; routed to ${target.fullName} (same organization).`,
+              internal: false,
+            },
+          });
+        }
+
+        return { created, target, source };
+      });
+      createdId = txResult.created.id;
+      assignedTarget = txResult.target;
+
+      if (assignedTarget) {
+        void this.notifier.toTechnician(
+          createdId,
+          assignedTarget.technicianId,
+          'ASSIGNED',
+          {
+            title: 'Warranty reopen job',
+            body: `${txResult.source.serviceTitle} · ${txResult.source.branchName} (${txResult.source.branchPinCode})`,
+            ring: true,
+          },
+        );
+      }
+      this.notifier.toAdmins(createdId, 'REOPENED');
+      return this.detailFor(actor, createdId);
+    } catch (err) {
+      if (providedKey && isUniqueViolation(err)) {
+        const winner = await this.findReplay(actor, key, fingerprint);
+        if (winner) return winner;
+      }
+      throw err;
+    }
+  }
+
+  async previousAudit(actor: B2bActor, id: string) {
+    const branchWide = B2bWorkOrderService.seesBranchWide(actor);
+    const exists = await this.prisma.b2bWorkOrder.findFirst({
+      where: {
+        id: String(id ?? '').slice(0, 64),
+        organizationId: actor.organizationId,
+        ...(actor.isOwner ? {} : { branchId: { in: actor.branchIds } }),
+        ...(branchWide ? {} : { requesterMemberId: actor.memberId }),
+      },
+      select: { id: true },
+    });
+    if (!exists) throw new NotFoundException('Service request not found.');
+    return this.jobs.previousAudit(exists.id, { audience: 'BUSINESS' });
   }
 
   // ── Cancel ──────────────────────────────────────────────────────────────

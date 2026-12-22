@@ -30,6 +30,8 @@ interface JobSnapshot {
   branchName: string;
   branchPinCode: string;
   urgency: string;
+  isWarrantyReopen: boolean;
+  reopenCount: number;
   organizationId: string;
   branchId: string;
   requesterMemberId: string;
@@ -47,6 +49,8 @@ const SNAPSHOT_SELECT = {
   branchName: true,
   branchPinCode: true,
   urgency: true,
+  isWarrantyReopen: true,
+  reopenCount: true,
   organizationId: true,
   branchId: true,
   requesterMemberId: true,
@@ -111,6 +115,8 @@ export class B2bJobNotifierService {
       branchName: job.branchName,
       branchPinCode: job.branchPinCode,
       urgency: job.urgency,
+      isWarrantyReopen: job.isWarrantyReopen,
+      reopenCount: job.reopenCount,
       at: new Date().toISOString(),
     };
   }
@@ -145,6 +151,8 @@ export class B2bJobNotifierService {
       serviceTitle: data.serviceTitle,
       organizationName: data.organizationName,
       branchName: data.branchName,
+      isWarrantyReopen: data.isWarrantyReopen ? 'true' : 'false',
+      reopenCount: String(data.reopenCount ?? 0),
       at: data.at,
     };
   }
@@ -220,23 +228,8 @@ export class B2bJobNotifierService {
     return this.enqueue(workOrderId, async () => {
       const job = await this.load(workOrderId);
       if (!job) return;
-      const res = await this.technicians.resolveRecipient({
-        organizationId: job.organizationId,
-        branchId: job.branchId,
-        categorySlug: job.categorySlug,
-        serviceId: job.serviceId,
-      });
-      const targetMap = new Map<string, { technicianId: string; technicianUserId: string }>();
-      if (res.eligible) {
-        for (const r of res.recipients) {
-          targetMap.set(r.technicianId, {
-            technicianId: r.technicianId,
-            technicianUserId: r.technicianUserId,
-          });
-        }
-      }
-      // Always include all dedicated technicians ever assigned to this org so
-      // anyone who heard AVAILABLE before losing skill/PIN/assignment is silenced.
+      // Single query returns every dedicated technician ever assigned to this org
+      // (both active and past), avoiding a redundant resolveRecipient() join.
       const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
         where: { organizationId: job.organizationId },
         select: {
@@ -244,6 +237,7 @@ export class B2bJobNotifierService {
           technician: { select: { userId: true } },
         },
       });
+      const targetMap = new Map<string, { technicianId: string; technicianUserId: string }>();
       for (const a of assignments) {
         if (a.technician?.userId && !targetMap.has(a.technicianId)) {
           targetMap.set(a.technicianId, {
@@ -252,20 +246,20 @@ export class B2bJobNotifierService {
           });
         }
       }
-      const targets = Array.from(targetMap.values());
+      const targets = Array.from(targetMap.values()).filter(
+        (r) => r.technicianId !== opts.keep,
+      );
       if (!targets.length) return;
       const data = this.payload(job, 'WITHDRAWN');
       await Promise.all(
-        targets
-          .filter((r) => r.technicianId !== opts.keep)
-          .map(async (r) => {
-            this.emit(r, data);
-            await this.push.sendB2bJobPush(r.technicianUserId, 'withdraw', {
-              title: 'Job no longer available',
-              body: `${job.serviceTitle} · ${job.organization.displayName}`,
-              data: this.pushData(data, 'B2B_JOB_WITHDRAWN'),
-            });
-          }),
+        targets.map(async (r) => {
+          this.emit(r, data);
+          await this.push.sendB2bJobPush(r.technicianUserId, 'withdraw', {
+            title: 'Job no longer available',
+            body: `${job.serviceTitle} · ${job.organization.displayName}`,
+            data: this.pushData(data, 'B2B_JOB_WITHDRAWN'),
+          });
+        }),
       );
     });
   }
@@ -354,6 +348,8 @@ export class B2bJobNotifierService {
           serviceTitle: job.serviceTitle,
           status: job.status,
           version: job.version,
+          isWarrantyReopen: job.isWarrantyReopen,
+          reopenCount: job.reopenCount,
           at: new Date().toISOString(),
         },
       });
@@ -380,8 +376,16 @@ export class B2bJobNotifierService {
       issuedAt: Date | string;
       dueDate: Date | string;
       settledAt?: Date | string | null;
+      revisionNumber?: number | null;
+      rejectionReason?: string | null;
     },
-    action: 'INVOICE_ISSUED' | 'INVOICE_SETTLED' | 'INVOICE_CANCELLED',
+    action:
+      | 'INVOICE_ISSUED'
+      | 'INVOICE_ACCEPTED'
+      | 'INVOICE_DISPUTED'
+      | 'INVOICE_REISSUED'
+      | 'INVOICE_SETTLED'
+      | 'INVOICE_CANCELLED',
   ): void {
     if (!this.realtime.emitB2bInvoiceToPortal) return;
     const toIso = (d: Date | string | null | undefined) =>
@@ -401,6 +405,8 @@ export class B2bJobNotifierService {
         serviceTitle: invoice.serviceTitle,
         status: invoice.status,
         totalPaise: invoice.totalPaise,
+        revisionNumber: invoice.revisionNumber ?? 1,
+        rejectionReason: invoice.rejectionReason ?? null,
         issuedAt: toIso(invoice.issuedAt),
         dueDate: toIso(invoice.dueDate),
         settledAt: toIso(invoice.settledAt),

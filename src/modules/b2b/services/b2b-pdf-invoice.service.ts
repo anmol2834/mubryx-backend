@@ -160,7 +160,10 @@ function lineTypeBadge(t: B2bInvoiceLineType): {
   }
 }
 
-function statusPillStyle(status: B2bInvoiceStatus): {
+function statusPillStyle(
+  status: B2bInvoiceStatus,
+  revisionNumber = 1,
+): {
   label: string;
   bg: string;
   fg: string;
@@ -174,6 +177,20 @@ function statusPillStyle(status: B2bInvoiceStatus): {
         fg: '#047857',
         border: '#A7F3D0',
       };
+    case 'ACCEPTED':
+      return {
+        label: 'ACCEPTED · LOCKED',
+        bg: '#ECFDF5',
+        fg: '#047857',
+        border: '#6EE7B7',
+      };
+    case 'DISPUTED':
+      return {
+        label: 'REVISION REQUESTED',
+        bg: '#FEF2F2',
+        fg: '#B91C1C',
+        border: '#FCA5A5',
+      };
     case 'CANCELLED':
       return {
         label: 'CANCELLED',
@@ -183,7 +200,7 @@ function statusPillStyle(status: B2bInvoiceStatus): {
       };
     default:
       return {
-        label: 'ISSUED',
+        label: revisionNumber > 1 ? `REVISED (REV ${revisionNumber})` : 'ISSUED',
         bg: '#EFF6FF',
         fg: '#1D4ED8',
         border: '#BFDBFE',
@@ -404,7 +421,7 @@ export class B2bPdfInvoiceService {
         align: 'right',
       });
 
-    const pill = statusPillStyle(invoice.status);
+    const pill = statusPillStyle(invoice.status, invoice.revisionNumber ?? 1);
     const pillW =
       doc.font('Helvetica-Bold').fontSize(7.5).widthOfString(pill.label) + 16;
     const pillX = MARGIN + CONTENT_W - pillW;
@@ -419,7 +436,12 @@ export class B2bPdfInvoiceService {
       .text(pill.label, pillX, pillY + 3.8, { width: pillW, align: 'center' });
 
     const metaRows: [string, string][] = [
-      ['Invoice No:', invoice.invoiceNumber],
+      [
+        'Invoice No:',
+        (invoice.revisionNumber ?? 1) > 1
+          ? `${invoice.invoiceNumber} (Rev ${invoice.revisionNumber})`
+          : invoice.invoiceNumber,
+      ],
       ['Work Order:', invoice.requestNumber],
       ['Issued Date:', formatDate(invoice.issuedAt)],
       ['Due Date:', formatDate(invoice.dueDate)],
@@ -792,6 +814,19 @@ export class B2bPdfInvoiceService {
 
     const infoLines = [
       sanitizePdfText(`Verified & Issued By: ${invoice.issuedByAdminName}`),
+      (invoice.revisionNumber ?? 1) > 1
+        ? sanitizePdfText(
+            `Revision: Rev ${invoice.revisionNumber}${invoice.reissueNote ? ` — ${invoice.reissueNote}` : ''}`,
+          )
+        : null,
+      invoice.acceptedAt
+        ? sanitizePdfText(
+            `Owner Approval: Accepted & Locked on ${formatDate(invoice.acceptedAt)}${invoice.acceptedByMemberName ? ` by ${invoice.acceptedByMemberName}` : ''}`,
+          )
+        : null,
+      invoice.status === 'DISPUTED' && invoice.rejectionReason
+        ? sanitizePdfText(`Revision Requested: ${invoice.rejectionReason}`)
+        : null,
       invoice.settledAt
         ? sanitizePdfText(
             `Settlement Status: Settled on ${formatDate(invoice.settledAt)}${invoice.settledReference ? ` (Ref: ${invoice.settledReference})` : ''}`,

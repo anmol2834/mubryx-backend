@@ -143,3 +143,47 @@ export class SettleB2bInvoiceDto {
   @MaxLength(40)
   settledAt?: string;
 }
+
+export class RejectB2bInvoiceDto {
+  @IsString()
+  @Length(5, 500)
+  reason!: string;
+}
+
+export class ReissueB2bInvoiceDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  organizationGstin?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isInterState?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  placeOfSupply?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  dueDate?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  notes?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reissueNote?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => BillLineInputDto)
+  lines!: BillLineInputDto[];
+}

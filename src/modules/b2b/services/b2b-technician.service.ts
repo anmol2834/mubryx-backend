@@ -12,6 +12,7 @@ import { technicianHasCategorySkill } from '../../../common/utils/skill-match.ut
 export interface Recipient {
   technicianId: string;
   technicianUserId: string;
+  fullName?: string | null;
   assignmentId: string;
   assignmentVersion: number;
 }
@@ -122,6 +123,7 @@ export class B2bTechnicianService {
                     select: {
                       id: true,
                       userId: true,
+                      fullName: true,
                       onboardingStatus: true,
                       workforceMode: true,
                       user: { select: { isActive: true } },
@@ -191,6 +193,7 @@ export class B2bTechnicianService {
       recipients.push({
         technicianId: t.id,
         technicianUserId: t.userId,
+        fullName: t.fullName ?? null,
         assignmentId: a.id,
         assignmentVersion: a.version,
       });

@@ -84,6 +84,21 @@ export class JobReleaseDto {
   @IsOptional() @IsInt() @Min(1) expectedVersion?: number;
 }
 
+export class JobNotAvailableDto {
+  @IsString() @Length(5, 300) reason!: string;
+  @IsOptional() @IsInt() @Min(1) expectedVersion?: number;
+}
+
+/**
+ * Close a warranty reopen visit on site when the fault found is completely new
+ * and unrelated to the original complaint. Cause and photos are optional.
+ */
+export class JobMarkNewFaultDto extends WithLocation {
+  @IsOptional() @IsIn(ISSUE_CAUSES) cause?: IssueCause;
+  @IsString() @Length(15, 1500) explanation!: string;
+  @IsOptional() @IsInt() @Min(1) expectedVersion?: number;
+}
+
 export class JobStartDto extends WithLocation {
   @IsString()
   @Matches(/^\d{6}$/, { message: 'Enter the 6-digit start code.' })

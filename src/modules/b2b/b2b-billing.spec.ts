@@ -171,6 +171,19 @@ describe('B2B Billing & Invoicing', () => {
         issuedAt: new Date('2026-12-11T10:00:00Z'),
         issuedByAdminId: 'adm_1',
         issuedByAdminName: 'Anmol Admin',
+        revisionNumber: 1,
+        acceptedAt: null,
+        acceptedByMemberId: null,
+        acceptedByMemberName: null,
+        rejectedAt: null,
+        rejectedByMemberId: null,
+        rejectedByMemberName: null,
+        rejectionReason: null,
+        reissuedAt: null,
+        reissuedByAdminId: null,
+        reissuedByAdminName: null,
+        reissueNote: null,
+        revisionHistory: [],
         settledAt: null,
         settledReference: null,
         settledByAdminId: null,
@@ -276,6 +289,7 @@ describe('B2B Billing & Invoicing', () => {
           findUnique: jest.fn(),
           groupBy: jest.fn(),
           findMany: jest.fn(),
+          count: jest.fn(),
         },
         b2bOrganization: { findMany: jest.fn() },
         b2bInvoice: {
@@ -442,6 +456,19 @@ describe('B2B Billing & Invoicing', () => {
         issuedAt: new Date('2026-12-11T10:00:00Z'),
         issuedByAdminId: 'adm_1',
         issuedByAdminName: 'Anmol Admin',
+        revisionNumber: 1,
+        acceptedAt: null,
+        acceptedByMemberId: null,
+        acceptedByMemberName: null,
+        rejectedAt: null,
+        rejectedByMemberId: null,
+        rejectedByMemberName: null,
+        rejectionReason: null,
+        reissuedAt: null,
+        reissuedByAdminId: null,
+        reissuedByAdminName: null,
+        reissueNote: null,
+        revisionHistory: [],
         settledAt: null,
         settledReference: null,
         settledByAdminId: null,
@@ -577,6 +604,8 @@ describe('B2B Billing & Invoicing', () => {
       prisma.b2bInvoice.findMany.mockResolvedValueOnce([]);
       prisma.b2bInvoice.count.mockResolvedValueOnce(0);
       prisma.b2bInvoice.groupBy.mockResolvedValueOnce([]);
+      prisma.b2bWorkOrder.findMany.mockResolvedValueOnce([]);
+      prisma.b2bWorkOrder.count.mockResolvedValueOnce(0);
       await service.listForPortal(billingContact, {});
       expect(prisma.b2bInvoice.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -586,6 +615,69 @@ describe('B2B Billing & Invoicing', () => {
           }),
         }),
       );
+      expect(prisma.b2bWorkOrder.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organizationId: 'org_1',
+            status: 'VERIFIED',
+            isWarrantyReopen: false,
+            invoice: { is: null },
+            branchId: { in: ['br_1'] },
+          }),
+        }),
+      );
+    });
+
+    it('never treats completed warranty revisits as bill pending and refuses separate invoices', async () => {
+      const { service, tx } = makeHarness();
+
+      expect(workOrderBillingStage('VERIFIED', false, null, true)).toBe(
+        'WARRANTY_COVERED',
+      );
+      expect(workOrderBillingStage('CLOSED', false, null, true)).toBe(
+        'WARRANTY_COVERED',
+      );
+      expect(workOrderBillingStage('ASSIGNED', false, null, true)).toBe(
+        'IN_PROGRESS',
+      );
+      expect(workOrderBillingStage('VERIFIED', false, null, false)).toBe(
+        'BILL_PENDING',
+      );
+
+      tx.b2bWorkOrder.findUnique.mockResolvedValueOnce({
+        id: 'wo_war_1',
+        requestNumber: 'MBX-WO-000009',
+        status: 'VERIFIED',
+        isWarrantyReopen: true,
+        organizationId: 'org_1',
+        assignedTechnicianId: 'tech_1',
+        assignedTechnician: null,
+        parts: [],
+        invoice: null,
+        organization: {
+          id: 'org_1',
+          internalCode: 'SUNR',
+          legalName: 'Sunrise',
+          displayName: 'Sunrise',
+        },
+      });
+
+      await expect(
+        service.issue(
+          'wo_war_1',
+          {
+            lines: [
+              {
+                lineType: 'SERVICE',
+                description: 'Warranty Revisit',
+                quantity: 1,
+                unitPricePaise: 0,
+              },
+            ],
+          },
+          { id: 'adm_1', name: 'Anmol Admin' },
+        ),
+      ).rejects.toThrow(ConflictException);
     });
   });
 });

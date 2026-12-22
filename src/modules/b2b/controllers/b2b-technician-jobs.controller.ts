@@ -23,6 +23,8 @@ import {
   JobDiagnosisDto,
   JobExpectedVersionDto,
   JobNoPartsDto,
+  JobNotAvailableDto,
+  JobMarkNewFaultDto,
   JobPartDto,
   JobPartRemoveDto,
   JobReleaseDto,
@@ -94,6 +96,34 @@ export class B2bTechnicianJobsController {
     @Body() body: JobReleaseDto,
   ) {
     return this.jobs.release(userIdOf(user), id, body.reason);
+  }
+
+  /** Mark unavailable on a warranty reopen job; transfers to another org technician. */
+  @Post('jobs/:id/not-available')
+  @HttpCode(HttpStatus.OK)
+  notAvailable(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() body: JobNotAvailableDto,
+  ) {
+    return this.jobs.markNotAvailable(userIdOf(user), id, body);
+  }
+
+  /** Close a warranty reopen job as a new unrelated fault (not covered by original warranty). */
+  @Post('jobs/:id/new-fault')
+  @HttpCode(HttpStatus.OK)
+  markNewFault(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() body: JobMarkNewFaultDto,
+  ) {
+    return this.jobs.markNewFault(userIdOf(user), id, body);
+  }
+
+  /** Chronological audit of prior visit(s) for a reopened warranty job. */
+  @Get('jobs/:id/previous-audit')
+  previousAudit(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.jobs.previousAuditForTechnician(userIdOf(user), id);
   }
 
   @Post('jobs/:id/start')

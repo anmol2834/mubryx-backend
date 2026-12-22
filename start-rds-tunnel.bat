@@ -21,4 +21,4 @@ echo   Starting Mubryx RDS SSH Tunnel (127.0.0.1:15432 -> AWS RDS Mumbai:5432)
 echo   Keep this window open while running local backend against RDS.
 echo ============================================================================
 
-ssh -i "%SSH_KEY%" -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -N -L 127.0.0.1:15432:database-2.cluster-cfaekauaagxx.ap-south-1.rds.amazonaws.com:5432 ubuntu@ec2-65-0-73-26.ap-south-1.compute.amazonaws.com
+ssh -i "%SSH_KEY%" -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -N -L 127.0.0.1:15432:database-2.cluster-cfaekauaagxx.ap-south-1.rds.amazonaws.com:5432 ubuntu@ec2-65-0-73-26.ap-south-1.compute.amazonaws.com

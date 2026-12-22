@@ -3,6 +3,7 @@
 export const B2B_SESSION_COOKIE = 'mbx_b2b_session';
 export const B2B_AUDIENCE = 'mubryx-b2b';
 export const B2B_LOGIN_PURPOSE = 'B2B_MEMBER_LOGIN';
+export const B2B_OWNER_PASSWORD_CHANGE_PURPOSE = 'OWNER_PASSWORD_CHANGE';
 
 /** Stage one (credential → member picker). */
 export const STAGE_ONE_TTL_SECONDS = 10 * 60;
@@ -16,6 +17,13 @@ export const OTP_MAX_SENDS_PER_CHALLENGE = 5;
 export const OTP_MAX_SENDS_PER_DESTINATION_PER_HOUR = 8;
 export const OTP_MAX_SENDS_PER_ORG_PER_HOUR = 200;
 export const OTP_MAX_SENDS_PER_IP_PER_HOUR = 30;
+
+/** Owner password-change throttles & OTP limits (Settings page). */
+export const OWNER_PW_CHANGE_MAX_PER_HOUR = 10;
+export const OWNER_PW_OTP_MAX_PER_HOUR = 6;
+export const OWNER_PW_OTP_MAX_PER_IP_PER_HOUR = 20;
+export const OWNER_PW_OTP_TTL_SECONDS = 5 * 60;
+export const OWNER_PW_OTP_RESEND_COOLDOWN_SECONDS = 45;
 
 /** Credential stage throttles (checked before password verification). */
 export const LOGIN_MAX_PER_IP_PER_10_MIN = 30;

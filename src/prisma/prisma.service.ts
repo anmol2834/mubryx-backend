@@ -37,6 +37,8 @@ export class PrismaService
 {
   private readonly logger = new Logger(PrismaService.name);
   private readonly pool: Pool;
+  private readonly isLocalTunnel: boolean;
+  private readonly warmTarget: number;
   private keepAliveTimer: NodeJS.Timeout | null = null;
   private readonly keepAliveIntervalMs: number;
 
@@ -45,19 +47,47 @@ export class PrismaService
     const rawConnectionString = process.env.DATABASE_URL;
     const connectionString = normalizePgConnectionString(rawConnectionString);
     const isNeon = Boolean(connectionString?.includes('neon.tech'));
+    let isLocalTunnel = false;
+    if (connectionString) {
+      try {
+        const parsed = new URL(connectionString);
+        const host = parsed.hostname.toLowerCase();
+        const port = parsed.port || '5432';
+        isLocalTunnel =
+          (host === '127.0.0.1' || host === 'localhost' || host === '::1') &&
+          port !== '5432';
+      } catch {
+        isLocalTunnel = false;
+      }
+    }
+    const isLocalTunnelVal = isLocalTunnel;
+
+    const configuredPoolMax = process.env.DATABASE_POOL_MAX
+      ? parseInt(process.env.DATABASE_POOL_MAX, 10)
+      : NaN;
+    // Windows OpenSSH tunnels stall on cold bursts > ~6-8 concurrent TLS handshakes.
+    // Keep the tunnel pool compact and sequentially warmed; direct RDS/prod keeps 25.
+    const poolMax =
+      Number.isFinite(configuredPoolMax) && configuredPoolMax > 0
+        ? configuredPoolMax
+        : isLocalTunnelVal
+          ? 6
+          : 25;
+    const warmTargetVal = isLocalTunnelVal ? Math.min(4, poolMax) : 0;
+
     const idleTimeoutMs = process.env.DATABASE_IDLE_TIMEOUT_MS
       ? parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS, 10)
       : isNeon
         ? 25000
-        : 60000;
+        : isLocalTunnel
+          ? 120000
+          : 60000;
 
     const pool = new Pool({
       connectionString,
       ssl: resolvePgSslOptions(rawConnectionString),
-      max: process.env.DATABASE_POOL_MAX
-        ? parseInt(process.env.DATABASE_POOL_MAX, 10)
-        : 25,
-      connectionTimeoutMillis: 30000,
+      max: poolMax,
+      connectionTimeoutMillis: isLocalTunnel ? 20000 : 30000,
       idleTimeoutMillis: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : 25000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10000,
@@ -74,13 +104,15 @@ export class PrismaService
     const adapter = new PrismaPg(pool);
     super({ adapter });
     this.pool = pool;
+    this.isLocalTunnel = isLocalTunnelVal;
+    this.warmTarget = warmTargetVal;
 
     const rawKeepAlive = process.env.DATABASE_KEEPALIVE_INTERVAL_MS;
     if (rawKeepAlive !== undefined && rawKeepAlive !== '') {
       const parsed = parseInt(rawKeepAlive, 10);
       this.keepAliveIntervalMs = Number.isFinite(parsed) ? parsed : 0;
     } else {
-      this.keepAliveIntervalMs = isNeon ? 45000 : 0;
+      this.keepAliveIntervalMs = isNeon || isLocalTunnel ? 45000 : 0;
     }
   }
 
@@ -98,7 +130,14 @@ export class PrismaService
         }
         await this.$connect();
         await this.pool.query('SELECT 1');
-        this.logger.log('Database connected');
+        if (this.warmTarget > 1 && process.env.NODE_ENV !== 'test') {
+          await this.warmTunnelPool();
+        }
+        this.logger.log(
+          this.isLocalTunnel
+            ? `Database connected (local tunnel pool warmed: up to ${this.warmTarget})`
+            : 'Database connected',
+        );
         this.startKeepAlive();
         return;
       } catch (err) {
@@ -116,6 +155,28 @@ export class PrismaService
     }
 
     throw lastErr;
+  }
+
+  /**
+   * Opens local SSH-tunneled TLS connections sequentially so requests never
+   * trigger a burst of simultaneous handshakes that stall Windows OpenSSH.
+   */
+  private async warmTunnelPool(): Promise<void> {
+    const held: import('pg').PoolClient[] = [];
+    try {
+      for (let i = 0; i < this.warmTarget; i++) {
+        const client = await this.pool.connect();
+        held.push(client);
+        await client.query('SELECT 1');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Tunnel pool pre-warm stopped early (${held.length}/${this.warmTarget}): ${msg}`);
+    } finally {
+      for (const client of held) {
+        client.release();
+      }
+    }
   }
 
   private startKeepAlive(): void {

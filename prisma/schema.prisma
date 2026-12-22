@@ -2423,6 +2423,7 @@ enum B2bJobResolution {
   PARTIALLY_RESOLVED
   NOT_REPAIRABLE
   REPLACEMENT_RECOMMENDED
+  NEW_FAULT_NOT_COVERED
 }
 
 enum B2bJobPhotoKind {
@@ -2514,6 +2515,24 @@ model B2bWorkOrder {
   completeLng            Float?
   verifiedAt             DateTime?
 
+  // ── Warranty Reopen (free 30-day revisit linked to original work order) ──
+  isWarrantyReopen         Boolean   @default(false)
+  /// Direct parent work order this reopen was raised from (null for originals).
+  reopenedFromId           String?
+  /// First original work order of the warranty chain (anchors the 30-day window).
+  warrantyRootId           String?
+  /// Expiry of the 30-day free warranty window (anchored to root completion).
+  warrantyExpiresAt        DateTime?
+  /// 0 for original request, 1 for 1st reopen, 2 for 2nd reopen, etc.
+  reopenCount              Int       @default(0)
+  /// Reason provided by the business member when reopening under warranty.
+  reopenReason             String?
+  /// Technician who completed the parent visit (first choice for warranty revisit).
+  previousTechnicianId     String?
+  previousTechnicianName   String?
+  /// Org-assigned technicians who marked themselves "Not available" for this reopen.
+  unavailableTechnicianIds String[]  @default([])
+
   /// Client idempotency key (scoped per organization) and a fingerprint of
   /// the request body: a retry with the same key returns the same order; the
   /// same key with a different body is rejected.
@@ -2526,6 +2545,8 @@ model B2bWorkOrder {
   organization       B2bOrganization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   branch             B2bBranch                @relation(fields: [branchId, organizationId], references: [id, organizationId], onDelete: NoAction)
   requester          B2bMember                @relation(fields: [requesterMemberId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  reopenedFrom       B2bWorkOrder?            @relation("B2bWorkOrderReopens", fields: [reopenedFromId], references: [id], onDelete: SetNull)
+  reopens            B2bWorkOrder[]           @relation("B2bWorkOrderReopens")
   events             B2bWorkOrderEvent[]
   attachments        B2bWorkOrderAttachment[]
   assignedTechnician TechnicianProfile?       @relation(fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
@@ -2542,6 +2563,9 @@ model B2bWorkOrder {
   @@index([createdAt(sort: Desc), id])
   @@index([assignedTechnicianId, status, updatedAt(sort: Desc), id])
   @@index([organizationId, status, branchPinCode])
+  @@index([reopenedFromId])
+  @@index([warrantyRootId])
+  @@index([organizationId, isWarrantyReopen, createdAt(sort: Desc)])
   @@map("b2b_work_orders")
 }
 
@@ -2700,6 +2724,8 @@ model B2bJobRemark {
 
 enum B2bInvoiceStatus {
   ISSUED
+  ACCEPTED
+  DISPUTED
   SETTLED
   CANCELLED
 }
@@ -2761,6 +2787,19 @@ model B2bInvoice {
   issuedAt              DateTime          @default(now())
   issuedByAdminId       String
   issuedByAdminName     String
+  revisionNumber        Int               @default(1)
+  acceptedAt            DateTime?
+  acceptedByMemberId    String?
+  acceptedByMemberName  String?
+  rejectedAt            DateTime?
+  rejectedByMemberId    String?
+  rejectedByMemberName  String?
+  rejectionReason       String?
+  reissuedAt            DateTime?
+  reissuedByAdminId     String?
+  reissuedByAdminName   String?
+  reissueNote           String?
+  revisionHistory       Json              @default("[]")
   settledAt             DateTime?
   settledReference      String?
   settledByAdminId      String?
