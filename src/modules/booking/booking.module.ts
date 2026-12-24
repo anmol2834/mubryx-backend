@@ -10,6 +10,7 @@ import { WalletModule } from '../wallet/wallet.module';
 import { StorageModule } from '../../infrastructure/storage/storage.module';
 import { CoverageModule } from '../coverage/coverage.module';
 import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
+import { OffersModule } from '../offers/offers.module';
 
 import { PdfInvoiceService } from './pdf-invoice.service';
 import { InvoiceService } from './invoice.service';
@@ -23,6 +24,7 @@ import { BookingPartsPricingService } from './booking-parts-pricing.service';
     StorageModule,
     CoverageModule,
     DiagnosticsModule,
+    OffersModule,
   ],
   controllers: [BookingController],
   providers: [

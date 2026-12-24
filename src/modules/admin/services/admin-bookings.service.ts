@@ -20,6 +20,7 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { InvoiceService } from '../../booking/invoice.service';
 import { signInvoicePath } from '../../../common/security/signed-url.util';
 import { BookingPartsPricingService } from '../../booking/booking-parts-pricing.service';
+import { OffersService } from '../../offers/offers.service';
 import { lineTotalOf } from '../../parts-catalog/part-usage.util';
 @Injectable()
 export class AdminBookingsService {
@@ -33,6 +34,7 @@ export class AdminBookingsService {
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly invoiceService?: InvoiceService,
     @Optional() private readonly partsPricing?: BookingPartsPricingService,
+    @Optional() private readonly offersService?: OffersService,
   ) {}
 
   async getBookings(query: AdminBookingsQueryDto, forceRefresh = false) {
@@ -299,6 +301,16 @@ export class AdminBookingsService {
           where: { bookingId: id, status: { in: ['OFFERED', 'VIEWED'] } },
           data: { status: 'SUPERSEDED' },
         });
+
+        // Release coupon redemption only if policy allows and work had not started.
+        if (this.offersService) {
+          await this.offersService.releaseOnCancelInTx(
+            tx,
+            id,
+            currentBooking.status,
+            dto.reason || 'Cancelled by Administrator',
+          );
+        }
       }
 
       // Record in status history

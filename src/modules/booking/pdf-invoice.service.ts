@@ -456,12 +456,37 @@ export class PdfInvoiceService {
         const subtotalVal = booking.subtotal || 0;
         const spareVal = booking.sparePartsTotal || 0;
         const extraVal = booking.customerExtraChargesTotal || 0;
-        const totalTaxable = Math.round((subtotalVal + spareVal + extraVal) * 100) / 100;
+        const discountVal = Math.max(0, booking.discount || 0);
+        const totalTaxable =
+          Math.round(Math.max(0, subtotalVal - discountVal + spareVal + extraVal) * 100) / 100;
         const cgstVal = Math.round((booking.tax / 2) * 100) / 100;
         const sgstVal = Math.round((booking.tax / 2) * 100) / 100;
         const grandTotalVal = booking.totalAmount || 0;
 
+        // Expand box height slightly when a coupon discount line is shown
+        if (discountVal > 0) {
+          doc
+            .rect(rightBoxX, summaryY, rightBoxWidth, 94)
+            .fillAndStroke('#FFFFFF', borderSlate);
+        }
+
         let calcRowY = summaryY + 6;
+
+        if (discountVal > 0) {
+          const discLabel = booking.couponCode
+            ? `Discount (${String(booking.couponCode).toUpperCase().replace(/[^A-Z0-9_-]/g, '')}):`
+            : 'Coupon Discount:';
+          doc
+            .fillColor('#059669')
+            .fontSize(8)
+            .font('Helvetica-Bold')
+            .text(discLabel, rightBoxX + 10, calcRowY);
+          doc.text(`-₹${discountVal.toFixed(2)}`, rightBoxX + 10, calcRowY, {
+            align: 'right',
+            width: rightBoxWidth - 20,
+          });
+          calcRowY += 14;
+        }
 
         doc
           .fillColor(slateText)

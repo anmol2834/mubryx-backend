@@ -59,6 +59,7 @@ model User {
   auditLogs         AuditLog[]
   applianceAssets   ApplianceAsset[]
   deletionRequests  AccountDeletionRequest[] @relation("UserDeletionRequests")
+  couponRedemptions CouponRedemption[]
 
   @@index([phone])
   @@index([role])
@@ -382,21 +383,25 @@ enum CartStatus {
 }
 
 model Cart {
-  id             String     @id @default(cuid())
-  customerId     String
-  status         CartStatus @default(ACTIVE)
-  currency       String     @default("INR")
-  version        Int        @default(1)
-  lastActivityAt DateTime   @default(now())
-  createdAt      DateTime   @default(now())
-  updatedAt      DateTime   @updatedAt
+  id                String     @id @default(cuid())
+  customerId        String
+  status            CartStatus @default(ACTIVE)
+  currency          String     @default("INR")
+  appliedCouponId   String?
+  appliedCouponCode String?
+  version           Int        @default(1)
+  lastActivityAt    DateTime   @default(now())
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
 
-  customer User       @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  items    CartItem[]
+  customer      User       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  appliedCoupon Coupon?    @relation(fields: [appliedCouponId], references: [id], onDelete: SetNull)
+  items         CartItem[]
 
   @@index([customerId])
   @@index([status])
   @@index([customerId, status])
+  @@index([appliedCouponId])
   @@map("carts")
 }
 
@@ -552,6 +557,7 @@ model Booking {
   discount    Float   @default(0)
   tax         Float
   totalAmount Float
+  couponId    String?
   couponCode  String?
   otp         String?
   happyCode   String?
@@ -579,6 +585,8 @@ model Booking {
   // Relations
   customer              User                      @relation(fields: [customerId], references: [id])
   address               CustomerAddress?          @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  coupon                Coupon?                   @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  couponRedemption      CouponRedemption?
   items                 BookingItem[]
   statusHistory         BookingStatusHistory[]
   dispatches            BookingDispatch[]
@@ -598,6 +606,7 @@ model Booking {
   @@index([technicianId])
   @@index([technicianId, status])
   @@index([applianceAssetId])
+  @@index([couponId])
   @@map("bookings")
 }
 
@@ -2879,4 +2888,122 @@ model TechnicianAttendance {
   @@index([attendanceDate, status])
   @@index([technicianId, attendanceDate(sort: Desc)])
   @@map("technician_attendances")
+}
+
+// ── Enterprise Offers & Coupons Engine ─────────────────────────────────────
+
+enum CouponType {
+  PERCENTAGE
+  FLAT
+}
+
+enum CouponStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  EXPIRED
+  ARCHIVED
+}
+
+enum CouponScope {
+  ALL_SERVICES
+  SPECIFIC_CATEGORIES
+  SPECIFIC_SUBCATEGORIES
+  SPECIFIC_SERVICES
+}
+
+enum CouponVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum CouponRedemptionStatus {
+  REDEEMED
+  RELEASED
+}
+
+/// Server-authoritative promotional coupon & offer definition.
+/// Codes are always normalized to uppercase alphanumeric (plus - and _).
+/// Single-use per user is enforced BOTH in transaction via FOR UPDATE row
+/// locking AND at PostgreSQL storage level via partial unique indexes on
+/// (couponId, userId) and (couponId, userPhoneSnapshot).
+model Coupon {
+  id                       String           @id @default(cuid())
+  code                     String           @unique @db.VarChar(32)
+  title                    String           @db.VarChar(120)
+  description              String?          @db.VarChar(500)
+  badgeLabel               String?          @db.VarChar(32)
+  type                     CouponType
+  value                    Float
+  maxDiscountAmount        Float?
+  minOrderAmount           Float            @default(0)
+  maxOrderAmount           Float?
+  perUserLimit             Int              @default(1)
+  totalUsageLimit          Int?
+  usedCount                Int              @default(0)
+  firstBookingOnly         Boolean          @default(false)
+  restoreOnCancel          Boolean          @default(false)
+  excludeAlreadyDiscounted Boolean          @default(false)
+  scope                    CouponScope      @default(ALL_SERVICES)
+  applicableCategoryIds    String[]         @default([])
+  applicableSubCategoryIds String[]         @default([])
+  applicableServiceIds     String[]         @default([])
+  applicableCities         String[]         @default([])
+  visibility               CouponVisibility @default(PUBLIC)
+  status                   CouponStatus     @default(ACTIVE)
+  startsAt                 DateTime         @default(now())
+  expiresAt                DateTime?
+  displayOrder             Int              @default(0)
+  version                  Int              @default(1)
+  createdByAdminId         String?
+  updatedByAdminId         String?
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+
+  redemptions CouponRedemption[]
+  carts       Cart[]
+  bookings    Booking[]
+
+  @@index([status, visibility, startsAt, expiresAt])
+  @@index([displayOrder])
+  @@index([createdAt(sort: Desc)])
+  @@map("coupons")
+}
+
+/// Immutable redemption ledger preventing double-redemption race conditions
+/// AND account-recreation reuse via verified phone snapshot uniqueness.
+model CouponRedemption {
+  id                    String                 @id @default(cuid())
+  couponId              String
+  userId                String?
+  userPhoneSnapshot     String                 @db.VarChar(20)
+  bookingId             String                 @unique
+  bookingNumberSnapshot String                 @db.VarChar(40)
+  status                CouponRedemptionStatus @default(REDEEMED)
+  enforcesSingleUse     Boolean                @default(true)
+  eligibleSubtotal      Float
+  discountAmount        Float
+  taxBeforeCoupon       Float
+  taxAfterCoupon        Float
+  finalTotalAmount      Float
+  couponCodeSnapshot    String                 @db.VarChar(32)
+  couponTypeSnapshot    CouponType
+  couponValueSnapshot   Float
+  ipAddress             String?                @db.VarChar(64)
+  userAgent             String?                @db.VarChar(300)
+  redeemedAt            DateTime               @default(now())
+  releasedAt            DateTime?
+  releaseReason         String?                @db.VarChar(300)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  coupon  Coupon  @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([couponId, userId, status])
+  @@index([couponId, userPhoneSnapshot, status])
+  @@index([couponId, redeemedAt(sort: Desc)])
+  @@index([userId, redeemedAt(sort: Desc)])
+  @@map("coupon_redemptions")
 }

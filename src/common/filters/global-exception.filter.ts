@@ -109,9 +109,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           exception.message,
         exception.stack,
       );
-      // In production, never leak internal error messages to the client.
-      if (isProduction) {
-        message = 'An unexpected error occurred';
+      // Never leak internal Prisma/database invocation errors or file paths to clients
+      const isInternalDbError =
+        exception.name?.startsWith('PrismaClient') ||
+        /invocation in\s+/i.test(exception.message) ||
+        /Invalid `[^`]+` invocation/i.test(exception.message);
+
+      if (isProduction || isInternalDbError) {
+        message = 'An unexpected error occurred. Please try again.';
       } else {
         message = exception.message;
       }

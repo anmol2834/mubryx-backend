@@ -35,9 +35,10 @@ export class BookingPartsPricingService {
     const subtotal = Math.round(booking.items.reduce((s, i) => s + i.unitPrice * i.quantity, 0) * 100) / 100;
     const sparePartsTotal = sumBilled(booking.spareParts);
     const extraChargesTotal = Math.round((booking.extraCharges || []).reduce((s, c) => s + c.taxableAmount, 0) * 100) / 100;
-    const totalTaxable = Math.round((subtotal + sparePartsTotal + extraChargesTotal) * 100) / 100;
+    const discount = Math.min(subtotal, Math.max(0, booking.discount || 0));
+    const totalTaxable = Math.round(Math.max(0, subtotal - discount + sparePartsTotal + extraChargesTotal) * 100) / 100;
     const tax = Math.round(totalTaxable * 0.18 * 100) / 100;
-    const totalAmount = Math.round((totalTaxable + tax - booking.discount) * 100) / 100;
+    const totalAmount = Math.round((totalTaxable + tax) * 100) / 100;
 
     await this.prisma.booking.update({ where: { id: bookingId }, data: { subtotal, tax, totalAmount } });
     await this.invalidate(bookingId, booking.customerId);

@@ -6,6 +6,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { StorageModule } from '../../infrastructure/storage/storage.module';
 import { BookingModule } from '../booking/booking.module';
 import { CatalogModule } from '../catalog/catalog.module';
+import { OffersModule } from '../offers/offers.module';
 
 import { AuditLogService } from './services/audit-log.service';
 import { AdminAuthService } from './services/admin-auth.service';
@@ -23,6 +24,7 @@ import { AdminCatalogController } from './controllers/admin-catalog.controller';
 import { AdminFinanceController } from './controllers/admin-finance.controller';
 import { AdminAuditController } from './controllers/admin-audit.controller';
 import { AdminDocumentsController } from './controllers/admin-documents.controller';
+import { AdminOffersController } from './controllers/admin-offers.controller';
 
 @Module({
   imports: [
@@ -33,6 +35,7 @@ import { AdminDocumentsController } from './controllers/admin-documents.controll
     StorageModule,
     BookingModule,
     CatalogModule,
+    OffersModule,
   ],
   controllers: [
     AdminAuthController,
@@ -43,6 +46,7 @@ import { AdminDocumentsController } from './controllers/admin-documents.controll
     AdminCatalogController,
     AdminFinanceController,
     AdminAuditController,
+    AdminOffersController,
   ],
   providers: [
     AuditLogService,

@@ -14,6 +14,8 @@ import {
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 import { MergeCartDto } from './dto/merge-cart.dto';
+import { OffersService } from '../offers/offers.service';
+import { EvaluableCartLine, formatOfferLabel } from '../offers/offers.utils';
 
 const CART_SERVICE_INCLUDE = {
   include: {
@@ -58,6 +60,7 @@ export class CartService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    private readonly offers: OffersService,
   ) {}
 
   private getCartCacheKey(customerId: string): string {
@@ -84,9 +87,44 @@ export class CartService {
    * Formats a Cart database record into a canonical response structure,
    * including reconciliation change flags when catalogue pricing or availability drifted.
    */
-  private formatCartResponse(
+  private toEvaluableLines(cart: any): EvaluableCartLine[] {
+    const out: EvaluableCartLine[] = [];
+    for (const item of cart?.items || []) {
+      if (!isServiceDirectlyAvailable(item.service)) continue;
+      const unitPrice = roundCurrency(
+        item.unitPrice !== null && item.unitPrice !== undefined
+          ? item.unitPrice
+          : item.service
+            ? effectiveUnitPrice(item.service.price, item.service.discountPrice)
+            : 0,
+      );
+      const isAlreadyDiscounted =
+        item.service?.discountPrice !== null &&
+        item.service?.discountPrice !== undefined &&
+        Number.isFinite(item.service.discountPrice) &&
+        item.service.discountPrice < item.service.price;
+      out.push({
+        id: item.id,
+        serviceId: item.serviceId,
+        categoryId: item.service?.categoryId ?? '',
+        subCategoryId: item.service?.subCategoryId ?? null,
+        quantity: item.quantity,
+        unitPrice,
+        isAlreadyDiscounted,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Formats a Cart database record into a canonical response structure,
+   * re-validating any persisted coupon live against current cart items,
+   * reconciling catalogue pricing, and computing exact paise-precision 18% GST.
+   */
+  private async formatCartResponse(
     cart: any,
     changes: CartReconciliationChange[] = [],
+    db: any = this.prisma,
   ) {
     const items = (cart.items || []).map((item: any) => {
       const liveAvailable = isServiceDirectlyAvailable(item.service);
@@ -142,8 +180,89 @@ export class CartService {
     const subtotal = roundCurrency(
       items.reduce((sum: number, item: any) => sum + item.lineTotal, 0),
     );
-    const tax = roundCurrency(Math.round(subtotal * 0.18));
-    const total = roundCurrency(subtotal + tax);
+
+    let appliedCoupon: {
+      id: string;
+      code: string;
+      title: string;
+      type: string;
+      value: number;
+      maxDiscountAmount: number | null;
+      offerLabel: string;
+      discount: number;
+    } | null = null;
+    let couponNotice: { code: string; removed: boolean; reason: string } | null =
+      null;
+    let discount = 0;
+
+    if (cart.appliedCouponId || cart.appliedCouponCode) {
+      if (items.length === 0) {
+        await db.cart
+          .update({
+            where: { id: cart.id },
+            data: { appliedCouponId: null, appliedCouponCode: null },
+          })
+          .catch(() => {});
+      } else {
+        const [user, coupon] = await Promise.all([
+          db.user.findUnique({
+            where: { id: cart.customerId },
+            select: { id: true, phone: true },
+          }),
+          cart.appliedCouponId
+            ? db.coupon.findUnique({ where: { id: cart.appliedCouponId } })
+            : db.coupon.findUnique({ where: { code: cart.appliedCouponCode } }),
+        ]);
+
+        if (user && coupon) {
+          const evalRes = await this.offers.evaluateCouponRules(db, coupon, {
+            userId: user.id,
+            userPhone: user.phone,
+            lines: this.toEvaluableLines(cart),
+          });
+          if (evalRes.ok) {
+            discount = evalRes.breakdown.discountAmount;
+            appliedCoupon = {
+              id: evalRes.coupon.id,
+              code: evalRes.coupon.code,
+              title: evalRes.coupon.title,
+              type: evalRes.coupon.type,
+              value: evalRes.coupon.value,
+              maxDiscountAmount: evalRes.coupon.maxDiscountAmount,
+              offerLabel: formatOfferLabel(
+                evalRes.coupon.type,
+                evalRes.coupon.value,
+                evalRes.coupon.maxDiscountAmount,
+              ),
+              discount,
+            };
+          } else {
+            couponNotice = {
+              code: coupon.code,
+              removed: true,
+              reason: evalRes.message,
+            };
+            await db.cart
+              .update({
+                where: { id: cart.id },
+                data: { appliedCouponId: null, appliedCouponCode: null },
+              })
+              .catch(() => {});
+          }
+        } else {
+          await db.cart
+            .update({
+              where: { id: cart.id },
+              data: { appliedCouponId: null, appliedCouponCode: null },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    const taxableAmount = roundCurrency(Math.max(0, subtotal - discount));
+    const tax = roundCurrency(taxableAmount * 0.18);
+    const total = roundCurrency(taxableAmount + tax);
 
     const priceChanged = changes.some((c) => c.type === 'PRICE_CHANGED');
     const availabilityChanged = changes.some((c) => c.type === 'UNAVAILABLE');
@@ -158,13 +277,15 @@ export class CartService {
       lastActivityAt: cart.lastActivityAt,
       items,
       itemCount,
+      appliedCoupon,
+      couponNotice,
       priceChanged,
       availabilityChanged,
       changes,
       summary: {
         subtotal,
-        discount: 0,
-        taxableAmount: subtotal,
+        discount,
+        taxableAmount,
         tax,
         platformFee: 0,
         total,
@@ -290,7 +411,10 @@ export class CartService {
     }
 
     const reconciled = await this.reconcileCartWithLiveCatalog(cart);
-    const formatted = this.formatCartResponse(reconciled.cart, reconciled.changes);
+    const formatted = await this.formatCartResponse(
+      reconciled.cart,
+      reconciled.changes,
+    );
     this.setCachedCart(customerId, formatted).catch(() => {});
     return formatted;
   }
@@ -428,6 +552,8 @@ export class CartService {
       await tx.cart.update({
         where: { id: cart.id },
         data: {
+          appliedCouponId: null,
+          appliedCouponCode: null,
           version: { increment: 1 },
           lastActivityAt: new Date(),
         },
@@ -443,7 +569,7 @@ export class CartService {
         },
       });
 
-      const formatted = this.formatCartResponse(updatedCart);
+      const formatted = await this.formatCartResponse(updatedCart, [], tx);
       this.setCachedCart(customerId, formatted).catch(() => {});
       return formatted;
     });
@@ -503,6 +629,8 @@ export class CartService {
       await tx.cart.update({
         where: { id: cart.id },
         data: {
+          appliedCouponId: null,
+          appliedCouponCode: null,
           version: { increment: 1 },
           lastActivityAt: new Date(),
         },
@@ -518,7 +646,7 @@ export class CartService {
         },
       });
 
-      const formatted = this.formatCartResponse(updatedCart);
+      const formatted = await this.formatCartResponse(updatedCart, [], tx);
       this.setCachedCart(customerId, formatted).catch(() => {});
       return formatted;
     });
@@ -557,6 +685,8 @@ export class CartService {
       await tx.cart.update({
         where: { id: cart.id },
         data: {
+          appliedCouponId: null,
+          appliedCouponCode: null,
           version: { increment: 1 },
           lastActivityAt: new Date(),
         },
@@ -572,7 +702,7 @@ export class CartService {
         },
       });
 
-      const formatted = this.formatCartResponse(updatedCart);
+      const formatted = await this.formatCartResponse(updatedCart, [], tx);
       this.setCachedCart(customerId, formatted).catch(() => {});
       return formatted;
     });
@@ -599,6 +729,8 @@ export class CartService {
       await tx.cart.update({
         where: { id: cart.id },
         data: {
+          appliedCouponId: null,
+          appliedCouponCode: null,
           version: { increment: 1 },
           lastActivityAt: new Date(),
         },
@@ -614,7 +746,7 @@ export class CartService {
         },
       });
 
-      const formatted = this.formatCartResponse(updatedCart);
+      const formatted = await this.formatCartResponse(updatedCart, [], tx);
       this.setCachedCart(customerId, formatted).catch(() => {});
       return formatted;
     });
@@ -641,5 +773,88 @@ export class CartService {
     }
 
     return this.getCart(customerId);
+  }
+
+  /**
+   * Validate & attach a coupon code onto the customer's active DB cart.
+   * Server-authoritative: recomputes discount and 18% GST immediately.
+   */
+  async applyCoupon(customerId: string, rawCode: string) {
+    const cart = await this.prisma.cart.findFirst({
+      where: { customerId, status: 'ACTIVE' },
+      include: {
+        items: {
+          include: { service: CART_SERVICE_INCLUDE },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!cart || cart.items.length === 0) {
+      throw new BadRequestException({
+        message: 'Add at least one service to your cart before applying a coupon.',
+        errorCode: 'CART_EMPTY',
+      });
+    }
+
+    const reconciled = await this.reconcileCartWithLiveCatalog(cart);
+    const lines = this.toEvaluableLines(reconciled.cart);
+    const evalRes = await this.offers.assertCouponApplicableToCart(
+      customerId,
+      rawCode,
+      lines,
+    );
+
+    const updatedCart = await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: {
+        appliedCouponId: evalRes.coupon.id,
+        appliedCouponCode: evalRes.coupon.code,
+        version: { increment: 1 },
+        lastActivityAt: new Date(),
+      },
+      include: {
+        items: {
+          include: { service: CART_SERVICE_INCLUDE },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    const formatted = await this.formatCartResponse(updatedCart, reconciled.changes);
+    this.setCachedCart(customerId, formatted).catch(() => {});
+    return formatted;
+  }
+
+  /**
+   * Detach any applied coupon from the customer's active DB cart.
+   */
+  async removeCoupon(customerId: string) {
+    const cart = await this.prisma.cart.findFirst({
+      where: { customerId, status: 'ACTIVE' },
+      select: { id: true },
+    });
+    if (!cart) {
+      return this.getOrCreateActiveCart(customerId);
+    }
+
+    const updatedCart = await this.prisma.cart.update({
+      where: { id: cart.id },
+      data: {
+        appliedCouponId: null,
+        appliedCouponCode: null,
+        version: { increment: 1 },
+        lastActivityAt: new Date(),
+      },
+      include: {
+        items: {
+          include: { service: CART_SERVICE_INCLUDE },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    const formatted = await this.formatCartResponse(updatedCart);
+    this.setCachedCart(customerId, formatted).catch(() => {});
+    return formatted;
   }
 }

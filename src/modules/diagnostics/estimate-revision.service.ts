@@ -490,13 +490,13 @@ export class EstimateRevisionService {
       ) * 100,
     ) / 100;
 
+    const discount = Math.min(baseSubtotal, Math.max(0, booking.discount || 0));
     const totalTaxable = Math.round(
-      (baseSubtotal + sparePartsTotal + extraChargesTotal) * 100,
+      Math.max(0, baseSubtotal - discount + sparePartsTotal + extraChargesTotal) * 100,
     ) / 100;
 
     const tax = Math.round(totalTaxable * 0.18 * 100) / 100;
-    const discount = booking.discount || 0;
-    const grandTotal = Math.round((totalTaxable + tax - discount) * 100) / 100;
+    const grandTotal = Math.round((totalTaxable + tax) * 100) / 100;
 
     await client.booking.update({
       where: { id: bookingId },

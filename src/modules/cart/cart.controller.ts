@@ -15,6 +15,7 @@ import { CartService } from './cart.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 import { MergeCartDto } from './dto/merge-cart.dto';
+import { ApplyCartCouponDto } from '../offers/dto/offers.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
@@ -71,5 +72,22 @@ export class CartController {
   async mergeCart(@CurrentUser() user: any, @Body() dto: MergeCartDto) {
     const userId = getUserIdFromUser(user);
     return this.cartService.mergeGuestCart(userId, dto);
+  }
+
+  @Post('coupon')
+  @HttpCode(HttpStatus.OK)
+  async applyCoupon(
+    @CurrentUser() user: any,
+    @Body() dto: ApplyCartCouponDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    return this.cartService.applyCoupon(userId, dto.code);
+  }
+
+  @Delete('coupon')
+  @HttpCode(HttpStatus.OK)
+  async removeCoupon(@CurrentUser() user: any) {
+    const userId = getUserIdFromUser(user);
+    return this.cartService.removeCoupon(userId);
   }
 }

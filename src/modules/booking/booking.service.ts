@@ -287,6 +287,8 @@ import {
 import { resolveOptionalBearer } from '../../common/security/optional-auth';
 import { resolveBookingAccess } from '../../common/security/booking-access';
 import { NotificationsService } from '../notifications/notifications.service';
+import { OffersService } from '../offers/offers.service';
+import { fromPaise } from '../offers/offers.utils';
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable()
@@ -302,6 +304,7 @@ export class BookingService {
     private readonly invoiceService: InvoiceService,
     private readonly coverageService: CoverageService,
     @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional() private readonly offersService?: OffersService,
   ) {}
 
   // ─── Create Booking ─────────────────────────────────────────────────────────
@@ -548,6 +551,11 @@ export class BookingService {
         const pricedItems = cart.items.map((item) => {
           const unitPrice = effectiveUnitPrice(item.service.price, item.service.discountPrice);
           const storedPrice = roundCurrency(item.unitPrice ?? unitPrice);
+          const isAlreadyDiscounted =
+            item.service.discountPrice !== null &&
+            item.service.discountPrice !== undefined &&
+            Number.isFinite(item.service.discountPrice) &&
+            item.service.discountPrice < item.service.price;
           if (Math.abs(storedPrice - unitPrice) > 0.005) {
             priceChanges.push({
               serviceId: item.serviceId,
@@ -567,10 +575,66 @@ export class BookingService {
             unitPrice,
             discount: 0,
             lineTotal: roundCurrency(unitPrice * item.quantity),
+            _isAlreadyDiscounted: isAlreadyDiscounted,
+            _cartItemId: item.id,
           };
         });
 
-        const pricing = calculatePricing(pricedItems);
+        let pricing = calculatePricing(pricedItems);
+        let appliedCouponId: string | null = null;
+        let appliedCouponCode: string | null = null;
+        let commitCouponRedemption:
+          | ((bookingId: string, bookingNumber: string) => Promise<void>)
+          | null = null;
+        let perItemDiscountPaise: Record<string, number> = {};
+
+        const requestedCouponCode = (
+          dto.couponCode?.trim() ||
+          cart.appliedCouponCode?.trim() ||
+          ''
+        ).toUpperCase();
+
+        if (requestedCouponCode && this.offersService) {
+          const customerRow = await tx.user.findUnique({
+            where: { id: customerId },
+            select: { id: true, phone: true },
+          });
+          if (!customerRow) {
+            throw new BadRequestException({
+              message: 'Customer account not found.',
+              errorCode: 'CUSTOMER_NOT_FOUND',
+            });
+          }
+
+          const prepared = await this.offersService.lockAndPrepareRedemptionInTx(
+            tx,
+            {
+              rawCode: requestedCouponCode,
+              userId: customerRow.id,
+              userPhone: customerRow.phone,
+              city: serviceCity,
+              lines: pricedItems.map((pi) => ({
+                id: pi._cartItemId,
+                serviceId: pi.serviceId,
+                categoryId: pi.categoryIdSnapshot,
+                subCategoryId: pi.subCategoryIdSnapshot,
+                quantity: pi.quantity,
+                unitPrice: pi.unitPrice,
+                isAlreadyDiscounted: pi._isAlreadyDiscounted,
+              })),
+            },
+          );
+          appliedCouponId = prepared.coupon.id;
+          appliedCouponCode = prepared.coupon.code;
+          perItemDiscountPaise = prepared.breakdown.perItemDiscountPaise;
+          commitCouponRedemption = prepared.commitRedemption;
+          pricing = {
+            subtotal: prepared.breakdown.fullSubtotal,
+            discount: prepared.breakdown.discountAmount,
+            tax: prepared.breakdown.taxAfterCoupon,
+            totalAmount: prepared.breakdown.finalTotalAmount,
+          };
+        }
 
         if (
           (dto.expectedSubtotal !== undefined &&
@@ -579,18 +643,19 @@ export class BookingService {
             Math.abs(dto.expectedTotalAmount - pricing.totalAmount) > 0.01)
         ) {
           throw new ConflictException({
-            message: 'Service prices were updated since you reviewed your cart. Please confirm the updated total before booking.',
+            message: 'Service prices or offer discounts changed since you reviewed your cart. Please confirm the updated total before booking.',
             errorCode: 'BOOKING_PRICE_CHANGED',
             priceChanged: true,
             previousTotal: dto.expectedTotalAmount ?? dto.expectedSubtotal ?? null,
             currentSubtotal: pricing.subtotal,
+            currentDiscount: pricing.discount,
             currentTotal: pricing.totalAmount,
             changes: priceChanges,
           });
         }
 
         this.logger.log(
-          `[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Total=₹${pricing.totalAmount}`,
+          `[createBooking] Creating booking ${bookingNumber} with ${pricedItems.length} items. Subtotal=₹${pricing.subtotal} Discount=₹${pricing.discount} Total=₹${pricing.totalAmount}${appliedCouponCode ? ` Coupon=${appliedCouponCode}` : ''}`,
         );
 
         // a. Create booking
@@ -638,7 +703,8 @@ export class BookingService {
             discount: pricing.discount,
             tax: pricing.tax,
             totalAmount: pricing.totalAmount,
-            couponCode: dto.couponCode ?? null,
+            couponId: appliedCouponId,
+            couponCode: appliedCouponCode,
             otp: generateOTP(),
 
             // Notes
@@ -649,14 +715,25 @@ export class BookingService {
           include: { items: true },
         });
 
-        // b. Create booking items (immutable price & classification snapshots)
+        // b. Create booking items (immutable price, pro-rata coupon discount & classification snapshots)
         await tx.bookingItem.createMany({
-          data: pricedItems.map((item) => ({
-            bookingId: booking.id,
-            status: 'TECHNICIAN_SEARCHING',
-            ...item,
-          })),
+          data: pricedItems.map((item) => {
+            const { _isAlreadyDiscounted, _cartItemId, ...persistItem } = item;
+            const itemDiscount = fromPaise(perItemDiscountPaise[_cartItemId] ?? 0);
+            return {
+              bookingId: booking.id,
+              status: 'TECHNICIAN_SEARCHING',
+              ...persistItem,
+              discount: itemDiscount,
+              lineTotal: roundCurrency(Math.max(0, persistItem.lineTotal - itemDiscount)),
+            };
+          }),
         });
+
+        // b2. Record immutable coupon redemption inside the same ACID transaction
+        if (commitCouponRedemption) {
+          await commitCouponRedemption(booking.id, bookingNumber);
+        }
 
         // c. Initial status history entry
         await tx.bookingStatusHistory.create({
@@ -670,15 +747,21 @@ export class BookingService {
             metadata: {
               bookingNumber,
               itemCount: pricedItems.length,
+              ...(appliedCouponCode ? { couponCode: appliedCouponCode, discount: pricing.discount } : {}),
             },
           },
         });
 
-        // d. Convert cart: delete items + mark cart as CONVERTED
+        // d. Convert cart: delete items + clear coupon + mark cart as CONVERTED
         await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
         await tx.cart.update({
           where: { id: cart.id },
-          data: { status: 'CONVERTED', lastActivityAt: new Date() },
+          data: {
+            status: 'CONVERTED',
+            appliedCouponId: null,
+            appliedCouponCode: null,
+            lastActivityAt: new Date(),
+          },
         });
 
         // Return complete booking with items from inside transaction
@@ -1071,6 +1154,15 @@ export class BookingService {
           status: 'SUPERSEDED',
         },
       });
+
+      if (this.offersService) {
+        await this.offersService.releaseOnCancelInTx(
+          tx,
+          bookingId,
+          previousStatus,
+          dto?.reason ?? 'Cancelled by customer',
+        );
+      }
 
       await tx.bookingStatusHistory.create({
         data: {

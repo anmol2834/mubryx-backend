@@ -36,6 +36,7 @@ import { DiagnosticsModule } from './modules/diagnostics/diagnostics.module';
 import { AccountDeletionModule } from './modules/account-deletion/account-deletion.module';
 import { D2cModule } from './modules/d2c/d2c.module';
 import { CoverageModule } from './modules/coverage/coverage.module';
+import { OffersModule } from './modules/offers/offers.module';
 
 import configuration from './config/configuration';
 
@@ -106,6 +107,7 @@ import configuration from './config/configuration';
     AccountDeletionModule,
     D2cModule,
     CoverageModule,
+    OffersModule,
     B2bModule,
   ],
   controllers: [AppController],
