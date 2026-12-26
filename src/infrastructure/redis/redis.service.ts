@@ -129,6 +129,17 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Strict fail-closed distributed lock for scheduled jobs/sweeps. */
+  async tryAcquireLock(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    if (!this.isReady()) return false;
+    try {
+      const res = await this.client.set(key, value, 'EX', ttlSeconds, 'NX');
+      return res === 'OK';
+    } catch {
+      return false;
+    }
+  }
+
   async del(...keys: string[]): Promise<void> {
     try {
       if (keys.length > 0) await this.client.del(...keys);

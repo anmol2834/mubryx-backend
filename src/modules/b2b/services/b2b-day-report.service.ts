@@ -714,7 +714,7 @@ export class B2bDayReportService
     if (this.running) return { settled: 0, reminded: 0 };
     this.running = true;
     try {
-      const gotLock = await this.redis.setNx(
+      const gotLock = await this.redis.tryAcquireLock(
         'b2b:dayreport:sweep-lock',
         String(process.pid),
         Math.floor(SWEEP_EVERY_MS / 1000) - 10,

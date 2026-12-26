@@ -459,7 +459,9 @@ export class B2bTechnicianService {
   ) {
     const ids = Array.from(
       new Set((input.technicianIds ?? []).map((i) => String(i).trim())),
-    ).filter(Boolean);
+    )
+      .filter(Boolean)
+      .sort();
     if (ids.length === 0)
       throw new BadRequestException({
         field: 'technicianIds',

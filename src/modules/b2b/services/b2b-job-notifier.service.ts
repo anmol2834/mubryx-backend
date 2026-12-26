@@ -190,25 +190,47 @@ export class B2bJobNotifierService {
       }
       const data = this.payload(job, 'AVAILABLE');
       const urgent = job.urgency === 'URGENT' ? 'URGENT · ' : '';
+      const filtered = res.recipients.filter(
+        (r) =>
+          r.technicianId !== opts.exclude &&
+          (!opts.only || opts.only.includes(r.technicianId)),
+      );
+      if (!filtered.length) return;
+      // Single batched re-check eliminates N+1 resolveRecipient() queries and fails CLOSED on DB error.
+      let validById = new Set<string>();
+      try {
+        const freshAssignments = await this.prisma.b2bTechnicianAssignment.findMany({
+          where: {
+            organizationId: job.organizationId,
+            status: 'ACTIVE',
+            technicianId: { in: filtered.map((r) => r.technicianId) },
+            coveredPinCodes: { has: job.branchPinCode },
+            technician: {
+              onboardingStatus: 'APPROVED',
+              workforceMode: 'JOB_BASED',
+              user: { isActive: true },
+            },
+          },
+          select: { technicianId: true, version: true },
+        });
+        const expectedVersion = new Map(
+          filtered.map((r) => [r.technicianId, r.assignmentVersion]),
+        );
+        validById = new Set(
+          freshAssignments
+            .filter((a) => expectedVersion.get(a.technicianId) === a.version)
+            .map((a) => a.technicianId),
+        );
+      } catch (err) {
+        this.logger.warn(
+          `B2B announce eligibility re-check failed closed for ${job.requestNumber}: ${(err as Error)?.message}`,
+        );
+        return;
+      }
       await Promise.all(
-        res.recipients
-          .filter(
-            (r) =>
-              r.technicianId !== opts.exclude &&
-              (!opts.only || opts.only.includes(r.technicianId)),
-          )
+        filtered
+          .filter((r) => validById.has(r.technicianId))
           .map(async (r) => {
-            const stillValid = await this.technicians
-              .isDeliveryStillValid({
-                organizationId: job.organizationId,
-                branchId: job.branchId,
-                technicianId: r.technicianId,
-                assignmentVersion: r.assignmentVersion,
-                categorySlug: job.categorySlug,
-                serviceId: job.serviceId,
-              })
-              .catch(() => true);
-            if (!stillValid) return;
             this.emit(r, data);
             await this.push.sendB2bJobPush(r.technicianUserId, 'alert', {
               title: `🚨 ${urgent}New business job`,
@@ -321,10 +343,14 @@ export class B2bJobNotifierService {
       'HAPPY_CODE_REGENERATED',
       'URGENCY_CHANGED',
       'INVOICE_ISSUED',
+      'INVOICE_ACCEPTED',
+      'INVOICE_DISPUTED',
+      'INVOICE_REISSUED',
       'INVOICE_SETTLED',
+      'INVOICE_CANCELLED',
     ]);
     if (!PORTAL_HIDDEN_WORK_ORDER_ACTIONS.has(action)) {
-      void this.toPortalWorkOrder(workOrderId, action);
+      void this.enqueue(workOrderId, () => this.toPortalWorkOrder(workOrderId, action));
     }
   }
 

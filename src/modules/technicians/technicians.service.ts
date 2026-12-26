@@ -1214,6 +1214,8 @@ export class TechniciansService {
           branchName: true,
           branchPinCode: true,
           urgency: true,
+          isWarrantyReopen: true,
+          reopenCount: true,
           organization: { select: { displayName: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -1221,6 +1223,7 @@ export class TechniciansService {
       });
 
       for (const job of waitingJobs) {
+        const at = new Date().toISOString();
         const data = {
           action: 'AVAILABLE',
           workOrderId: job.id,
@@ -1232,7 +1235,9 @@ export class TechniciansService {
           branchName: job.branchName,
           branchPinCode: job.branchPinCode,
           urgency: job.urgency,
-          at: new Date().toISOString(),
+          isWarrantyReopen: job.isWarrantyReopen,
+          reopenCount: job.reopenCount,
+          at,
         };
         this.realtimeService?.emitToRooms(rooms, 'b2b:job', data);
         if (this.notificationsService) {
@@ -1247,9 +1252,15 @@ export class TechniciansService {
                 workOrderId: job.id,
                 requestNumber: job.requestNumber,
                 status: job.status,
+                version: String(job.version),
+                urgency: job.urgency,
+                branchPinCode: job.branchPinCode,
                 serviceTitle: job.serviceTitle,
                 organizationName: job.organization.displayName,
                 branchName: job.branchName,
+                isWarrantyReopen: job.isWarrantyReopen ? 'true' : 'false',
+                reopenCount: String(job.reopenCount ?? 0),
+                at,
               },
             })
             .catch(() => null);

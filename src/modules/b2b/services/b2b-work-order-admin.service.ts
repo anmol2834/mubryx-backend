@@ -688,6 +688,8 @@ export class B2bWorkOrderAdminService {
           cancelledAt: new Date(),
           cancelledByAdminId: adminId,
           holdReason: null,
+          startOtp: null,
+          happyCode: null,
         },
       },
     );

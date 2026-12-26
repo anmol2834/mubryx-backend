@@ -312,6 +312,10 @@ describe('B2bJobService.markNotAvailable (org-only transfer chain)', () => {
       toTechnician: jest.fn(async () => undefined),
       toAdmins: jest.fn(),
     };
+    const dayReports: any = {
+      assertNotLocked: jest.fn(async () => undefined),
+      settleJob: jest.fn(async () => new Set<string>()),
+    };
     const svc = new B2bJobService(
       prisma,
       { urlsFor: jest.fn(async (a: any[]) => a) } as any,
@@ -319,10 +323,10 @@ describe('B2bJobService.markNotAvailable (org-only transfer chain)', () => {
       {} as any,
       notifier,
       {} as any,
-      {} as any,
+      dayReports,
       {} as any,
     );
-    return { svc, notifier, events, getUpdated: () => updatedData };
+    return { svc, notifier, dayReports, events, getUpdated: () => updatedData };
   }
 
   it('rejects short reason (< 5 chars)', async () => {
@@ -369,6 +373,8 @@ describe('B2bJobService.markNotAvailable (org-only transfer chain)', () => {
     expect(step1.getUpdated().assignedTechnicianId).toBe('tech-2');
     expect(step1.getUpdated().unavailableTechnicianIds).toEqual(['tech-1']);
     expect(step1.events.map((e) => e.type)).toEqual(['REOPEN_UNAVAILABLE', 'REASSIGNED']);
+    expect(step1.dayReports.assertNotLocked).toHaveBeenCalledWith('tech-1');
+    expect(step1.dayReports.settleJob).toHaveBeenCalledWith('wo-r1', expect.anything());
     expect(step1.notifier.toTechnician).toHaveBeenCalledWith(
       'wo-r1',
       'tech-2',

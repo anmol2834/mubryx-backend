@@ -319,12 +319,15 @@ export class B2bJobService {
   > {
     const excluded = new Set(excludeIds.filter(Boolean));
     const slugLower = String(job.categorySlug ?? '').trim().toLowerCase();
+    // Fail closed if category slug is missing so unrelated techs never receive a job.
+    if (!slugLower) return [];
 
     const assignments = await db.b2bTechnicianAssignment.findMany({
       where: {
         organizationId: job.organizationId,
         status: 'ACTIVE',
         coveredPinCodes: { has: job.branchPinCode },
+        organization: { status: 'ACTIVE' },
         technician: {
           onboardingStatus: 'APPROVED',
           workforceMode: 'JOB_BASED',
@@ -347,15 +350,20 @@ export class B2bJobService {
 
     if (!assignments.length) return [];
 
-    // Resolve category parent so a tech holding the parent category skill matches.
-    const cat = slugLower
-      ? await db.category.findFirst({
-          where: { slug: { equals: slugLower, mode: 'insensitive' } },
-          select: { id: true, slug: true, parentId: true },
-        })
-      : null;
+    // Resolve category parent (and up to 2 ancestor levels) so parent-skill techs match.
+    const cat = await db.category.findFirst({
+      where: { slug: { equals: slugLower, mode: 'insensitive' } },
+      select: {
+        id: true,
+        slug: true,
+        parentId: true,
+        parent: { select: { id: true, parentId: true } },
+      },
+    });
     const validCatIds = new Set(
-      [cat?.id, cat?.parentId].filter((v): v is string => Boolean(v)),
+      [cat?.id, cat?.parentId, cat?.parent?.parentId].filter(
+        (v): v is string => Boolean(v),
+      ),
     );
 
     const eligible = assignments
@@ -363,7 +371,6 @@ export class B2bJobService {
         if (excluded.has(a.technicianId)) return false;
         const skills = a.technician.skills ?? [];
         if (!skills.length) return false;
-        if (!slugLower) return true;
         return skills.some(
           (s) =>
             validCatIds.has(s.id) ||
@@ -572,6 +579,7 @@ export class B2bJobService {
         issueCause: true,
         noPartsUsed: true,
         isWarrantyReopen: true,
+        warrantyExpiresAt: true,
         startedAt: true,
         startLat: true,
         startLng: true,
@@ -841,6 +849,44 @@ export class B2bJobService {
       );
     }
     await this.prisma.$transaction(async (tx) => {
+      // Lock technician profile + work order inside the transaction to eliminate TOCTOU races
+      // with concurrent unassign, suspension, workforce-mode switch, or skill removal.
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "technician_profiles" WHERE id = ${tech.id} FOR SHARE`;
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${wo.id} FOR UPDATE`;
+      }
+      const liveTech = await tx.technicianProfile.findUnique({
+        where: { id: tech.id },
+        select: {
+          onboardingStatus: true,
+          workforceMode: true,
+          user: { select: { isActive: true } },
+          skills: { select: { id: true, slug: true } },
+        },
+      });
+      if (
+        !liveTech ||
+        !liveTech.user?.isActive ||
+        liveTech.onboardingStatus !== 'APPROVED' ||
+        liveTech.workforceMode !== 'JOB_BASED'
+      ) {
+        throw err(
+          HttpStatus.FORBIDDEN,
+          'You are not eligible to accept this business job.',
+          'NOT_JOB_BASED',
+        );
+      }
+      const liveAssignment = await tx.b2bTechnicianAssignment.findFirst({
+        where: {
+          organizationId: wo.organizationId,
+          technicianId: tech.id,
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      });
+      if (!liveAssignment) {
+        throw new NotFoundException('Job not found.');
+      }
       const upd = await tx.b2bWorkOrder.updateMany({
         where: {
           id: wo.id,
@@ -949,6 +995,7 @@ export class B2bJobService {
         field: 'reason',
       });
     }
+    await this.dayReports.assertNotLocked(tech.id);
     const workOrderId = String(id ?? '').slice(0, 64);
     const outcome = await this.prisma.$transaction(async (tx) => {
       if (tx.$queryRaw) {
@@ -1005,6 +1052,8 @@ export class B2bJobService {
           'NO_OTHER_ORG_TECHNICIAN',
         );
       }
+      // Settle any overdue day reports before transferring so debt cannot be evaded.
+      const settledAffected = await this.dayReports.settleJob(w.id, tx);
       const nextTech = pool[0];
       const upd = await tx.b2bWorkOrder.updateMany({
         where: {
@@ -1052,8 +1101,12 @@ export class B2bJobService {
           internal: false,
         },
       });
-      return { w, nextTech };
+      return { w, nextTech, settledAffected };
     });
+
+    for (const tid of outcome.settledAffected) {
+      this.notifySettledTechnician(outcome.w.id, tid);
+    }
 
     void this.notifier.toTechnician(outcome.w.id, tech.id, 'UNASSIGNED', {
       title: 'Warranty job transferred',
@@ -1162,6 +1215,8 @@ export class B2bJobService {
           workSummary: explanation,
           completedAt: now,
           verifiedAt: now,
+          startOtp: null,
+          happyCode: null,
           completeLat: body.lat ?? null,
           completeLng: body.lng ?? null,
           version: { increment: 1 },
@@ -1199,6 +1254,7 @@ export class B2bJobService {
       where: { id: workOrderId },
       select: {
         id: true,
+        organizationId: true,
         requestNumber: true,
         isWarrantyReopen: true,
         reopenedFromId: true,
@@ -1216,15 +1272,19 @@ export class B2bJobService {
     const includeAll = opts.audience === 'ADMIN';
     const chainRows = await this.prisma.b2bWorkOrder.findMany({
       where: includeAll
-        ? { OR: [{ id: rootId }, { warrantyRootId: rootId }] }
+        ? {
+            organizationId: current.organizationId,
+            OR: [{ id: rootId }, { warrantyRootId: rootId }],
+          }
         : {
+            organizationId: current.organizationId,
             OR: [{ id: rootId }, { warrantyRootId: rootId }],
             id: { not: current.id },
-            createdAt: { lt: current.createdAt },
           },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      orderBy: [{ reopenCount: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
+        organizationId: true,
         requestNumber: true,
         status: true,
         serviceTitle: true,
@@ -1441,11 +1501,15 @@ export class B2bJobService {
     };
 
     const mappedAll = chainRows.map(mapVisit);
-    const priorVisits = mappedAll.filter(
-      (v) =>
-        v.id !== current.id &&
-        new Date(v.createdAt).getTime() < current.createdAt.getTime(),
-    );
+    const currentCreatedMs = current.createdAt.getTime();
+    const priorVisits = mappedAll.filter((v) => {
+      if (v.id === current.id) return false;
+      if (v.reopenCount !== current.reopenCount) {
+        return v.reopenCount < current.reopenCount;
+      }
+      const vMs = new Date(v.createdAt).getTime();
+      return vMs < currentCreatedMs || (vMs === currentCreatedMs && v.id < current.id);
+    });
     const rootRow = chainRows.find((r) => r.id === rootId) ?? current;
     const rootExpiry = computeWarrantyExpiresAt({
       warrantyExpiresAt: rootRow.warrantyExpiresAt ?? current.warrantyExpiresAt,
@@ -1952,6 +2016,9 @@ export class B2bJobService {
         ''
       ).slice(0, 2000);
       const nextStatus = w.isWarrantyReopen ? 'CLOSED' : 'VERIFIED';
+      const warrantyExpiry = w.isWarrantyReopen
+        ? w.warrantyExpiresAt
+        : computeWarrantyExpiresAt({ completedAt: now });
       const res = await tx.b2bWorkOrder.updateMany({
         where: {
           id: w.id,
@@ -1965,6 +2032,9 @@ export class B2bJobService {
           workSummary: summary || null,
           completedAt: now,
           verifiedAt: now,
+          warrantyExpiresAt: warrantyExpiry,
+          startOtp: null,
+          happyCode: null,
           completeLat: body.lat ?? null,
           completeLng: body.lng ?? null,
           version: { increment: 1 },
@@ -2502,7 +2572,7 @@ export class B2bJobService {
     const mine = Boolean(
       opts.technicianId && w.assignedTechnicianId === opts.technicianId,
     );
-    const [requestPhotos, jobPhotos, checklist, otherEligiblePool, parentRef, previousVisitCount, transferEvents] =
+    const [requestPhotos, jobPhotos, checklist, otherEligiblePool, parentRef, previousVisitCount, transferEvents, activeReopen] =
       await Promise.all([
         // The business and admins already get these on the request itself.
         audience === 'TECHNICIAN'
@@ -2530,12 +2600,13 @@ export class B2bJobService {
         w.isWarrantyReopen
           ? this.prisma.b2bWorkOrder.count({
               where: {
+                organizationId: w.organizationId,
                 OR: [
                   { id: resolveWarrantyRootId(w) },
                   { warrantyRootId: resolveWarrantyRootId(w) },
                 ],
                 id: { not: w.id },
-                createdAt: { lt: w.createdAt },
+                reopenCount: { lt: w.reopenCount },
               },
             })
           : Promise.resolve(0),
@@ -2546,8 +2617,19 @@ export class B2bJobService {
               select: { id: true, actorName: true, note: true, createdAt: true },
             })
           : Promise.resolve([]),
+        !w.isWarrantyReopen && ['VERIFIED', 'CLOSED'].includes(w.status)
+          ? this.prisma.b2bWorkOrder.findFirst({
+              where: {
+                organizationId: w.organizationId,
+                warrantyRootId: resolveWarrantyRootId(w),
+                isWarrantyReopen: true,
+                status: { notIn: ['VERIFIED', 'CLOSED', 'CANCELLED'] },
+              },
+              select: { id: true, requestNumber: true, status: true },
+            })
+          : Promise.resolve(null),
       ]);
-    const warrantyMeta = computeWarrantyMeta(w, null);
+    const warrantyMeta = computeWarrantyMeta(w, activeReopen);
     const otherEligibleOrgTechCount = otherEligiblePool.length;
     const canMarkUnavailable =
       audience === 'TECHNICIAN' &&

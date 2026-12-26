@@ -1812,6 +1812,36 @@ export class B2bBillingService {
         };
       }
 
+      // Validate every caller-supplied sourcePartId belongs to this work order and is billable.
+      const referencedPartIds = normalizedLines
+        .map((l) => l.sourcePartId)
+        .filter((pid): pid is string => Boolean(pid));
+      if (referencedPartIds.length > 0) {
+        const parts = await tx.b2bJobPart.findMany({
+          where: {
+            id: { in: Array.from(new Set(referencedPartIds)) },
+            workOrderId: current.workOrderId,
+            removedAt: null,
+          },
+          select: { id: true, status: true },
+        });
+        const statusById = new Map(parts.map((p) => [p.id, p.status]));
+        for (const line of normalizedLines) {
+          if (!line.sourcePartId) continue;
+          const st = statusById.get(line.sourcePartId);
+          if (!st) {
+            throw new BadRequestException(
+              `Referenced spare part "${line.description}" was removed or does not belong to this job.`,
+            );
+          }
+          if (st === 'REJECTED') {
+            throw new BadRequestException(
+              `Rejected spare part "${line.description}" cannot be billed. Remove it from the bill lines.`,
+            );
+          }
+        }
+      }
+
       await tx.b2bInvoiceLine.deleteMany({ where: { invoiceId: current.id } });
       const saved = await tx.b2bInvoice.update({
         where: { id: current.id },
@@ -2369,7 +2399,8 @@ export class B2bBillingService {
   ): Promise<PrintableB2bInvoice> {
     try {
       const buffer = await this.pdfGenerator.generateTaxInvoicePdf(invoice);
-      const key = `b2b/invoices/${invoice.organizationId}/${invoice.invoiceNumber}.pdf`;
+      const rev = invoice.revisionNumber ?? 1;
+      const key = `b2b/invoices/${invoice.organizationId}/${invoice.invoiceNumber}-r${rev}-${invoice.status}-${Date.now()}.pdf`;
       await this.storage.upload({
         key,
         buffer,
@@ -2379,13 +2410,27 @@ export class B2bBillingService {
           invoiceId: invoice.id,
           invoiceNumber: invoice.invoiceNumber,
           organizationId: invoice.organizationId,
+          revisionNumber: String(rev),
+          status: invoice.status,
         },
       });
-      return await this.prisma.b2bInvoice.update({
-        where: { id: invoice.id },
+      // CAS guard ensures a slower stale render never overwrites a newer revision/status PDF.
+      const upd = await this.prisma.b2bInvoice.updateMany({
+        where: {
+          id: invoice.id,
+          status: invoice.status,
+          revisionNumber: rev,
+        },
         data: { pdfStorageKey: key, pdfGeneratedAt: new Date() },
+      });
+      if (upd.count === 1) {
+        return { ...invoice, pdfStorageKey: key, pdfGeneratedAt: new Date() };
+      }
+      const latest = await this.prisma.b2bInvoice.findUnique({
+        where: { id: invoice.id },
         include: { lines: { orderBy: { sortOrder: 'asc' } } },
       });
+      return latest ?? invoice;
     } catch (err: unknown) {
       this.logger.warn(
         `PDF upload deferred for ${invoice.invoiceNumber}: ${(err as Error)?.message}`,
