@@ -16,6 +16,7 @@ import {
   OTP_PROVIDER,
   OtpProvider,
 } from '../../auth/providers/otp.provider.interface';
+import { TextSmsFailoverService } from '../../auth/services/text-sms-failover.service';
 import { EmailService } from '../../../infrastructure/mail/email.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
 import { B2bPasswordService } from './b2b-password.service';
@@ -84,6 +85,7 @@ export class B2bAuthService {
     private readonly audit: AuditLogService,
     @Inject(OTP_PROVIDER) private readonly otpProvider: OtpProvider,
     @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly textSmsFailover?: TextSmsFailoverService,
   ) {}
 
   // ── 1. Organization credential ──────────────────────────────────────────────
@@ -360,10 +362,21 @@ export class B2bAuthService {
       };
     });
 
-    // Dual-channel dispatch outside transaction (SMS + Email in parallel for
-    // the exact same 6-digit OTP). Exactly one generation is live in Postgres.
+    // Dual-channel dispatch outside transaction (pure text SMS SHREESMS -> MSG91 + Email in parallel).
+    // Never invokes 2Factor voice-call fallback.
+    const useFailoverService = Boolean(this.textSmsFailover);
+    const smsPromise: Promise<any> = useFailoverService
+      ? this.textSmsFailover!.sendTextSms({
+          phone: prepared.phone,
+          otp,
+          template: 'B2B Login',
+          actor: 'B2B',
+          challengeId: prepared.otpId,
+        })
+      : this.otpProvider.sendOtp(prepared.phone, otp);
+
     const [smsSettled, emailSettled] = await Promise.allSettled([
-      this.otpProvider.sendOtp(prepared.phone, otp),
+      smsPromise,
       prepared.email && this.emailService
         ? this.emailService.sendOtpEmail({
             to: prepared.email,
@@ -382,24 +395,42 @@ export class B2bAuthService {
 
     let smsStatus = 'UNKNOWN';
     let smsProvider: string | undefined;
-    if (smsSettled.status === 'fulfilled') {
-      const res: any = smsSettled.value;
-      smsStatus = res?.status || 'ACCEPTED';
-      smsProvider = res?.provider || 'SMS';
+    let smsOk = false;
+    if (useFailoverService) {
+      if (smsSettled.status === 'fulfilled') {
+        const dispatch = smsSettled.value;
+        smsStatus = dispatch.status;
+        smsProvider = dispatch.usedProvider || 'SMS';
+        smsOk = Boolean(dispatch.ok);
+      } else {
+        smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
+          ? 'TIMEOUT'
+          : 'FAILED';
+        smsOk = false;
+        this.logger.warn(
+          `B2B text SMS failover threw for challenge ${prepared.otpId}`,
+        );
+      }
     } else {
-      smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
-        ? 'TIMEOUT'
-        : 'FAILED';
-      this.logger.warn(
-        `B2B SMS OTP dispatch ${smsStatus} for challenge ${prepared.otpId}`,
-      );
-    }
+      if (smsSettled.status === 'fulfilled') {
+        const res: any = smsSettled.value;
+        smsStatus = res?.status || 'ACCEPTED';
+        smsProvider = res?.provider || 'SMS';
+      } else {
+        smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
+          ? 'TIMEOUT'
+          : 'FAILED';
+        this.logger.warn(
+          `B2B SMS OTP dispatch ${smsStatus} for challenge ${prepared.otpId}`,
+        );
+      }
 
-    const smsOk =
-      smsSettled.status === 'fulfilled' &&
-      smsStatus !== 'FAILED' &&
-      smsStatus !== 'REJECTED' &&
-      smsStatus !== 'TIMEOUT';
+      smsOk =
+        smsSettled.status === 'fulfilled' &&
+        smsStatus !== 'FAILED' &&
+        smsStatus !== 'REJECTED' &&
+        smsStatus !== 'TIMEOUT';
+    }
 
     const emailResult =
       emailSettled.status === 'fulfilled'

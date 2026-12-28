@@ -25,6 +25,7 @@ import {
   OtpProvider,
 } from '../../auth/providers/otp.provider.interface';
 import { ShreeSmsOtpProvider } from '../../auth/providers/shreesms-otp.provider';
+import { TextSmsFailoverService } from '../../auth/services/text-sms-failover.service';
 import { TemplateResolver } from '../../auth/services/template.resolver';
 import { OtpTrackingService } from '../../auth/services/otp-tracking.service';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
@@ -103,6 +104,7 @@ export class AdminAuthService {
     @Optional() private readonly redisService?: RedisService,
     @Optional() private readonly emailService?: EmailService,
     @Optional() private readonly shreeSmsProvider?: ShreeSmsOtpProvider,
+    @Optional() private readonly textSmsFailover?: TextSmsFailoverService,
   ) {}
 
   private async hitThrottle(
@@ -321,27 +323,36 @@ export class AdminAuthService {
       return { challengeId: row.id };
     });
 
-    // Step 3: Outside DB transaction -> parallel SMS-only + Email dispatch of the same 6-digit OTP.
-    // Never invoke 2Factor voice-call fallback for Admin login: when SMS_PROVIDER uses failover/2Factor
-    // and ShreeSMS text gateway is available, route strictly through ShreeSMS DLT text SMS.
+    // Step 3: Outside DB transaction -> parallel pure text-SMS (SHREESMS -> MSG91) + Email dispatch.
+    // Never invoke 2Factor voice-call fallback for Admin login.
     const templateName = this.templateResolver.resolve('ADMIN', 'LOGIN');
     const configuredSmsMode = (process.env.SMS_PROVIDER || 'failover').toLowerCase();
+    const useFailoverService = Boolean(this.textSmsFailover);
     const useDirectTextSmsOnly =
+      !useFailoverService &&
       Boolean(this.shreeSmsProvider) &&
       configuredSmsMode !== 'mock' &&
       configuredSmsMode !== 'development' &&
       configuredSmsMode !== 'msg91';
 
-    const smsPromise: Promise<OtpDispatchResult | void> = useDirectTextSmsOnly
-      ? this.shreeSmsProvider!.sendOtp(normalizedPhone, otp, templateName)
-      : typeof (this.otpProvider as any).sendOtpWithChallenge === 'function'
-        ? (this.otpProvider as any).sendOtpWithChallenge(
-            prepared.challengeId,
-            normalizedPhone,
-            otp,
-            templateName,
-          )
-        : this.otpProvider.sendOtp(normalizedPhone, otp, templateName);
+    const smsPromise: Promise<any> = useFailoverService
+      ? this.textSmsFailover!.sendTextSms({
+          phone: normalizedPhone,
+          otp,
+          template: templateName,
+          actor: 'ADMIN',
+          challengeId: prepared.challengeId,
+        })
+      : useDirectTextSmsOnly
+        ? this.shreeSmsProvider!.sendOtp(normalizedPhone, otp, templateName)
+        : typeof (this.otpProvider as any).sendOtpWithChallenge === 'function'
+          ? (this.otpProvider as any).sendOtpWithChallenge(
+              prepared.challengeId,
+              normalizedPhone,
+              otp,
+              templateName,
+            )
+          : this.otpProvider.sendOtp(normalizedPhone, otp, templateName);
 
     const emailPromise =
       user.email && this.emailService
@@ -365,39 +376,62 @@ export class AdminAuthService {
     ]);
 
     let smsStatus = 'UNKNOWN';
-    if (smsSettled.status === 'fulfilled') {
-      const res: any = smsSettled.value;
-      smsStatus = res?.status || 'ACCEPTED';
+    let smsOk = false;
+    if (useFailoverService) {
+      if (smsSettled.status === 'fulfilled') {
+        const dispatch = smsSettled.value;
+        smsStatus = dispatch.status;
+        smsOk = Boolean(dispatch.ok);
+        if (dispatch.attempts?.length) {
+          await this.trackingService.recordDispatches(
+            prepared.challengeId,
+            dispatch.attempts,
+          );
+        }
+      } else {
+        smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
+          ? 'TIMEOUT'
+          : 'FAILED';
+        smsOk = false;
+        this.logger.warn(
+          `[AdminAuth] Text SMS failover threw for challenge ${prepared.challengeId}`,
+        );
+      }
     } else {
-      smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
-        ? 'TIMEOUT'
-        : 'FAILED';
-      this.logger.warn(
-        `[AdminAuth] SMS OTP dispatch ${smsStatus} for challenge ${prepared.challengeId}`,
-      );
-    }
+      if (smsSettled.status === 'fulfilled') {
+        const res: any = smsSettled.value;
+        smsStatus = res?.status || 'ACCEPTED';
+      } else {
+        smsStatus = /timeout/i.test(String(smsSettled.reason?.message))
+          ? 'TIMEOUT'
+          : 'FAILED';
+        this.logger.warn(
+          `[AdminAuth] SMS OTP dispatch ${smsStatus} for challenge ${prepared.challengeId}`,
+        );
+      }
 
-    const smsOk =
-      smsSettled.status === 'fulfilled' &&
-      smsStatus !== 'FAILED' &&
-      smsStatus !== 'REJECTED' &&
-      smsStatus !== 'TIMEOUT';
+      smsOk =
+        smsSettled.status === 'fulfilled' &&
+        smsStatus !== 'FAILED' &&
+        smsStatus !== 'REJECTED' &&
+        smsStatus !== 'TIMEOUT';
 
-    if (useDirectTextSmsOnly) {
-      const shreeResult =
-        smsSettled.status === 'fulfilled'
-          ? (smsSettled.value as OtpDispatchResult | undefined)
-          : undefined;
-      await this.trackingService.recordDispatches(prepared.challengeId, [
-        {
-          provider: 'SHREESMS',
-          result: shreeResult,
-          error:
-            smsSettled.status === 'rejected'
-              ? smsSettled.reason?.message || 'ShreeSMS dispatch failed'
-              : undefined,
-        },
-      ]);
+      if (useDirectTextSmsOnly) {
+        const shreeResult =
+          smsSettled.status === 'fulfilled'
+            ? (smsSettled.value as OtpDispatchResult | undefined)
+            : undefined;
+        await this.trackingService.recordDispatches(prepared.challengeId, [
+          {
+            provider: 'SHREESMS',
+            result: shreeResult,
+            error:
+              smsSettled.status === 'rejected'
+                ? smsSettled.reason?.message || 'ShreeSMS dispatch failed'
+                : undefined,
+          },
+        ]);
+      }
     }
 
     const emailResult =
@@ -684,7 +718,12 @@ export class AdminAuthService {
       );
     }
 
-    const tokens = await this.tokenService.generateTokens(outcome.user, userAgent);
+    const tokens = await this.tokenService.generateTokens(
+      outcome.user,
+      userAgent,
+      undefined,
+      'ADMIN',
+    );
 
     await this.auditLogService.log({
       userId: outcome.user.id,

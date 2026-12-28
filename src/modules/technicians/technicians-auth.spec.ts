@@ -48,6 +48,7 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       },
       technicianProfile: {
         findUnique: jest.fn(),
+        findFirst: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
       },
@@ -101,12 +102,20 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
 
   describe('requestOtp — SIGN_IN unified identifier', () => {
     it('accepts email and dispatches same OTP to BOTH registered email and phone without leaking raw phone', async () => {
-      prisma.user.findFirst.mockResolvedValue({
-        id: 'u1',
-        phone: '9876543210',
+      prisma.technicianProfile.findFirst.mockResolvedValue({
+        id: 'tp1',
+        userId: 'u1',
         email: 'rahul.tech@mubryx.com',
-        name: 'Rahul',
-        isActive: true,
+        fullName: 'Rahul',
+        user: {
+          id: 'u1',
+          phone: '9876543210',
+          email: 'admin-unrelated@mubryx.com',
+          name: 'Rahul',
+          role: 'TECHNICIAN',
+          roles: ['TECHNICIAN'],
+          isActive: true,
+        },
       });
 
       const res = await service.requestOtp({
@@ -114,6 +123,11 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
         identifier: 'Rahul.Tech@mubryx.com',
       });
 
+      expect(prisma.technicianProfile.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { email: { equals: 'rahul.tech@mubryx.com', mode: 'insensitive' } },
+        }),
+      );
       expect(otpService.requestDualChannelOtp).toHaveBeenCalledWith(
         expect.objectContaining({
           phone: '9876543210',
@@ -132,13 +146,21 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       expect(res.emailMissing).toBe(false);
     });
 
-    it('accepts phone number and dispatches to BOTH phone and registered email', async () => {
+    it('accepts phone number and dispatches to BOTH phone and technicianProfile email (never users.email)', async () => {
       prisma.user.findUnique.mockResolvedValue({
         id: 'u1',
         phone: '9876543210',
-        email: 'rahul.tech@mubryx.com',
+        email: 'admin-secret@mubryx.com',
         name: 'Rahul',
+        role: 'SUPER_ADMIN',
+        roles: ['SUPER_ADMIN', 'TECHNICIAN'],
         isActive: true,
+        technicianProfile: {
+          id: 'tp1',
+          userId: 'u1',
+          email: 'rahul.tech@mubryx.com',
+          fullName: 'Rahul',
+        },
       });
 
       const res = await service.requestOtp({
@@ -156,7 +178,7 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
     });
 
     it('rejects unknown email/phone cleanly with NotFoundException', async () => {
-      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.technicianProfile.findFirst.mockResolvedValue(null);
 
       await expect(
         service.requestOtp({ mode: 'SIGN_IN', identifier: 'unknown@mubryx.com' }),
@@ -168,12 +190,43 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
         id: 'u1',
         phone: '9876543210',
         email: 'banned@mubryx.com',
+        role: 'TECHNICIAN',
+        roles: ['TECHNICIAN'],
         isActive: false,
+        technicianProfile: {
+          id: 'tp1',
+          userId: 'u1',
+          email: 'banned@mubryx.com',
+          fullName: 'Banned Tech',
+        },
       });
 
       await expect(
         service.requestOtp({ mode: 'SIGN_IN', identifier: '9876543210' }),
       ).rejects.toThrow(ForbiddenException);
+      expect(otpService.requestDualChannelOtp).not.toHaveBeenCalled();
+    });
+
+    it('blocks Admin-only user (8733942557) without technicianProfile from Technician SIGN_IN and sends ZERO OTPs', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'admin-1',
+        phone: '8733942557',
+        email: 'anmolsinha4321@gmail.com',
+        name: 'Anmol Sinha',
+        role: 'SUPER_ADMIN',
+        roles: ['SUPER_ADMIN', 'ADMIN'],
+        isActive: true,
+        technicianProfile: null,
+      });
+      prisma.technicianProfile.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.requestOtp({ mode: 'SIGN_IN', identifier: '8733942557' }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.requestOtp({ mode: 'SIGN_IN', identifier: 'anmolsinha4321@gmail.com' }),
+      ).rejects.toThrow(NotFoundException);
+
       expect(otpService.requestDualChannelOtp).not.toHaveBeenCalled();
     });
 
@@ -183,7 +236,15 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
         phone: '3333333333',
         email: null,
         name: 'Google Play Reviewer',
+        role: 'TECHNICIAN',
+        roles: ['TECHNICIAN'],
         isActive: true,
+        technicianProfile: {
+          id: 'tp-rev',
+          userId: 'reviewer',
+          email: null,
+          fullName: 'Google Play Reviewer',
+        },
       });
 
       const res = await service.requestOtp({
@@ -208,13 +269,17 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('blocks email belonging to a different phone number with ConflictException', async () => {
+    it('blocks email belonging to a different technician profile with ConflictException', async () => {
       prisma.user.findUnique.mockResolvedValue(null);
-      prisma.user.findFirst.mockResolvedValue({
-        id: 'other',
-        phone: '9111111111',
+      prisma.technicianProfile.findFirst.mockResolvedValue({
+        id: 'tp-other',
+        userId: 'other',
         email: 'taken@mubryx.com',
-        isActive: true,
+        user: {
+          id: 'other',
+          phone: '9111111111',
+          isActive: true,
+        },
       });
 
       await expect(
@@ -226,9 +291,74 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('sends dual-channel OTP and attaches verified email only when SMTP delivered', async () => {
+    it('allows Admin-only user (8733942557) to ONBOARD on Technician with a separate email without mutating users.email or Admin role', async () => {
+      const adminUser = {
+        id: 'admin-1',
+        phone: '8733942557',
+        email: 'anmolsinha4321@gmail.com',
+        name: 'Anmol Sinha',
+        role: 'SUPER_ADMIN',
+        roles: ['SUPER_ADMIN', 'ADMIN'],
+        isActive: true,
+        technicianProfile: null,
+      };
+      prisma.user.findUnique.mockResolvedValue(adminUser);
+      prisma.technicianProfile.findFirst.mockResolvedValue(null);
+
+      const reqRes = await service.requestOtp({
+        mode: 'ONBOARD',
+        phone: '8733942557',
+        email: 'tech.anmol@mubryx.com',
+      });
+
+      prisma.user.update.mockResolvedValue({
+        ...adminUser,
+        roles: ['SUPER_ADMIN', 'ADMIN', 'TECHNICIAN'],
+      });
+      prisma.technicianProfile.findUnique.mockResolvedValue(null);
+      prisma.technicianProfile.create.mockResolvedValue({
+        id: 'prof-admin-tech',
+        userId: 'admin-1',
+        fullName: 'Anmol Sinha',
+        email: 'tech.anmol@mubryx.com',
+        isEmailVerified: true,
+        onboardingStatus: OnboardingStatus.DRAFT,
+      });
+
+      const verifyRes = await service.verifyOtp(
+        { challengeId: reqRes.challengeId, code: '482910' },
+        'okhttp/4.12',
+      );
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'admin-1' },
+        data: {
+          roles: { set: ['SUPER_ADMIN', 'ADMIN', 'TECHNICIAN'] },
+        },
+      });
+      expect(prisma.technicianProfile.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: 'admin-1',
+            email: 'tech.anmol@mubryx.com',
+            isEmailVerified: true,
+          }),
+        }),
+      );
+      expect(tokenService.generateTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'admin-1' }),
+        'okhttp/4.12',
+        undefined,
+        'TECHNICIAN',
+      );
+      expect(verifyRes.user.email).toBe('tech.anmol@mubryx.com');
+      expect(verifyRes.user.role).toBe('TECHNICIAN');
+      expect(verifyRes.user.roles).toEqual(['TECHNICIAN']);
+    });
+
+    it('sends dual-channel OTP and attaches verified email onto technicianProfile only when SMTP delivered', async () => {
       prisma.user.findUnique.mockResolvedValue(null);
-      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.technicianProfile.findFirst.mockResolvedValue(null);
 
       const reqRes = await service.requestOtp({
         mode: 'ONBOARD',
@@ -239,7 +369,7 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       prisma.user.create.mockResolvedValue({
         id: 'new-u1',
         phone: '9876543210',
-        email: 'newtech@mubryx.com',
+        email: null,
         name: null,
         role: 'TECHNICIAN',
         roles: ['TECHNICIAN'],
@@ -249,6 +379,8 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       prisma.technicianProfile.create.mockResolvedValue({
         id: 'prof-1',
         userId: 'new-u1',
+        email: 'newtech@mubryx.com',
+        isEmailVerified: true,
         onboardingStatus: OnboardingStatus.DRAFT,
       });
 
@@ -257,17 +389,28 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
         'okhttp/4.12',
       );
 
-      expect(prisma.user.create).toHaveBeenCalledWith(
+      expect(prisma.user.create).toHaveBeenCalledWith({
+        data: {
+          phone: '9876543210',
+          name: null,
+          role: 'TECHNICIAN',
+          roles: ['TECHNICIAN'],
+        },
+      });
+      expect(prisma.technicianProfile.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            phone: '9876543210',
+            userId: 'new-u1',
             email: 'newtech@mubryx.com',
+            isEmailVerified: true,
           }),
         }),
       );
       expect(tokenService.generateTokens).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'new-u1' }),
         'okhttp/4.12',
+        undefined,
+        'TECHNICIAN',
       );
       expect(verifyRes.user.email).toBe('newtech@mubryx.com');
       expect(verifyRes.emailPendingVerification).toBe(false);
@@ -277,7 +420,7 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
 
     it('does NOT attach unverified email when SMTP failed during ONBOARD', async () => {
       prisma.user.findUnique.mockResolvedValue(null);
-      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.technicianProfile.findFirst.mockResolvedValue(null);
       otpService.requestDualChannelOtp.mockResolvedValue({
         expiresIn: 300,
         resendAvailableIn: 30,
@@ -305,6 +448,8 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       prisma.technicianProfile.create.mockResolvedValue({
         id: 'prof-2',
         userId: 'new-u2',
+        email: null,
+        isEmailVerified: false,
         onboardingStatus: OnboardingStatus.DRAFT,
       });
 
@@ -313,14 +458,16 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
         code: '482910',
       });
 
-      expect(prisma.user.create).toHaveBeenCalledWith(
+      expect(prisma.technicianProfile.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            phone: '9876543210',
+            userId: 'new-u2',
             email: null,
+            isEmailVerified: false,
           }),
         }),
       );
+      expect(verifyRes.user.email).toBeNull();
       expect(verifyRes.emailPendingVerification).toBe(true);
     });
   });
@@ -376,6 +523,12 @@ describe('TechniciansService Auth & Onboarding Dual-Channel OTP', () => {
       expect(reviewAccountService.validateReviewOtp).toHaveBeenCalledWith('3333333333', '123456');
       expect(otpService.verifyOtp).not.toHaveBeenCalled();
       expect(reviewAccountService.reseedAfterVerify).toHaveBeenCalledWith('3333333333', 'technician');
+      expect(tokenService.generateTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'reviewer' }),
+        undefined,
+        undefined,
+        'TECHNICIAN',
+      );
       expect(res.onboardingStatus).toBe(OnboardingStatus.APPROVED);
     });
   });

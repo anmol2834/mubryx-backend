@@ -9,6 +9,10 @@ import {
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { Public } from '../../common/decorators/public.decorator';
+import {
+  SendCustomerOtpDto,
+  VerifyCustomerOtpDto,
+} from './dto/customer-auth.dto';
 
 // OTP login, refresh and logout must be reachable without an access token.
 @Public()
@@ -17,27 +21,18 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('send-otp')
-  async sendOtp(@Body() body: { phone: string }) {
-    if (!body.phone) {
-      throw new UnauthorizedException('Phone number is required');
-    }
-    return this.authService.sendOtp(body.phone);
+  @HttpCode(HttpStatus.OK)
+  async sendOtp(@Body() dto: SendCustomerOtpDto) {
+    return this.authService.sendOtp(dto);
   }
 
   @Post('verify-otp')
+  @HttpCode(HttpStatus.OK)
   async verifyOtp(
-    @Body() body: { phone: string; code: string; fullName?: string },
+    @Body() dto: VerifyCustomerOtpDto,
     @Headers('user-agent') userAgent: string,
   ) {
-    if (!body.phone || !body.code) {
-      throw new UnauthorizedException('Phone and code are required');
-    }
-    return this.authService.verifyOtp(
-      body.phone,
-      body.code,
-      body.fullName,
-      userAgent,
-    );
+    return this.authService.verifyOtp(dto, userAgent);
   }
 
   @Post('refresh')

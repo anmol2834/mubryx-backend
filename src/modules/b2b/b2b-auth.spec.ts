@@ -182,4 +182,108 @@ describe('B2bAuthService Dual-Channel OTP Dispatch', () => {
     ).rejects.toThrow(ServiceUnavailableException);
     expect(otpChallenges[0].status).toBe('FAILED_DELIVERY');
   });
+
+  it('routes B2B SMS through TextSmsFailoverService and records MSG91+SMTP on ShreeSMS outage', async () => {
+    const prisma: any = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn().mockImplementation(async (fn) => fn(prisma)),
+      b2bLoginChallenge: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'lch_2',
+          tokenDigest,
+          organizationId: 'org_1',
+          credentialVersion: 1,
+          selectedMemberId: null,
+          expiresAt: new Date(Date.now() + 600_000),
+          consumedAt: null,
+          purpose: 'B2B_MEMBER_LOGIN',
+          organization: {
+            id: 'org_1',
+            internalCode: 'SUNR-1',
+            displayName: 'Sunrise Hostels',
+            legalName: 'Sunrise Hostels LLP',
+            businessType: 'HOSTEL',
+            loginId: 'sunrise',
+            loginEmail: 'ops@sunrise.com',
+            status: 'ACTIVE',
+            coordinatorName: 'Anmol',
+            coordinatorPhone: '9876543210',
+            ownerMemberId: 'mem_1',
+            credentialVersion: 1,
+          },
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      b2bMember: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'mem_1',
+          phone: '8733942557',
+          email: 'anmol@sunrise.com',
+          fullName: 'Anmol Ratan Sinha',
+          authVersion: 1,
+        }),
+      },
+      b2bOtpChallenge: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        create: jest.fn().mockResolvedValue({ id: 'b2botp_fo' }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const legacyOtp = { sendOtp: jest.fn() } as any;
+    const emailService = {
+      sendOtpEmail: jest.fn().mockResolvedValue({
+        status: 'ACCEPTED',
+        provider: 'SMTP',
+        messageId: '<b2b-fo@mubryx.com>',
+      }),
+    } as any;
+    const textSmsFailover = {
+      sendTextSms: jest.fn().mockResolvedValue({
+        ok: true,
+        status: 'ACCEPTED',
+        usedProvider: 'MSG91',
+        attempts: [
+          { provider: 'SHREESMS', error: 'down' },
+          { provider: 'MSG91', result: { provider: 'MSG91', status: 'ACCEPTED', providerRef: 'r1' } },
+        ],
+      }),
+    } as any;
+
+    const svc = new B2bAuthService(
+      prisma,
+      {} as any,
+      {} as any,
+      { hit: jest.fn().mockResolvedValue(true) } as any,
+      { log: jest.fn().mockResolvedValue(undefined) } as any,
+      legacyOtp,
+      emailService,
+      textSmsFailover,
+    );
+
+    const res = await svc.requestMemberOtp(
+      { challengeToken, memberId: 'mem_1' },
+      { ip: '127.0.0.1' },
+    );
+
+    expect(legacyOtp.sendOtp).not.toHaveBeenCalled();
+    expect(textSmsFailover.sendTextSms).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phone: '8733942557',
+        template: 'B2B Login',
+        actor: 'B2B',
+        challengeId: 'b2botp_fo',
+      }),
+    );
+    expect(res.deliveryChannels).toEqual({ sms: true, email: true });
+    expect(prisma.b2bOtpChallenge.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          deliveryStatus: 'ACCEPTED_DUAL',
+          deliveryProvider: 'MSG91+SMTP',
+        }),
+      }),
+    );
+  });
 });

@@ -5,7 +5,10 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { User } from '../../../generated/prisma/client';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { RealtimeService } from '../../../realtime/services/realtime.service';
-import { invalidateSessionCache } from '../../../common/security/session-validation';
+import {
+  AuthPlatform,
+  invalidateSessionCache,
+} from '../../../common/security/session-validation';
 import * as crypto from 'crypto';
 
 /**
@@ -40,41 +43,66 @@ export class TokenService {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
-  private lifetimeDays(user: { role: string; roles?: any }, expiresInDays?: number): number {
+  private lifetimeDays(
+    user: { role: string; roles?: any },
+    expiresInDays?: number,
+    platform?: AuthPlatform | null,
+  ): number {
+    if (expiresInDays !== undefined) return expiresInDays;
+    if (platform === 'TECHNICIAN') return 365;
+    if (platform === 'CUSTOMER' || platform === 'ADMIN') return 30;
     const userRoles: string[] =
       Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.role];
     const isTechnician =
       userRoles.includes('TECHNICIAN') || userRoles.includes('D2C_TECHNICIAN');
-    return expiresInDays ?? (isTechnician ? 365 : 30);
+    return isTechnician ? 365 : 30;
   }
 
   private signAccessToken(
     user: { id: string; role: string; roles?: any },
     sessionId: string,
     days: number,
+    platform?: AuthPlatform | null,
   ): string {
-    const userRoles: string[] =
+    const dbRoles: string[] =
       Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.role];
+
+    let scopedRole = user.role;
+    let scopedRoles = dbRoles;
+    if (platform === 'CUSTOMER') {
+      scopedRole = 'CUSTOMER';
+      scopedRoles = ['CUSTOMER'];
+    } else if (platform === 'TECHNICIAN') {
+      scopedRole = 'TECHNICIAN';
+      scopedRoles = ['TECHNICIAN'];
+    } else if (platform === 'ADMIN') {
+      const adminRoles = dbRoles.filter((r) => r === 'ADMIN' || r === 'SUPER_ADMIN');
+      scopedRoles = adminRoles.length > 0 ? adminRoles : [user.role];
+      scopedRole = scopedRoles.includes('SUPER_ADMIN') ? 'SUPER_ADMIN' : scopedRoles[0];
+    }
+
     return this.jwtService.sign(
       {
         sub: user.id,
-        role: user.role,
-        roles: userRoles,
+        role: scopedRole,
+        roles: scopedRoles,
         sessionId,
+        ...(platform ? { platform } : {}),
       },
       { expiresIn: `${days}d` },
     );
   }
 
   /**
-   * Generates new access and refresh tokens for a NEW session (login).
+   * Generates new access and refresh tokens for a NEW platform-scoped session (login).
    */
   async generateTokens(
     user: User,
     deviceInfo?: string,
     expiresInDays?: number,
+    platform?: AuthPlatform | null,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    const days = this.lifetimeDays(user as any, expiresInDays);
+    const days = this.lifetimeDays(user as any, expiresInDays, platform);
 
     const refreshToken = crypto.randomBytes(40).toString('hex');
     const tokenHash = this.hash(refreshToken);
@@ -86,6 +114,7 @@ export class TokenService {
       const created = await tx.session.create({
         data: {
           userId: user.id,
+          platform: platform || null,
           deviceInfo,
           expiresAt: refreshExpiresAt,
         },
@@ -103,7 +132,7 @@ export class TokenService {
       return created;
     });
 
-    const accessToken = this.signAccessToken(user as any, session.id, days);
+    const accessToken = this.signAccessToken(user as any, session.id, days, platform);
     return { accessToken, refreshToken };
   }
 
@@ -144,7 +173,14 @@ export class TokenService {
       throw new UnauthorizedException('User account is inactive');
     }
 
-    const days = this.lifetimeDays(tokenRecord.user as any);
+    const sessionPlatform =
+      tokenRecord.session.platform === 'CUSTOMER' ||
+      tokenRecord.session.platform === 'TECHNICIAN' ||
+      tokenRecord.session.platform === 'ADMIN'
+        ? (tokenRecord.session.platform as AuthPlatform)
+        : null;
+
+    const days = this.lifetimeDays(tokenRecord.user as any, undefined, sessionPlatform);
     const newRefreshToken = crypto.randomBytes(40).toString('hex');
     const newExpiresAt = new Date();
     newExpiresAt.setDate(newExpiresAt.getDate() + days);
@@ -185,6 +221,7 @@ export class TokenService {
       tokenRecord.user as any,
       tokenRecord.sessionId,
       days,
+      sessionPlatform,
     );
     return { accessToken, refreshToken: newRefreshToken };
   }

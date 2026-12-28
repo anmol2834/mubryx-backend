@@ -16,6 +16,7 @@ import {
   OtpProvider,
 } from '../providers/otp.provider.interface';
 import { ShreeSmsOtpProvider } from '../providers/shreesms-otp.provider';
+import { TextSmsFailoverService } from './text-sms-failover.service';
 import { TemplateResolver, ActorType, OtpPurpose } from './template.resolver';
 import { OtpTrackingService } from './otp-tracking.service';
 import {
@@ -58,6 +59,7 @@ export class OtpService {
     private readonly trackingService: OtpTrackingService,
     @Inject(OTP_PROVIDER) private readonly otpProvider: OtpProvider,
     @Optional() private readonly shreeSmsProvider?: ShreeSmsOtpProvider,
+    @Optional() private readonly textSmsFailover?: TextSmsFailoverService,
   ) {
     this.otpExpiresSec = this.config.get<number>(
       'CUSTOMER_OTP_EXPIRES_SECONDS',
@@ -171,9 +173,32 @@ export class OtpService {
       maxAttempts: this.otpMaxAttempts,
     });
 
-    // Call priority Text SMS provider with automatic atomic lock rollback on failure
+    // Call pure text-SMS failover pipeline (SHREESMS -> MSG91, zero voice calls) with atomic lock rollback on failure
     try {
-      if (typeof (this.otpProvider as any).sendOtpWithChallenge === 'function') {
+      if (this.textSmsFailover) {
+        const dispatch = await this.textSmsFailover.sendTextSms({
+          phone: cleanPhone,
+          otp: otpValue,
+          template: templateName,
+          actor,
+          challengeId,
+        });
+        await this.trackingService.recordDispatches(
+          challengeId,
+          dispatch.attempts,
+        );
+        if (!dispatch.ok) {
+          throw (
+            dispatch.lastError ||
+            new HttpException(
+              'We could not send your verification code right now. Please try again in a moment.',
+              HttpStatus.SERVICE_UNAVAILABLE,
+            )
+          );
+        }
+      } else if (
+        typeof (this.otpProvider as any).sendOtpWithChallenge === 'function'
+      ) {
         await (this.otpProvider as any).sendOtpWithChallenge(
           challengeId,
           cleanPhone,
@@ -253,30 +278,41 @@ export class OtpService {
       maxAttempts: this.otpMaxAttempts,
     });
 
-    // Avoid 2Factor voice-call fallback when caller requests pure text SMS only
-    // (mirrors AdminAuthService): route strictly through ShreeSMS DLT text gateway.
+    // Avoid 2Factor voice-call fallback when caller requests pure text SMS only:
+    // route through shared SHREESMS -> MSG91 text-SMS failover dispatcher.
     const configuredSmsMode = (
       this.config.get<string>('SMS_PROVIDER') ||
       process.env.SMS_PROVIDER ||
       'failover'
     ).toLowerCase();
+    const useFailoverService =
+      Boolean(params.textSmsOnly) && Boolean(this.textSmsFailover);
     const useDirectTextSmsOnly =
+      !useFailoverService &&
       Boolean(params.textSmsOnly) &&
       Boolean(this.shreeSmsProvider) &&
       configuredSmsMode !== 'mock' &&
       configuredSmsMode !== 'development' &&
       configuredSmsMode !== 'msg91';
 
-    const smsPromise: Promise<OtpDispatchResult | void> = useDirectTextSmsOnly
-      ? this.shreeSmsProvider!.sendOtp(cleanPhone, otpValue, templateName)
-      : typeof (this.otpProvider as any).sendOtpWithChallenge === 'function'
-        ? (this.otpProvider as any).sendOtpWithChallenge(
-            challengeId,
-            cleanPhone,
-            otpValue,
-            templateName,
-          )
-        : this.otpProvider.sendOtp(cleanPhone, otpValue, templateName);
+    const smsPromise: Promise<any> = useFailoverService
+      ? this.textSmsFailover!.sendTextSms({
+          phone: cleanPhone,
+          otp: otpValue,
+          template: templateName,
+          actor: params.actor,
+          challengeId,
+        })
+      : useDirectTextSmsOnly
+        ? this.shreeSmsProvider!.sendOtp(cleanPhone, otpValue, templateName)
+        : typeof (this.otpProvider as any).sendOtpWithChallenge === 'function'
+          ? (this.otpProvider as any).sendOtpWithChallenge(
+              challengeId,
+              cleanPhone,
+              otpValue,
+              templateName,
+            )
+          : this.otpProvider.sendOtp(cleanPhone, otpValue, templateName);
 
     const emailPromise: Promise<EmailDispatchResult> =
       cleanEmail && params.emailService
@@ -300,39 +336,60 @@ export class OtpService {
     ]);
 
     let smsStatus = 'ACCEPTED';
-    if (smsSettled.status === 'fulfilled') {
-      const res: any = smsSettled.value;
-      if (res && typeof res.status === 'string') {
-        smsStatus = res.status;
+    let smsOk = false;
+    if (useFailoverService) {
+      if (smsSettled.status === 'fulfilled') {
+        const dispatch = smsSettled.value;
+        smsStatus = dispatch.status;
+        smsOk = Boolean(dispatch.ok);
+        if (dispatch.attempts?.length) {
+          await this.trackingService.recordDispatches(
+            challengeId,
+            dispatch.attempts,
+          );
+        }
+      } else {
+        smsStatus = 'FAILED';
+        smsOk = false;
+        this.logger.warn(
+          `[OtpService] Text SMS failover threw for ${this.trackingService.maskPhone(cleanPhone)} [${params.actor}:${params.purpose}]: ${smsSettled.reason?.message || 'unknown'}`,
+        );
       }
     } else {
-      smsStatus = 'FAILED';
-      this.logger.warn(
-        `[OtpService] SMS dispatch failed for ${this.trackingService.maskPhone(cleanPhone)} [${params.actor}:${params.purpose}]: ${smsSettled.reason?.message || 'unknown'}`,
-      );
-    }
+      if (smsSettled.status === 'fulfilled') {
+        const res: any = smsSettled.value;
+        if (res && typeof res.status === 'string') {
+          smsStatus = res.status;
+        }
+      } else {
+        smsStatus = 'FAILED';
+        this.logger.warn(
+          `[OtpService] SMS dispatch failed for ${this.trackingService.maskPhone(cleanPhone)} [${params.actor}:${params.purpose}]: ${smsSettled.reason?.message || 'unknown'}`,
+        );
+      }
 
-    const smsOk =
-      smsSettled.status === 'fulfilled' &&
-      smsStatus !== 'FAILED' &&
-      smsStatus !== 'REJECTED' &&
-      smsStatus !== 'TIMEOUT';
+      smsOk =
+        smsSettled.status === 'fulfilled' &&
+        smsStatus !== 'FAILED' &&
+        smsStatus !== 'REJECTED' &&
+        smsStatus !== 'TIMEOUT';
 
-    if (useDirectTextSmsOnly) {
-      const shreeResult =
-        smsSettled.status === 'fulfilled'
-          ? (smsSettled.value as OtpDispatchResult | undefined)
-          : undefined;
-      await this.trackingService.recordDispatches(challengeId, [
-        {
-          provider: 'SHREESMS',
-          result: shreeResult || undefined,
-          error:
-            smsSettled.status === 'rejected'
-              ? smsSettled.reason?.message || 'ShreeSMS dispatch failed'
-              : undefined,
-        },
-      ]);
+      if (useDirectTextSmsOnly) {
+        const shreeResult =
+          smsSettled.status === 'fulfilled'
+            ? (smsSettled.value as OtpDispatchResult | undefined)
+            : undefined;
+        await this.trackingService.recordDispatches(challengeId, [
+          {
+            provider: 'SHREESMS',
+            result: shreeResult || undefined,
+            error:
+              smsSettled.status === 'rejected'
+                ? smsSettled.reason?.message || 'ShreeSMS dispatch failed'
+                : undefined,
+          },
+        ]);
+      }
     }
 
     const emailResult: EmailDispatchResult =

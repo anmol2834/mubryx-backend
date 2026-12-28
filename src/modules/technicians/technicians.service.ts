@@ -72,6 +72,16 @@ function maskPhone(phone: string | null | undefined): string {
   if (clean.length < 4) return '+91 ••••••••';
   return `+91 ••••••${clean.slice(-4)}`;
 }
+
+function userHasTechnicianRole(user: { role?: string; roles?: any }): boolean {
+  const roles: string[] =
+    Array.isArray(user?.roles) && user.roles.length > 0
+      ? user.roles
+      : user?.role
+        ? [user.role]
+        : [];
+  return roles.includes('TECHNICIAN');
+}
 import {
   UpdateBasicInfoDto,
   UpdateProfileDto,
@@ -174,8 +184,10 @@ export class TechniciansService {
       emailToAttach = existing.emailToAttach;
       targetEmail = existing.email;
 
+      // Refresh strictly from technician_profiles.email (never Admin/Customer users.email).
       const user = await this.prisma.user.findUnique({
         where: { phone: normalizedPhone },
+        include: { technicianProfile: true },
       });
       if (user) {
         if (!user.isActive) {
@@ -184,11 +196,20 @@ export class TechniciansService {
             'Your account has been deactivated. Please contact Mubryx support.',
           );
         }
-        existingUserId = user.id;
-        recipientName = user.name;
-        if (user.email) {
-          targetEmail = user.email.trim().toLowerCase();
-          emailToAttach = null;
+        const isTech = Boolean(user.technicianProfile && userHasTechnicianRole(user));
+        if (resolvedMode === 'SIGN_IN' && !isTech) {
+          await this.redis.del(this.challengeKey(challengeId));
+          throw new NotFoundException(
+            'No technician account found for these details. New here? Switch to Onboard to register.',
+          );
+        }
+        if (isTech) {
+          existingUserId = user.id;
+          recipientName = user.technicianProfile?.fullName || user.name;
+          if (user.technicianProfile?.email) {
+            targetEmail = user.technicianProfile.email.trim().toLowerCase();
+            emailToAttach = null;
+          }
         }
       }
     } else if (dto.mode === 'ONBOARD') {
@@ -202,46 +223,64 @@ export class TechniciansService {
         throw new BadRequestException('Please enter a valid email address.');
       }
 
-      const [userByPhone, userByEmail] = await Promise.all([
-        this.prisma.user.findUnique({ where: { phone: normalizedPhone } }),
-        this.prisma.user.findFirst({
+      // Check uniqueness strictly inside technician_profiles (isolated from Admin, Customer, B2B).
+      const [userByPhone, techByEmail] = await Promise.all([
+        this.prisma.user.findUnique({
+          where: { phone: normalizedPhone },
+          include: { technicianProfile: true },
+        }),
+        this.prisma.technicianProfile.findFirst({
           where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+          include: { user: true },
         }),
       ]);
 
       if (
         (userByPhone && !userByPhone.isActive) ||
-        (userByEmail && !userByEmail.isActive)
+        (techByEmail?.user && !techByEmail.user.isActive)
       ) {
         throw new ForbiddenException(
           'Your account has been deactivated. Please contact Mubryx support.',
         );
       }
 
-      if (userByPhone && userByEmail && userByPhone.id !== userByEmail.id) {
-        throw new ConflictException(
-          'This email address is already linked to a different mobile number. Please sign in or use a different email.',
-        );
-      }
-      if (userByEmail && !userByPhone) {
-        throw new ConflictException(
-          'This email address is already registered with a different mobile number. Please switch to Sign In.',
-        );
-      }
+      const existingTechByPhone =
+        userByPhone && userByPhone.technicianProfile && userHasTechnicianRole(userByPhone)
+          ? userByPhone.technicianProfile
+          : null;
+
       if (
-        userByPhone &&
-        userByPhone.email &&
-        userByPhone.email.trim().toLowerCase() !== normalizedEmail
+        existingTechByPhone &&
+        techByEmail &&
+        existingTechByPhone.userId !== techByEmail.userId
       ) {
         throw new ConflictException(
-          'This mobile number is already registered with a different email address. Please switch to Sign In.',
+          'This email address is already linked to a different technician account. Please sign in or use a different email.',
+        );
+      }
+      if (techByEmail && (!userByPhone || techByEmail.userId !== userByPhone.id)) {
+        throw new ConflictException(
+          'This email address is already registered on the Technician portal. Please switch to Sign In.',
+        );
+      }
+      if (existingTechByPhone) {
+        if (
+          existingTechByPhone.email &&
+          existingTechByPhone.email.trim().toLowerCase() !== normalizedEmail
+        ) {
+          throw new ConflictException(
+            'This mobile number is already registered with a different email address on the Technician portal. Please switch to Sign In.',
+          );
+        }
+        throw new ConflictException(
+          'This technician account is already registered. Please switch to Sign In.',
         );
       }
 
       existingUserId = userByPhone?.id || null;
       recipientName = userByPhone?.name || null;
       targetEmail = normalizedEmail;
-      emailToAttach = userByPhone?.email ? null : normalizedEmail;
+      emailToAttach = normalizedEmail;
     } else if (dto.mode === 'SIGN_IN' || (dto.identifier && dto.identifier.trim().length > 0)) {
       resolvedMode = 'SIGN_IN';
       const rawIdentifier = String(dto.identifier || dto.phone || dto.email || '').trim();
@@ -249,15 +288,20 @@ export class TechniciansService {
         throw new BadRequestException('Please enter your registered email address or mobile number.');
       }
 
-      let user: any = null;
+      let techRecord: { user: any; techProfile: any } | null = null;
       if (rawIdentifier.includes('@')) {
         const parsedEmail = normalizeEmail(rawIdentifier);
         if (!parsedEmail) {
           throw new BadRequestException('Please enter a valid email address.');
         }
-        user = await this.prisma.user.findFirst({
+        // Lookup strictly inside technician_profiles — never falls back to users.email (Admin/Customer).
+        const byTechEmail = await this.prisma.technicianProfile.findFirst({
           where: { email: { equals: parsedEmail, mode: 'insensitive' } },
+          include: { user: true },
         });
+        if (byTechEmail?.user && userHasTechnicianRole(byTechEmail.user)) {
+          techRecord = { user: byTechEmail.user, techProfile: byTechEmail };
+        }
       } else {
         const parsedPhone = normalizeIndianPhoneNumber(rawIdentifier);
         if (!parsedPhone) {
@@ -265,28 +309,35 @@ export class TechniciansService {
             'Please enter a valid 10-digit Indian mobile number or email address.',
           );
         }
-        user = await this.prisma.user.findUnique({
+        const byPhone = await this.prisma.user.findUnique({
           where: { phone: parsedPhone },
+          include: { technicianProfile: true },
         });
+        if (byPhone && byPhone.technicianProfile && userHasTechnicianRole(byPhone)) {
+          techRecord = { user: byPhone, techProfile: byPhone.technicianProfile };
+        }
       }
 
-      if (!user) {
+      if (!techRecord) {
         throw new NotFoundException(
           'No technician account found for these details. New here? Switch to Onboard and enter both your email address and mobile number.',
         );
       }
-      if (!user.isActive) {
+      if (!techRecord.user.isActive) {
         throw new ForbiddenException(
           'Your account has been deactivated. Please contact Mubryx support.',
         );
       }
 
-      normalizedPhone = user.phone;
-      targetEmail = user.email ? String(user.email).trim().toLowerCase() : null;
-      recipientName = user.name;
-      existingUserId = user.id;
+      normalizedPhone = techRecord.user.phone;
+      targetEmail = techRecord.techProfile.email
+        ? String(techRecord.techProfile.email).trim().toLowerCase()
+        : null;
+      recipientName = techRecord.techProfile.fullName || techRecord.user.name;
+      existingUserId = techRecord.user.id;
     } else if (dto.phone) {
       // Backward compatibility for older Play Store app versions sending { phone } only.
+      // Never reads Admin/Customer users.email!
       resolvedMode = 'LEGACY';
       includeLegacyRawPhone = true;
       normalizedPhone = normalizeIndianPhoneNumber(dto.phone);
@@ -295,6 +346,7 @@ export class TechniciansService {
       }
       const user = await this.prisma.user.findUnique({
         where: { phone: normalizedPhone },
+        include: { technicianProfile: true },
       });
       if (user) {
         if (!user.isActive) {
@@ -302,9 +354,13 @@ export class TechniciansService {
             'Your account has been deactivated. Please contact Mubryx support.',
           );
         }
-        existingUserId = user.id;
-        recipientName = user.name;
-        targetEmail = user.email ? user.email.trim().toLowerCase() : null;
+        if (user.technicianProfile && userHasTechnicianRole(user)) {
+          existingUserId = user.id;
+          recipientName = user.technicianProfile.fullName || user.name;
+          targetEmail = user.technicianProfile.email
+            ? user.technicianProfile.email.trim().toLowerCase()
+            : null;
+        }
       }
     } else {
       throw new BadRequestException(
@@ -416,14 +472,14 @@ export class TechniciansService {
         if (!parsedEmail) {
           throw new BadRequestException('Please enter a valid email address.');
         }
-        const byEmail = await this.prisma.user.findFirst({
+        const byEmail = await this.prisma.technicianProfile.findFirst({
           where: { email: { equals: parsedEmail, mode: 'insensitive' } },
-          select: { phone: true },
+          include: { user: { select: { phone: true } } },
         });
-        if (!byEmail) {
+        if (!byEmail?.user?.phone) {
           throw new BadRequestException('OTP expired or invalid');
         }
-        normalizedPhone = byEmail.phone;
+        normalizedPhone = byEmail.user.phone;
       } else {
         normalizedPhone = normalizeIndianPhoneNumber(rawIdentifier);
       }
@@ -478,7 +534,6 @@ export class TechniciansService {
         user = await this.prisma.user.create({
           data: {
             phone: normalizedPhone,
-            email: verifiedEmailToSet,
             name: dto.fullName?.trim() || null,
             role: 'TECHNICIAN',
             roles: ['TECHNICIAN'],
@@ -487,7 +542,7 @@ export class TechniciansService {
       } catch (err: any) {
         if (err?.code === 'P2002') {
           throw new ConflictException(
-            'This mobile number or email address is already registered. Please sign in instead.',
+            'This mobile number is already registered. Please sign in instead.',
           );
         }
         throw err;
@@ -499,36 +554,13 @@ export class TechniciansService {
           : [user.role];
 
       const mergedRoles = Array.from(new Set([...existingRoles, 'TECHNICIAN']));
-      const primaryRole =
-        user.role === 'SUPER_ADMIN' || user.role === 'ADMIN'
-          ? user.role
-          : 'TECHNICIAN';
-
-      const shouldAttachEmail = Boolean(!user.email && verifiedEmailToSet);
-      const shouldUpdateName = Boolean(
-        dto.fullName &&
-          dto.fullName.trim().length > 0 &&
-          (!user.name || user.name.trim() === ''),
-      );
-
-      try {
-        user = await this.prisma.user.update({
-          where: { id: user.id },
-          data: {
-            role: primaryRole,
-            roles: { set: mergedRoles as any },
-            ...(shouldAttachEmail ? { email: verifiedEmailToSet } : {}),
-            ...(shouldUpdateName ? { name: dto.fullName!.trim() } : {}),
-          },
-        });
-      } catch (err: any) {
-        if (err?.code === 'P2002') {
-          throw new ConflictException(
-            'This email address is already linked to another account. Please sign in or use a different email.',
-          );
-        }
-        throw err;
-      }
+      // NEVER overwrite users.email or Admin role on the shared anchor row!
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          roles: { set: mergedRoles as any },
+        },
+      });
     }
 
     let profile = await this.prisma.technicianProfile.findUnique({
@@ -540,8 +572,10 @@ export class TechniciansService {
         profile = await this.prisma.technicianProfile.create({
           data: {
             userId: user.id,
-            fullName: user.name,
+            fullName: dto.fullName?.trim() || user.name,
             contact: user.phone,
+            email: verifiedEmailToSet,
+            isEmailVerified: Boolean(verifiedEmailToSet),
             wallet: {
               create: {
                 availableBalance: 0.0,
@@ -551,12 +585,28 @@ export class TechniciansService {
         });
       } catch (err: any) {
         if (err?.code === 'P2002') {
-          profile = await this.prisma.technicianProfile.findUnique({
-            where: { userId: user.id },
-          });
-        } else {
-          throw err;
+          throw new ConflictException(
+            'This email address is already registered to another technician account.',
+          );
         }
+        throw err;
+      }
+    } else if (verifiedEmailToSet && !profile.email) {
+      try {
+        profile = await this.prisma.technicianProfile.update({
+          where: { id: profile.id },
+          data: {
+            email: verifiedEmailToSet,
+            isEmailVerified: true,
+          },
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          throw new ConflictException(
+            'This email address is already registered to another technician account.',
+          );
+        }
+        throw err;
       }
     }
 
@@ -564,29 +614,29 @@ export class TechniciansService {
       throw new BadRequestException('Failed to initialize technician profile.');
     }
 
-    const tokens = await this.tokenService.generateTokens(user, deviceInfo);
+    // Issue strictly platform-scoped TECHNICIAN token (cannot access /admin/* or customer routes).
+    const tokens = await this.tokenService.generateTokens(
+      user,
+      deviceInfo,
+      undefined,
+      'TECHNICIAN',
+    );
 
-    // Single-use cleanup for auth challenge binding
     if (dto.challengeId) {
       await this.redis.del(this.challengeKey(dto.challengeId));
     }
 
-    const userRoles =
-      Array.isArray((user as any).roles) && (user as any).roles.length > 0
-        ? (user as any).roles
-        : [user.role];
-
     return {
       user: {
         id: user.id,
-        fullName: user.name,
+        fullName: profile.fullName || user.name,
         phone: user.phone,
-        email: user.email,
-        role: user.role,
-        roles: userRoles,
+        email: profile.email ?? null,
+        role: 'TECHNICIAN',
+        roles: ['TECHNICIAN'],
         isPhoneVerified: smsDelivered,
         isEmailVerified: Boolean(
-          user.email && (emailDelivered || !emailToAttach),
+          profile.email && (emailDelivered || !emailToAttach || profile.isEmailVerified),
         ),
       },
       accessToken: tokens.accessToken,
@@ -757,7 +807,7 @@ export class TechniciansService {
       bankDetails: enrichedBankDetails,
       passbookDocument,
       phone: profile.user?.phone,
-      email: profile.user?.email,
+      email: profile.email ?? null,
       joinedDate: profile.user?.createdAt,
       performance,
       // Flatten performance metrics for backward compatibility with frontend
@@ -1216,8 +1266,8 @@ export class TechniciansService {
         id: updated.user.id,
         fullName: updated.user.name,
         phone: updated.user.phone,
-        email: updated.user.email,
-        role: updated.user.role,
+        email: updated.email ?? null,
+        role: 'TECHNICIAN',
       },
       fullName: updated.fullName,
       currentCity: updated.currentCity,
@@ -1252,35 +1302,36 @@ export class TechniciansService {
       throw new BadRequestException('Please enter a valid email address.');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, name: true, phone: true, email: true, isActive: true },
+    const tech = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { user: { select: { id: true, name: true, phone: true, isActive: true } } },
     });
-    if (!user) {
-      throw new NotFoundException('User account not found.');
+    if (!tech || !tech.user) {
+      throw new NotFoundException('Technician account not found.');
     }
-    if (!user.isActive) {
+    if (!tech.user.isActive) {
       throw new ForbiddenException(
         'Your account has been deactivated. Please contact Mubryx support.',
       );
     }
 
-    if (user.email && user.email.trim().toLowerCase() === normalizedEmail) {
+    if (tech.email && tech.email.trim().toLowerCase() === normalizedEmail) {
       throw new BadRequestException(
         'This is already your current registered email address.',
       );
     }
 
-    const taken = await this.prisma.user.findFirst({
+    // Uniqueness checked strictly inside technician_profiles (isolated from Admin/Customer/B2B).
+    const taken = await this.prisma.technicianProfile.findFirst({
       where: {
         email: { equals: normalizedEmail, mode: 'insensitive' },
-        id: { not: userId },
+        userId: { not: userId },
       },
       select: { id: true },
     });
     if (taken) {
       throw new ConflictException(
-        'This email address is already registered to another account.',
+        'This email address is already registered to another technician account.',
       );
     }
 
@@ -1316,7 +1367,7 @@ export class TechniciansService {
       to: normalizedEmail,
       otp,
       portal: 'TECHNICIAN',
-      recipientName: user.name || 'Partner',
+      recipientName: tech.fullName || tech.user.name || 'Partner',
       contextLabel: 'Email Address Update Verification',
       expiresInSeconds: expiresIn,
     });
@@ -1420,36 +1471,34 @@ export class TechniciansService {
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, phone: true, isActive: true },
+      include: { technicianProfile: true },
     });
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || !user.technicianProfile) {
       throw new ForbiddenException(
-        'Your account is inactive. Please contact Mubryx support.',
+        'Your technician account is inactive. Please contact Mubryx support.',
       );
     }
 
-    let updatedUser: any;
+    // Update ONLY technician_profiles.email — Admin & Customer emails stay untouched!
+    let updatedProfile: any;
     try {
-      updatedUser = await this.prisma.user.update({
-        where: { id: userId },
-        data: { email: state.newEmail },
-        select: { id: true, name: true, phone: true, email: true, role: true },
+      updatedProfile = await this.prisma.technicianProfile.update({
+        where: { userId },
+        data: {
+          email: state.newEmail,
+          isEmailVerified: true,
+        },
       });
     } catch (err: any) {
       if (err?.code === 'P2002') {
         throw new ConflictException(
-          'This email address was just claimed by another account. Please use a different email.',
+          'This email address was just claimed by another technician account. Please use a different email.',
         );
       }
       throw err;
     }
 
-    // Clear all pending login OTPs & auth challenges for this phone so the OLD email
-    // can NEVER receive an OTP on a resend or pending login challenge.
-    const profile = await this.prisma.technicianProfile.findUnique({
-      where: { userId },
-      select: { id: true },
-    });
+    const profile = { id: updatedProfile.id };
 
     await Promise.allSettled([
       this.redis.del(`otp:technician:login:${user.phone}`),
@@ -1464,13 +1513,13 @@ export class TechniciansService {
 
     return {
       message: 'Email address updated successfully.',
-      email: updatedUser.email,
+      email: updatedProfile.email,
       user: {
-        id: updatedUser.id,
-        fullName: updatedUser.name,
-        phone: updatedUser.phone,
-        email: updatedUser.email,
-        role: updatedUser.role,
+        id: user.id,
+        fullName: updatedProfile.fullName || user.name,
+        phone: user.phone,
+        email: updatedProfile.email,
+        role: 'TECHNICIAN',
       },
     };
   }

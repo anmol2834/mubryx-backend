@@ -69,6 +69,8 @@ model User {
 model Session {
   id           String   @id @default(cuid())
   userId       String
+  /// Platform scope: CUSTOMER | TECHNICIAN | ADMIN (null for legacy pre-isolation sessions)
+  platform     String?
   deviceInfo   String?
   ipAddress    String?
   userAgent    String?
@@ -81,6 +83,7 @@ model Session {
   refreshTokens RefreshToken[]
 
   @@index([userId])
+  @@index([userId, platform])
   @@index([isActive])
   @@map("sessions")
 }
@@ -104,10 +107,14 @@ model RefreshToken {
 }
 
 model CustomerProfile {
-  id        String   @id @default(cuid())
-  userId    String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  /// Isolated Customer-platform identity (never shared with Admin or Technician auth)
+  fullName        String?
+  email           String?  @unique
+  isEmailVerified Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -141,6 +148,9 @@ model TechnicianProfile {
   userId                String                 @unique
   fullName              String?
   contact               String?
+  /// Isolated Technician-platform email (never shared with Admin or Customer auth)
+  email                 String?                @unique
+  isEmailVerified       Boolean                @default(false)
   dateOfBirth           String?
   gender                Gender?
   currentCity           String?

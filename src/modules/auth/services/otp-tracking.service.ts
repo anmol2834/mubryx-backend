@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { OtpDeliveryStatus, OtpChallengeStatus } from '../../../generated/prisma/enums';
 import { OtpDispatchResult } from '../providers/otp.provider.interface';
+import { sanitizeProviderErrorMessage } from '../providers/errors';
 
 export interface CreateChallengeDto {
   phone: string;
@@ -134,7 +135,11 @@ export class OtpTrackingService {
               ? OtpDeliveryStatus.SUBMITTED
               : OtpDeliveryStatus.FAILED,
             errorCode: isSuccess ? null : 'DISPATCH_ERROR',
-            errorMessage: isSuccess ? null : item.error || 'Gateway rejected request',
+            errorMessage: isSuccess
+              ? null
+              : sanitizeProviderErrorMessage(
+                  item.error || 'Gateway rejected request',
+                ),
             responsePayload: item.result?.rawResponse
               ? String(item.result.rawResponse).slice(0, 1000)
               : null,

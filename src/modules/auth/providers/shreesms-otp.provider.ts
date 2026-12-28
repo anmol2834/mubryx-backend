@@ -6,6 +6,7 @@ import {
   SmsProviderError,
   SmsTimeoutError,
   SmsUnavailableError,
+  sanitizeProviderErrorMessage,
 } from './errors';
 
 @Injectable()
@@ -17,40 +18,58 @@ export class ShreeSmsOtpProvider implements OtpProvider {
   private readonly baseUrl: string;
 
   constructor(private readonly config: ConfigService) {
-    this.apiKey =
-      this.config.get<string>('SHREESMS_API_KEY') ||
-      'Sxc4Fe2Yn9Bkhw65tFhmWUByd8';
-    this.senderId = this.config.get<string>('SHREESMS_SENDER_ID') || 'MUBRYX';
+    this.apiKey = (this.config.get<string>('SHREESMS_API_KEY') || '').trim();
+    this.senderId =
+      (this.config.get<string>('SHREESMS_SENDER_ID') || 'MUBRYX').trim();
     this.entityId =
-      this.config.get<string>('SHREESMS_ENTITY_ID') || '1701176910804995763';
+      (
+        this.config.get<string>('SHREESMS_ENTITY_ID') || '1701176910804995763'
+      ).trim();
     this.baseUrl =
-      this.config.get<string>('SHREESMS_URL') ||
-      'https://web.shreesms.net/API/SendSMS.aspx';
+      (
+        this.config.get<string>('SHREESMS_URL') ||
+        'https://web.shreesms.net/API/SendSMS.aspx'
+      ).trim();
 
     if (!this.apiKey) {
-      this.logger.error(
+      this.logger.warn(
         'SHREESMS_API_KEY is not defined in the environment variables.',
       );
     }
   }
 
-  async sendOtp(phone: string, otp: string, template?: string): Promise<OtpDispatchResult> {
+  isConfigured(): boolean {
+    return Boolean(this.apiKey && this.senderId && this.baseUrl);
+  }
+
+  async sendOtp(
+    phone: string,
+    otp: string,
+    template?: string,
+  ): Promise<OtpDispatchResult> {
     if (!this.apiKey) {
       throw new SmsConfigurationError(
         'SMS Provider configuration error: ShreeSMS API Key missing',
       );
     }
 
+    const lowerTemplate = (template || '').toLowerCase();
     const isTechnician =
-      template &&
-      (template.toLowerCase().includes('engineer') ||
-        template.toLowerCase().includes('technician'));
+      lowerTemplate.includes('engineer') ||
+      lowerTemplate.includes('technician') ||
+      lowerTemplate.includes('d2c');
+    const isB2b = lowerTemplate.includes('b2b');
+    const isAdmin = lowerTemplate.includes('admin');
 
     // DLT Template ID must be a numeric string registered with telecom operators (e.g. 1707176943243218249).
     const configuredTemplateId =
       (isTechnician
         ? this.config.get<string>('SHREESMS_TEMPLATE_ID_TECHNICIAN')
-        : null) ||
+        : isB2b
+          ? this.config.get<string>('SHREESMS_TEMPLATE_ID_B2B')
+          : isAdmin
+            ? this.config.get<string>('SHREESMS_TEMPLATE_ID_ADMIN')
+            : null) ||
       this.config.get<string>('SHREESMS_TEMPLATE_ID') ||
       '1707176943243218249';
     const templateId =
@@ -62,7 +81,12 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const templateText =
       (isTechnician
         ? this.config.get<string>('SHREESMS_MSG_TEXT_TECHNICIAN')
-        : this.config.get<string>('SHREESMS_MSG_TEXT')) || defaultDltTemplate;
+        : isB2b
+          ? this.config.get<string>('SHREESMS_MSG_TEXT_B2B')
+          : isAdmin
+            ? this.config.get<string>('SHREESMS_MSG_TEXT_ADMIN')
+            : this.config.get<string>('SHREESMS_MSG_TEXT')) ||
+      defaultDltTemplate;
 
     const finalMsg = templateText
       .replace('{{otp}}', otp)
@@ -76,10 +100,10 @@ export class ShreeSmsOtpProvider implements OtpProvider {
     const smsType = this.config.get<string>('SHREESMS_TYPE') || '1';
 
     // Pass both EntityID/TemplateID and PEID/DLT_TE_ID for universal TRAI DLT compliance across all telecom circles
-    const url = `${this.baseUrl}?APIkey=${this.apiKey}&SenderID=${this.senderId}&SMSType=${smsType}&Mobile=${targetMobile}&MsgText=${msgText}&EntityID=${this.entityId}&TemplateID=${templateId}&PEID=${this.entityId}&DLT_TE_ID=${templateId}`;
+    const url = `${this.baseUrl}?APIkey=${encodeURIComponent(this.apiKey)}&SenderID=${encodeURIComponent(this.senderId)}&SMSType=${encodeURIComponent(smsType)}&Mobile=${encodeURIComponent(targetMobile)}&MsgText=${msgText}&EntityID=${encodeURIComponent(this.entityId)}&TemplateID=${encodeURIComponent(templateId)}&PEID=${encodeURIComponent(this.entityId)}&DLT_TE_ID=${encodeURIComponent(templateId)}`;
 
     this.logger.log(
-      `Dispatching ShreeSMS API request for phone +${targetMobile} (TemplateID: ${templateId})...`,
+      `Dispatching ShreeSMS API request for phone ****${cleanDigits.slice(-4)} (TemplateID: ${templateId})...`,
     );
 
     let response: Response;
@@ -103,7 +127,7 @@ export class ShreeSmsOtpProvider implements OtpProvider {
         );
       }
       throw new SmsUnavailableError(
-        `Network error communicating with ShreeSMS: ${errMessage}`,
+        `Network error communicating with ShreeSMS: ${sanitizeProviderErrorMessage(errMessage)}`,
       );
     }
 
@@ -119,12 +143,17 @@ export class ShreeSmsOtpProvider implements OtpProvider {
       !isOk ||
       cleanText.toLowerCase().includes('error')
     ) {
-      this.logger.error(`ShreeSMS Error Response: ${responseText}`);
-      throw new SmsProviderError(`ShreeSMS rejected request: ${cleanText}`);
+      const safeError = sanitizeProviderErrorMessage(cleanText);
+      this.logger.error(
+        `ShreeSMS rejected request (HTTP ${response.status}): ${safeError}`,
+      );
+      throw new SmsProviderError(
+        `ShreeSMS rejected request (HTTP ${response.status}): ${safeError}`,
+      );
     }
 
     this.logger.log(
-      `Successfully queued OTP via ShreeSMS for phone: ${phone} (MsgID: ${messageId || 'N/A'}, Response: ${cleanText})`,
+      `Successfully queued OTP via ShreeSMS for phone ****${cleanDigits.slice(-4)} (MsgID: ${messageId || 'N/A'})`,
     );
 
     return {

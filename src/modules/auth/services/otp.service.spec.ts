@@ -305,5 +305,71 @@ describe('OtpService', () => {
         [expect.objectContaining({ provider: 'SHREESMS' })],
       );
     });
+
+    it('routes textSmsOnly through TextSmsFailoverService (SHREESMS -> MSG91) and records all attempts', async () => {
+      const failover = {
+        sendTextSms: jest.fn().mockResolvedValue({
+          ok: true,
+          status: 'ACCEPTED',
+          usedProvider: 'MSG91',
+          result: { provider: 'MSG91', providerRef: 'm91-1', status: 'ACCEPTED' },
+          attempts: [
+            { provider: 'SHREESMS', error: "Gateway HTML error: Login failed for user 'sa'." },
+            {
+              provider: 'MSG91',
+              result: { provider: 'MSG91', providerRef: 'm91-1', status: 'ACCEPTED' },
+            },
+          ],
+        }),
+      } as any;
+
+      const mod = await Test.createTestingModule({
+        providers: [
+          OtpService,
+          { provide: RedisService, useValue: redisService },
+          { provide: ConfigService, useValue: configService },
+          { provide: OTP_PROVIDER, useValue: otpProvider },
+          { provide: ShreeSmsOtpProvider, useValue: shreeSmsProvider },
+          { provide: TemplateResolver, useValue: templateResolver },
+          { provide: OtpTrackingService, useValue: trackingService },
+          { provide: (await import('./text-sms-failover.service')).TextSmsFailoverService, useValue: failover },
+        ],
+      }).compile();
+
+      const svc = mod.get<OtpService>(OtpService);
+      redisService.setNx.mockResolvedValue(true);
+      const emailService = {
+        sendOtpEmail: jest.fn().mockResolvedValue({ status: 'ACCEPTED', provider: 'SMTP', messageId: 'e1' }),
+      } as any;
+
+      const dualRes = await svc.requestDualChannelOtp({
+        phone: '8733942557',
+        email: 'cust@mubryx.com',
+        actor: 'CUSTOMER',
+        purpose: 'LOGIN',
+        emailPortal: 'CUSTOMER',
+        emailService,
+        textSmsOnly: true,
+      });
+
+      expect(dualRes.deliveryChannels).toEqual({ sms: true, email: true });
+      expect(failover.sendTextSms).toHaveBeenCalledWith(
+        expect.objectContaining({ phone: '8733942557', actor: 'CUSTOMER', challengeId: 'test-challenge-123' }),
+      );
+      expect(trackingService.recordDispatches).toHaveBeenCalledWith(
+        'test-challenge-123',
+        expect.arrayContaining([
+          expect.objectContaining({ provider: 'SHREESMS' }),
+          expect.objectContaining({ provider: 'MSG91' }),
+        ]),
+      );
+
+      // Also verify D2C requestOtp routes through TextSmsFailoverService
+      failover.sendTextSms.mockClear();
+      await svc.requestOtp('8733942557', 'D2C', 'LOGIN');
+      expect(failover.sendTextSms).toHaveBeenCalledWith(
+        expect.objectContaining({ phone: '8733942557', actor: 'D2C' }),
+      );
+    });
   });
 });

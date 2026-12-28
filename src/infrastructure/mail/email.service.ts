@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 
-export type OtpEmailPortal = 'B2B' | 'ADMIN' | 'TECHNICIAN';
+export type OtpEmailPortal = 'B2B' | 'ADMIN' | 'TECHNICIAN' | 'CUSTOMER';
 
 export interface SendOtpEmailParams {
   to: string;
@@ -273,10 +273,16 @@ export class EmailService implements OnModuleDestroy {
         ? 'Mubryx Admin Operations'
         : params.portal === 'TECHNICIAN'
           ? 'Mubryx Technician Partner'
-          : 'Mubryx Business Portal';
+          : params.portal === 'CUSTOMER'
+            ? 'Mubryx'
+            : 'Mubryx Business Portal';
     const recipientName = (
       params.recipientName ||
-      (params.portal === 'TECHNICIAN' ? 'Partner' : 'Team Member')
+      (params.portal === 'TECHNICIAN'
+        ? 'Partner'
+        : params.portal === 'CUSTOMER'
+          ? 'Customer'
+          : 'Team Member')
     ).trim();
     const contextLabel = (
       params.contextLabel ||
@@ -284,7 +290,9 @@ export class EmailService implements OnModuleDestroy {
         ? 'Super Admin & Operations Console'
         : params.portal === 'TECHNICIAN'
           ? 'Mubryx Technician App'
-          : 'Authorized Business Workspace')
+          : params.portal === 'CUSTOMER'
+            ? 'Mubryx Website & App'
+            : 'Authorized Business Workspace')
     ).trim();
 
     const safeName = escapeHtml(recipientName);

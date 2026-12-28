@@ -2,12 +2,20 @@ import {
   Controller,
   Get,
   Patch,
+  Post,
   Body,
+  HttpCode,
+  HttpStatus,
   UseGuards,
   Request,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import {
+  RequestCustomerEmailChangeOtpDto,
+  UpdateCustomerProfileDto,
+  VerifyCustomerEmailChangeOtpDto,
+} from './dto/users.dto';
 
 @Controller('users')
 export class UsersController {
@@ -16,7 +24,6 @@ export class UsersController {
   @UseGuards(JwtAuthGuard)
   @Get('me')
   async getMe(@Request() req: any) {
-    // req.user is populated by JwtStrategy
     const userId = req.user.userId;
     return this.usersService.findById(userId);
   }
@@ -25,9 +32,31 @@ export class UsersController {
   @Patch('me')
   async updateMe(
     @Request() req: any,
-    @Body() body: { fullName?: string; email?: string; avatar?: string },
+    @Body() dto: UpdateCustomerProfileDto,
   ) {
     const userId = req.user.userId;
-    return this.usersService.updateProfile(userId, body);
+    return this.usersService.updateProfile(userId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('me/email/request-otp')
+  @HttpCode(HttpStatus.OK)
+  async requestEmailChangeOtp(
+    @Request() req: any,
+    @Body() dto: RequestCustomerEmailChangeOtpDto,
+  ) {
+    const userId = req.user.userId;
+    return this.usersService.requestEmailChangeOtp(userId, dto.newEmail);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('me/email/verify')
+  @HttpCode(HttpStatus.OK)
+  async verifyEmailChangeOtp(
+    @Request() req: any,
+    @Body() dto: VerifyCustomerEmailChangeOtpDto,
+  ) {
+    const userId = req.user.userId;
+    return this.usersService.verifyEmailChangeOtp(userId, dto.code);
   }
 }

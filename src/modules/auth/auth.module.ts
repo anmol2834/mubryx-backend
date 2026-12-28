@@ -7,6 +7,7 @@ import { DlrController } from './controllers/dlr.controller';
 import { AuthService } from './auth.service';
 import { OtpService } from './services/otp.service';
 import { OtpTrackingService } from './services/otp-tracking.service';
+import { TextSmsFailoverService } from './services/text-sms-failover.service';
 import { TokenService } from './services/token.service';
 import { TemplateResolver } from './services/template.resolver';
 import { OTP_PROVIDER } from './providers/otp.provider.interface';
@@ -44,6 +45,7 @@ import { ReviewAccountService } from './services/review-account.service';
     ShreeSmsOtpProvider,
     FailoverOtpProvider,
     DevelopmentOtpProvider,
+    TextSmsFailoverService,
     {
       provide: OTP_PROVIDER,
       useFactory: (
@@ -84,6 +86,8 @@ import { ReviewAccountService } from './services/review-account.service';
     TokenService,
     TemplateResolver,
     ShreeSmsOtpProvider,
+    Msg91OtpProvider,
+    TextSmsFailoverService,
     ReviewAccountService,
     OTP_PROVIDER,
   ],
