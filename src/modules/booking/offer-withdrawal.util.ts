@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { RealtimeService } from '../../realtime/services/realtime.service';
+import type { RedisService } from '../../infrastructure/redis/redis.service';
+import { bumpNearbyVersion } from './nearby-cache.util';
 
 const logger = new Logger('OfferWithdrawal');
 
@@ -40,6 +42,7 @@ export async function withdrawDispatchOffers(
    * is closed and the socket event can't arrive.
    */
   notifier?: OfferWithdrawalNotifier,
+  redis?: RedisService,
 ): Promise<void> {
   const { bookingId, bookingItemId, exceptTechnicianProfileId, reason } = params;
   try {
@@ -71,6 +74,9 @@ export async function withdrawDispatchOffers(
       const rooms = [`technician:${userId}`, `technician:${d.technicianId}`];
       realtime.emitToRooms(rooms, 'booking:no-longer-available', payload);
       realtime.emitToRooms(rooms, 'booking:removed', payload);
+      if (redis) {
+        void bumpNearbyVersion(redis, d.technicianId);
+      }
 
       if (notifier) {
         void notifier

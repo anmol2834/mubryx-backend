@@ -35,6 +35,7 @@ import {
   B2B_WARRANTY_DAYS,
   COMPLETED_WARRANTY_STATUSES,
   NEW_FAULT_RESOLUTION,
+  REOPEN_ELIGIBLE_INVOICE_STATUSES,
   TERMINAL_WORK_ORDER_STATUSES,
   computeWarrantyExpiresAt,
   computeWarrantyMeta,
@@ -218,6 +219,7 @@ type CoreRow = Prisma.B2bWorkOrderGetPayload<{
 export function toWorkOrderCore(
   w: CoreRow,
   activeReopen?: ActiveReopenRef | null,
+  rootInvoiceIssued = false,
 ) {
   return {
     id: w.id,
@@ -254,7 +256,7 @@ export function toWorkOrderCore(
     verifiedAt: w.verifiedAt?.toISOString() ?? null,
     resolution: w.resolution ?? null,
     isWarrantyReopen: w.isWarrantyReopen,
-    warranty: computeWarrantyMeta(w, activeReopen),
+    warranty: computeWarrantyMeta({ ...w, rootInvoiceIssued }, activeReopen),
     holdReasonSummary:
       w.status === 'ON_HOLD'
         ? (w.holdReason ?? undefined)
@@ -277,6 +279,7 @@ export function toWorkOrderCore(
 /** The slice of a Fastify request (with @fastify/multipart) that uploads use. */
 export interface MultipartPart {
   filename?: string;
+  mimetype?: string;
   file?: { truncated?: boolean };
   toBuffer(): Promise<Buffer>;
 }
@@ -626,13 +629,19 @@ export class B2bWorkOrderService {
       after ? Promise.resolve(null) : this.prisma.b2bWorkOrder.count({ where }),
     ]);
     const page = rows.slice(0, limit);
-    const activeReopens = await this.activeReopensByRoot(page);
+    const [activeReopens, issuedRoots] = await Promise.all([
+      this.activeReopensByRoot(page),
+      this.issuedInvoiceRoots(page),
+    ]);
     const last = page[page.length - 1];
     return {
-      items: page.map((w) => ({
-        ...toWorkOrderCore(w, activeReopens.get(resolveWarrantyRootId(w))),
-        canCancel: this.canCancel(actor, w),
-      })),
+      items: page.map((w) => {
+        const rootId = resolveWarrantyRootId(w);
+        return {
+          ...toWorkOrderCore(w, activeReopens.get(rootId), issuedRoots.has(rootId)),
+          canCancel: this.canCancel(actor, w),
+        };
+      }),
       nextCursor:
         rows.length > limit && last
           ? encodeKeyset(last.createdAt, last.id)
@@ -688,6 +697,35 @@ export class B2bWorkOrderService {
       }
     }
     return map;
+  }
+
+  private async issuedInvoiceRoots(
+    rows: ReadonlyArray<{
+      id: string;
+      status: string;
+      warrantyRootId: string | null;
+    }>,
+  ): Promise<Set<string>> {
+    const rootIds = Array.from(
+      new Set(
+        rows
+          .filter((r) =>
+            (COMPLETED_WARRANTY_STATUSES as readonly string[]).includes(
+              r.status,
+            ),
+          )
+          .map((r) => resolveWarrantyRootId(r)),
+      ),
+    );
+    if (!rootIds.length) return new Set();
+    const issued = await this.prisma.b2bInvoice.findMany({
+      where: {
+        workOrderId: { in: rootIds },
+        status: { in: [...REOPEN_ELIGIBLE_INVOICE_STATUSES] },
+      },
+      select: { workOrderId: true },
+    });
+    return new Set(issued.map((inv) => inv.workOrderId));
   }
 
   /** Status counters for the dashboard (same visibility as the list). */
@@ -777,11 +815,12 @@ export class B2bWorkOrderService {
     });
     if (!w) throw new NotFoundException('Service request not found.');
     const rootId = resolveWarrantyRootId(w);
-    const [attachments, job, activeReopens, parentRef, previousVisitCount] =
+    const [attachments, job, activeReopens, issuedRoots, parentRef, previousVisitCount] =
       await Promise.all([
         this.media.urlsFor(w.attachments),
         this.jobs.view(w.id, { audience: 'BUSINESS' }),
         this.activeReopensByRoot([w]),
+        this.issuedInvoiceRoots([w]),
         w.reopenedFromId
           ? this.prisma.b2bWorkOrder.findUnique({
               where: { id: w.reopenedFromId },
@@ -807,7 +846,7 @@ export class B2bWorkOrderService {
         createdAt: e.createdAt.toISOString(),
       }));
     return {
-      ...toWorkOrderCore(w, activeReopens.get(rootId)),
+      ...toWorkOrderCore(w, activeReopens.get(rootId), issuedRoots.has(rootId)),
       reopenedFromRequestNumber: parentRef?.requestNumber ?? null,
       previousVisitCount,
       transferHistory,
@@ -1020,6 +1059,21 @@ export class B2bWorkOrderService {
           throw new UnprocessableEntityException({
             message: `The ${B2B_WARRANTY_DAYS}-day free warranty window has expired for this request. Please book a new service request.`,
             errorCode: 'WARRANTY_EXPIRED',
+          });
+        }
+
+        const issuedInvoice = await tx.b2bInvoice.findFirst({
+          where: {
+            workOrderId: rootId,
+            status: { in: [...REOPEN_ELIGIBLE_INVOICE_STATUSES] },
+          },
+          select: { id: true, status: true },
+        });
+        if (!issuedInvoice) {
+          throw new ConflictException({
+            message:
+              'Reopen will be available once Mubryx Billing issues the final invoice for this service.',
+            errorCode: 'REOPEN_BILL_NOT_ISSUED',
           });
         }
 

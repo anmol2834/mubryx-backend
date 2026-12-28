@@ -70,6 +70,11 @@ export class AuditLogService {
       'authorization',
       'cookie',
       'privateKey',
+      'accountNumber',
+      'confirmAccountNumber',
+      'ifsc',
+      'upiId',
+      'accountHolder',
     ];
 
     for (const key of Object.keys(clone)) {

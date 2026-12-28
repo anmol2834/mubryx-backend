@@ -60,6 +60,7 @@ export class AssignmentService {
       include: {
         user: true,
         skills: { select: { id: true, slug: true } },
+        experiences: true,
       },
     });
 
@@ -67,10 +68,18 @@ export class AssignmentService {
       throw new NotFoundException('Technician profile not found');
     }
 
-    // Mode gate: dedicated job-based engineers cannot claim retail work by ID
-    // (covers stale offers, deep links and the self-healing path below).
-    if ((technician as any).workforceMode === 'JOB_BASED') {
-      throw new NotFoundException('Dispatch offer not found for this service');
+    // Eligibility gate: approved, active, and ONLINE technicians (both TASK_BASED
+    // and online JOB_BASED) may claim nearby retail task-based bookings.
+    if (
+      String(technician.onboardingStatus) !== 'APPROVED' ||
+      !technician.user?.isActive
+    ) {
+      throw new ForbiddenException('Your technician account is not active for bookings.');
+    }
+    if (technician.isOnline !== true) {
+      throw new ConflictException(
+        'Please go online to accept task-based service requests.',
+      );
     }
 
     // Resolve dispatch offer: either by bookingItemId or bookingId
@@ -99,13 +108,23 @@ export class AssignmentService {
     }
 
     if (!dispatch) {
-      // Fallback: search by bookingId for this technician with OFFERED or any status
-      dispatch = await this.prisma.bookingDispatch.findFirst({
-        where: {
-          bookingId: targetId,
-          technicianId: technician.id,
-        },
-      });
+      // Fallback: prefer an active offer for this booking before falling back to any row.
+      dispatch =
+        (await this.prisma.bookingDispatch.findFirst({
+          where: {
+            bookingId: targetId,
+            technicianId: technician.id,
+            status: { in: ACCEPTABLE_DISPATCH_STATES as any },
+          },
+          orderBy: { createdAt: 'desc' },
+        })) ??
+        (await this.prisma.bookingDispatch.findFirst({
+          where: {
+            bookingId: targetId,
+            technicianId: technician.id,
+          },
+          orderBy: { createdAt: 'desc' },
+        }));
     }
 
     if (!dispatch) {
@@ -122,6 +141,7 @@ export class AssignmentService {
           service: {
             select: {
               categoryId: true,
+              subCategory: { select: { slug: true } },
               Category: { select: { id: true, slug: true, parentId: true } },
             },
           },
@@ -147,6 +167,16 @@ export class AssignmentService {
           );
           throw new ForbiddenException(
             'This service category is not in your selected skills.',
+          );
+        }
+
+        const isVrvOpen =
+          (openItem.service as any)?.subCategory?.slug === 'vrv-ac' ||
+          openItem.serviceTitleSnapshot?.toLowerCase().includes('vrv') ||
+          openItem.serviceTitleSnapshot?.toLowerCase().includes('vrf');
+        if (isVrvOpen && !this.hasVrvCapability(technician)) {
+          throw new ForbiddenException(
+            'This commercial VRV/VRF request requires specialized capability.',
           );
         }
 
@@ -229,16 +259,19 @@ export class AssignmentService {
         `This offer is no longer valid (status: ${dispatch.status})`,
       );
     }
-    if (dispatch.status === 'REJECTED' || dispatch.status === 'EXPIRED') {
-      // A passed-on or lapsed offer stays acceptable only from nearby.
-      const openItem = await this.prisma.bookingItem.findUnique({
+    // Always enforce current 25 km proximity on accept (prevents a technician who
+    // received an offer in Ahmedabad and moved to Surat from accepting it).
+    {
+      const openItemLoc = await this.prisma.bookingItem.findUnique({
         where: { id: dispatch.bookingItemId },
         select: {
           booking: { select: { serviceLatitude: true, serviceLongitude: true } },
         },
       });
-      if (!this.isWithinRadiusNow(technician, openItem?.booking, dispatch.distanceKm)) {
-        throw new ConflictException('This service request is no longer nearby');
+      if (!this.isWithinRadiusNow(technician, openItemLoc?.booking, dispatch.distanceKm)) {
+        throw new ConflictException(
+          'This service request is outside your 25 km service radius.',
+        );
       }
     }
 
@@ -265,6 +298,7 @@ export class AssignmentService {
               service: {
                 select: {
                   categoryId: true,
+                  subCategory: { select: { slug: true } },
                   Category: { select: { id: true, slug: true, parentId: true } },
                 },
               },
@@ -297,6 +331,16 @@ export class AssignmentService {
           ) {
             throw new ForbiddenException(
               'This service category is not in your selected skills.',
+            );
+          }
+
+          const isVrvItem =
+            (item as any).service?.subCategory?.slug === 'vrv-ac' ||
+            item.serviceTitleSnapshot?.toLowerCase().includes('vrv') ||
+            item.serviceTitleSnapshot?.toLowerCase().includes('vrf');
+          if (isVrvItem && !this.hasVrvCapability(technician)) {
+            throw new ForbiddenException(
+              'This commercial VRV/VRF request requires specialized capability.',
             );
           }
 
@@ -346,7 +390,7 @@ export class AssignmentService {
             where: {
               bookingItemId,
               id: { not: dispatch!.id },
-              status: { in: ['OFFERED', 'VIEWED', 'REJECTED'] },
+              status: { in: ['OFFERED', 'VIEWED', 'REJECTED', 'EXPIRED'] },
             },
             data: {
               status: 'SUPERSEDED',
@@ -448,6 +492,8 @@ export class AssignmentService {
     );
 
     // Withdraw competing offers once per socket (deduplicated across technician rooms)
+    // and bump Nearby Leads cache versions for winner & competitors.
+    void bumpNearbyVersion(this.redis, technician.id);
     void withdrawDispatchOffers(
       this.prisma,
       this.realtimeService,
@@ -458,6 +504,7 @@ export class AssignmentService {
         reason: 'ASSIGNED_TO_OTHER',
       },
       this.notificationsService,
+      this.redis,
     );
 
     let signedPhoto = technician.profilePhoto || null;
@@ -549,6 +596,8 @@ export class AssignmentService {
       this.redis.del(`booking:customer:${updatedBooking.customerId}:detail:${bookingId}`).catch(() => {});
       this.redis.del(`booking:tech-detail:${bookingId}`).catch(() => {});
       this.redis.del(`technician:p0:${technician.user.id}`).catch(() => {});
+      this.redis.del(`technician:profile:${technician.user.id}`).catch(() => {});
+      this.redis.del(`tech:profile:${technician.user.id}`).catch(() => {});
 
       const techName = technician.user.name || 'A technician';
       this.notificationsService
@@ -681,29 +730,61 @@ export class AssignmentService {
     };
   }
 
+  private hasVrvCapability(tech: any): boolean {
+    const capabilities = Array.isArray(tech?.capabilities) ? tech.capabilities : [];
+    return Boolean(
+      capabilities.includes('VRV_AC') ||
+      capabilities.includes('COMMERCIAL_AC') ||
+      capabilities.includes('VRF_SYSTEMS') ||
+      tech?.bio?.toLowerCase().includes('vrv') ||
+      tech?.bio?.toLowerCase().includes('vrf') ||
+      tech?.experiences?.some((e: any) =>
+        e.role?.toLowerCase().includes('vrv') ||
+        e.role?.toLowerCase().includes('commercial') ||
+        e.responsibilities?.toLowerCase().includes('vrv'),
+      ),
+    );
+  }
+
   /**
-   * Is the technician inside the dispatch radius of the booking right now?
-   * Uses a fresh GPS fix when there is one, else the distance recorded when
-   * the offer was made.
+   * Is the technician inside the 25 km dispatch radius of the booking right now?
+   * Strictly refuses acceptance if valid current coordinates show >25 km (even
+   * if GPS fix is older than the freshness threshold).
    */
   private isWithinRadiusNow(
     technician: any,
     booking: { serviceLatitude: number | null; serviceLongitude: number | null } | null | undefined,
     offeredDistanceKm: number | null | undefined,
   ): boolean {
-    const lastFix = technician?.lastLocationUpdatedAt ? new Date(technician.lastLocationUpdatedAt).getTime() : 0;
-    const fresh = lastFix >= Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000;
-    const coords = [booking?.serviceLatitude, booking?.serviceLongitude, technician?.latitude, technician?.longitude];
-    if (fresh && coords.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    const coordsValid =
+      typeof booking?.serviceLatitude === 'number' &&
+      typeof booking?.serviceLongitude === 'number' &&
+      typeof technician?.latitude === 'number' &&
+      typeof technician?.longitude === 'number' &&
+      Number.isFinite(booking.serviceLatitude) &&
+      Number.isFinite(booking.serviceLongitude) &&
+      Number.isFinite(technician.latitude) &&
+      Number.isFinite(technician.longitude) &&
+      !(technician.latitude === 0 && technician.longitude === 0);
+
+    if (coordsValid) {
       const km = calculateHaversineDistanceKm(
         booking!.serviceLatitude as number,
         booking!.serviceLongitude as number,
         technician.latitude,
         technician.longitude,
       );
-      return km <= TECHNICIAN_DISPATCH_RADIUS_KM;
+      if (!Number.isFinite(km) || km > TECHNICIAN_DISPATCH_RADIUS_KM) {
+        return false;
+      }
+      const lastFix = technician?.lastLocationUpdatedAt
+        ? new Date(technician.lastLocationUpdatedAt).getTime()
+        : 0;
+      const fresh = lastFix >= Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000;
+      if (fresh) return true;
+      return typeof offeredDistanceKm === 'number' && offeredDistanceKm <= TECHNICIAN_DISPATCH_RADIUS_KM;
     }
-    return typeof offeredDistanceKm === 'number' && offeredDistanceKm <= TECHNICIAN_DISPATCH_RADIUS_KM;
+    return false;
   }
 
   private resolveApplianceCategory(item: any): ApplianceCategory | null {
@@ -812,8 +893,9 @@ export class AssignmentService {
         where: {
           bookingId: targetId,
           technicianId: technician.id,
-          status: 'OFFERED',
+          status: { in: ['OFFERED', 'VIEWED'] },
         },
+        orderBy: { createdAt: 'desc' },
       });
     }
 
@@ -863,7 +945,7 @@ export class AssignmentService {
     const activeOffersCount = await this.prisma.bookingDispatch.count({
       where: {
         bookingItemId: dispatch.bookingItemId,
-        status: 'OFFERED',
+        status: { in: ['OFFERED', 'VIEWED'] },
         expiresAt: { gt: new Date() },
       },
     });

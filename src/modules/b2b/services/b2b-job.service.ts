@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -53,6 +54,7 @@ import { JOB_PHOTO_KINDS } from '../dto/b2b-job.dto';
 import {
   B2B_WARRANTY_DAYS,
   NEW_FAULT_RESOLUTION,
+  REOPEN_ELIGIBLE_INVOICE_STATUSES,
   computeWarrantyExpiresAt,
   computeWarrantyMeta,
   resolveWarrantyRootId,
@@ -496,8 +498,14 @@ export class B2bJobService {
     return {
       status: 'PENDING_ASSIGNMENT',
       assignedTechnicianId: null,
-      categorySlug: { in: tech.skillSlugs },
-      OR: or,
+      AND: [
+        {
+          OR: tech.skillSlugs.map((slug) => ({
+            categorySlug: { equals: slug, mode: 'insensitive' as const },
+          })),
+        },
+        { OR: or },
+      ],
       organization: { status: 'ACTIVE' },
       branch: { isActive: true, status: 'APPROVED' },
     };
@@ -798,6 +806,7 @@ export class B2bJobService {
         id: true,
         organizationId: true,
         branchId: true,
+        branchPinCode: true,
         serviceId: true,
         categorySlug: true,
         status: true,
@@ -881,11 +890,40 @@ export class B2bJobService {
           organizationId: wo.organizationId,
           technicianId: tech.id,
           status: 'ACTIVE',
+          coveredPinCodes: { has: wo.branchPinCode },
+          organization: { status: 'ACTIVE' },
         },
         select: { id: true },
       });
       if (!liveAssignment) {
         throw new NotFoundException('Job not found.');
+      }
+      const liveBranch = await tx.b2bBranch.findUnique({
+        where: { id: wo.branchId },
+        select: { isActive: true, status: true },
+      });
+      if (!liveBranch?.isActive || liveBranch.status !== 'APPROVED') {
+        throw new ConflictException('This branch is no longer active for service requests.');
+      }
+      if (wo.categorySlug) {
+        const liveSkillSlugs = new Set(
+          (liveTech.skills ?? []).map((s: any) => String(s.slug ?? '').trim().toLowerCase()),
+        );
+        const directIds = (liveTech.skills ?? []).map((s: any) => s.id);
+        if (directIds.length > 0 && tx.category?.findMany) {
+          const children = await tx.category.findMany({
+            where: { parentId: { in: directIds } },
+            select: { slug: true },
+          });
+          for (const c of children) {
+            if (c.slug) liveSkillSlugs.add(String(c.slug).trim().toLowerCase());
+          }
+        }
+        if (!liveSkillSlugs.has(String(wo.categorySlug).trim().toLowerCase())) {
+          throw new ForbiddenException(
+            'This service category is not in your active skills.',
+          );
+        }
       }
       const upd = await tx.b2bWorkOrder.updateMany({
         where: {
@@ -2572,7 +2610,7 @@ export class B2bJobService {
     const mine = Boolean(
       opts.technicianId && w.assignedTechnicianId === opts.technicianId,
     );
-    const [requestPhotos, jobPhotos, checklist, otherEligiblePool, parentRef, previousVisitCount, transferEvents, activeReopen] =
+    const [requestPhotos, jobPhotos, checklist, otherEligiblePool, parentRef, previousVisitCount, transferEvents, activeReopen, rootIssuedInvoice] =
       await Promise.all([
         // The business and admins already get these on the request itself.
         audience === 'TECHNICIAN'
@@ -2628,8 +2666,20 @@ export class B2bJobService {
               select: { id: true, requestNumber: true, status: true },
             })
           : Promise.resolve(null),
+        ['VERIFIED', 'CLOSED'].includes(w.status)
+          ? this.prisma.b2bInvoice.findFirst({
+              where: {
+                workOrderId: resolveWarrantyRootId(w),
+                status: { in: [...REOPEN_ELIGIBLE_INVOICE_STATUSES] },
+              },
+              select: { status: true },
+            })
+          : Promise.resolve(null),
       ]);
-    const warrantyMeta = computeWarrantyMeta(w, activeReopen);
+    const warrantyMeta = computeWarrantyMeta(
+      { ...w, rootInvoiceIssued: Boolean(rootIssuedInvoice) },
+      activeReopen,
+    );
     const otherEligibleOrgTechCount = otherEligiblePool.length;
     const canMarkUnavailable =
       audience === 'TECHNICIAN' &&
@@ -2997,6 +3047,7 @@ export class B2bJobService {
         id: true,
         organizationId: true,
         branchId: true,
+        branchPinCode: true,
         serviceId: true,
         categorySlug: true,
         assignedTechnicianId: true,
@@ -3070,6 +3121,7 @@ export class B2bJobService {
         id: true,
         organizationId: true,
         branchId: true,
+        branchPinCode: true,
         serviceId: true,
         categorySlug: true,
         status: true,

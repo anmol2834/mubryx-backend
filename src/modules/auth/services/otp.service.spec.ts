@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { OtpService } from './otp.service';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { OTP_PROVIDER } from '../providers/otp.provider.interface';
+import { ShreeSmsOtpProvider } from '../providers/shreesms-otp.provider';
 import { TemplateResolver } from './template.resolver';
 import { OtpTrackingService } from './otp-tracking.service';
 import * as crypto from 'crypto';
@@ -12,6 +13,7 @@ describe('OtpService', () => {
   let service: OtpService;
   let redisService: any;
   let otpProvider: any;
+  let shreeSmsProvider: any;
   let templateResolver: any;
   let configService: any;
   let trackingService: any;
@@ -24,6 +26,7 @@ describe('OtpService', () => {
       del: jest.fn(),
       ttl: jest.fn(),
       incr: jest.fn(),
+      expire: jest.fn().mockResolvedValue(undefined),
       getClient: jest.fn().mockReturnValue({
         set: jest.fn(),
         expire: jest.fn(),
@@ -33,6 +36,14 @@ describe('OtpService', () => {
     otpProvider = {
       sendOtp: jest.fn(),
       sendOtpWithChallenge: jest.fn(),
+    };
+
+    shreeSmsProvider = {
+      sendOtp: jest.fn().mockResolvedValue({
+        provider: 'SHREESMS',
+        providerRef: 'shree-123',
+        status: 'ACCEPTED',
+      }),
     };
 
     templateResolver = {
@@ -66,6 +77,7 @@ describe('OtpService', () => {
         { provide: RedisService, useValue: redisService },
         { provide: ConfigService, useValue: configService },
         { provide: OTP_PROVIDER, useValue: otpProvider },
+        { provide: ShreeSmsOtpProvider, useValue: shreeSmsProvider },
         { provide: TemplateResolver, useValue: templateResolver },
         { provide: OtpTrackingService, useValue: trackingService },
       ],
@@ -170,6 +182,128 @@ describe('OtpService', () => {
       ).rejects.toThrow(HttpException);
 
       expect(redisService.del).toHaveBeenCalled();
+    });
+
+    it('should reject replayed OTP when atomic Lua consume returns 0', async () => {
+      const code = '123456';
+      const phone = '9999999999';
+      const hashed = crypto
+        .createHmac('sha256', 'test_secret')
+        .update(`${code}:${phone}:technician:login`)
+        .digest('hex');
+
+      redisService.get.mockImplementation(async (key: string) => {
+        if (key.includes('attempts')) return '0';
+        if (key.includes('otp:technician:login')) return hashed;
+        return null;
+      });
+      redisService.getClient.mockReturnValue({
+        eval: jest.fn().mockResolvedValue(0),
+      });
+
+      await expect(
+        service.verifyOtp(phone, code, 'TECHNICIAN', 'LOGIN'),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('requestDualChannelOtp', () => {
+    it('dispatches the exact same OTP over SMS and Email in parallel', async () => {
+      redisService.setNx.mockResolvedValue(true);
+      const emailService = {
+        sendOtpEmail: jest.fn().mockResolvedValue({
+          status: 'ACCEPTED',
+          provider: 'SMTP',
+          messageId: 'msg-1',
+        }),
+      } as any;
+
+      const result = await service.requestDualChannelOtp({
+        phone: '+91 98765 43210',
+        email: 'Tech@Mubryx.com',
+        actor: 'TECHNICIAN',
+        purpose: 'LOGIN',
+        emailPortal: 'TECHNICIAN',
+        emailService,
+        recipientName: 'Rahul',
+      });
+
+      expect(result.deliveryChannels).toEqual({ sms: true, email: true });
+      const smsOtp = otpProvider.sendOtpWithChallenge.mock.calls[0][2];
+      const emailOtp = emailService.sendOtpEmail.mock.calls[0][0].otp;
+      expect(emailOtp).toBe(smsOtp);
+      expect(emailOtp).toMatch(/^\d{6}$/);
+      expect(emailService.sendOtpEmail.mock.calls[0][0].to).toBe('tech@mubryx.com');
+    });
+
+    it('rolls back Redis keys when BOTH SMS and Email fail', async () => {
+      redisService.setNx.mockResolvedValue(true);
+      otpProvider.sendOtpWithChallenge.mockRejectedValue(new Error('SMS down'));
+      const emailService = {
+        sendOtpEmail: jest.fn().mockResolvedValue({
+          status: 'FAILED',
+          provider: 'SMTP',
+          error: 'SMTP down',
+        }),
+      } as any;
+
+      await expect(
+        service.requestDualChannelOtp({
+          phone: '9876543210',
+          email: 'tech@mubryx.com',
+          actor: 'TECHNICIAN',
+          purpose: 'LOGIN',
+          emailPortal: 'TECHNICIAN',
+          emailService,
+        }),
+      ).rejects.toThrow(HttpException);
+
+      expect(redisService.del).toHaveBeenCalledWith(
+        'otp:cooldown:technician:login:9876543210',
+        'otp:technician:login:9876543210',
+        'otp:attempts:technician:login:9876543210',
+      );
+    });
+
+    it('uses ShreeSMS DLT text-only pipeline when textSmsOnly is true (no 2Factor voice call fallback)', async () => {
+      configService.get.mockImplementation((key: string, defaultValue?: any) => {
+        if (key === 'OTP_HASH_SECRET') return 'test_secret';
+        if (key === 'SMS_PROVIDER') return 'failover';
+        if (key === 'CUSTOMER_OTP_MAX_ATTEMPTS') return 3;
+        if (key === 'CUSTOMER_OTP_EXPIRES_SECONDS') return 300;
+        if (key === 'CUSTOMER_OTP_RESEND_COOLDOWN_SECONDS') return 30;
+        return defaultValue;
+      });
+      redisService.setNx.mockResolvedValue(true);
+      const emailService = {
+        sendOtpEmail: jest.fn().mockResolvedValue({
+          status: 'ACCEPTED',
+          provider: 'SMTP',
+          messageId: 'msg-2',
+        }),
+      } as any;
+
+      const result = await service.requestDualChannelOtp({
+        phone: '9876543210',
+        email: 'tech@mubryx.com',
+        actor: 'TECHNICIAN',
+        purpose: 'LOGIN',
+        emailPortal: 'TECHNICIAN',
+        emailService,
+        textSmsOnly: true,
+      });
+
+      expect(result.deliveryChannels).toEqual({ sms: true, email: true });
+      expect(shreeSmsProvider.sendOtp).toHaveBeenCalledTimes(1);
+      expect(otpProvider.sendOtpWithChallenge).not.toHaveBeenCalled();
+      expect(otpProvider.sendOtp).not.toHaveBeenCalled();
+      const smsOtp = shreeSmsProvider.sendOtp.mock.calls[0][1];
+      const emailOtp = emailService.sendOtpEmail.mock.calls[0][0].otp;
+      expect(emailOtp).toBe(smsOtp);
+      expect(trackingService.recordDispatches).toHaveBeenCalledWith(
+        'test-challenge-123',
+        [expect.objectContaining({ provider: 'SHREESMS' })],
+      );
     });
   });
 });

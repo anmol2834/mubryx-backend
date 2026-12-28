@@ -1,6 +1,7 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import {
   B2bAttendanceService,
+  classifyIstCheckIn,
   computeAttendanceStreaks,
   effectiveDayWeight,
   formatIstTimeHHmm,
@@ -249,6 +250,364 @@ describe('Job-Based Technician Attendance', () => {
           action: 'TECHNICIAN_ATTENDANCE_BULK_MARKED',
         }),
       );
+    });
+  });
+
+  describe('Automated IST check-in classification', () => {
+    // Helper: construct UTC Date matching an exact IST HH:mm on 2026-12-28
+    const istAt = (hh: number, mm: number) =>
+      new Date(Date.UTC(2026, 11, 28, hh, mm) - 330 * 60_000);
+
+    it('classifies exact IST boundary windows accurately', () => {
+      expect(classifyIstCheckIn(istAt(8, 59))).toMatchObject({
+        status: 'PRESENT',
+        lateMinutes: 0,
+        isBeforeShiftStart: true,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(9, 0))).toMatchObject({
+        status: 'PRESENT',
+        lateMinutes: 0,
+        isBeforeShiftStart: false,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(9, 45))).toMatchObject({
+        status: 'PRESENT',
+        lateMinutes: 0,
+        isBeforeShiftStart: false,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(10, 0))).toMatchObject({
+        status: 'PRESENT',
+        lateMinutes: 0,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(10, 10))).toMatchObject({
+        status: 'PRESENT',
+        lateMinutes: 10,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(10, 11))).toMatchObject({
+        status: 'LATE',
+        lateMinutes: 11,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(11, 59))).toMatchObject({
+        status: 'LATE',
+        lateMinutes: 119,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(12, 0))).toMatchObject({
+        status: 'HALF_DAY',
+        lateMinutes: 120,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(12, 10))).toMatchObject({
+        status: 'HALF_DAY',
+        lateMinutes: 130,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(12, 11))).toMatchObject({
+        status: 'ABSENT',
+        lateMinutes: 131,
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(19, 59))).toMatchObject({
+        status: 'ABSENT',
+        isShiftEnded: false,
+      });
+      expect(classifyIstCheckIn(istAt(20, 0))).toMatchObject({
+        status: 'ABSENT',
+        isShiftEnded: true,
+      });
+    });
+  });
+
+  describe('Selfie check-in, auto-absent sweep, 8 PM shift-end & leave approval', () => {
+    const istAt = (hh: number, mm: number, day = 28) =>
+      new Date(Date.UTC(2026, 11, day, hh, mm) - 330 * 60_000);
+
+    function makeFullService() {
+      const audit = { log: jest.fn().mockResolvedValue(undefined) };
+      const redis = {
+        tryAcquireLock: jest.fn().mockResolvedValue(true),
+        del: jest.fn().mockResolvedValue(1),
+        delByPattern: jest.fn().mockResolvedValue(1),
+      };
+      const storage = {
+        upload: jest.fn().mockResolvedValue(undefined),
+        delete: jest.fn().mockResolvedValue(undefined),
+        getSignedUrl: jest.fn().mockResolvedValue('https://signed.example/selfie.jpg'),
+        getPublicUrl: jest.fn().mockReturnValue('https://public.example/selfie.jpg'),
+      };
+      const realtime = { emitToRooms: jest.fn() };
+      const notifications = {
+        sendBookingUpdate: jest.fn().mockResolvedValue(undefined),
+      };
+      const prisma: any = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({ name: 'Ops Admin', email: 'ops@mubryx.com' }),
+        },
+        technicianProfile: {
+          findUnique: jest.fn(),
+          findMany: jest.fn(),
+          update: jest.fn().mockResolvedValue({}),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        technicianAttendance: {
+          findUnique: jest.fn(),
+          findMany: jest.fn(),
+          create: jest.fn(),
+          createMany: jest.fn().mockResolvedValue({ count: 0 }),
+          update: jest.fn(),
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+        technicianLeaveRequest: {
+          findUnique: jest.fn(),
+          findFirst: jest.fn(),
+          create: jest.fn(),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        $transaction: jest.fn(),
+      };
+      prisma.$transaction.mockImplementation(async (arg: any) =>
+        typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
+      );
+      const service = new B2bAttendanceService(
+        prisma,
+        audit as any,
+        redis as any,
+        storage as any,
+        realtime as any,
+        notifications as any,
+      );
+      return { service, prisma, audit, redis, storage, realtime, notifications };
+    }
+
+    it('runAutoAbsentSweep skips before 12:10 PM IST and marks only missing JOB_BASED techs after 12:10 PM IST', async () => {
+      const { service, prisma } = makeFullService();
+
+      const early = await service.runAutoAbsentSweep(istAt(12, 10));
+      expect(early.markedAbsent).toBe(0);
+      expect(prisma.technicianProfile.findMany).not.toHaveBeenCalled();
+
+      prisma.technicianProfile.findMany.mockResolvedValue([
+        { id: 't1' },
+        { id: 't2' },
+        { id: 't3' },
+      ]);
+      prisma.technicianAttendance.findMany.mockResolvedValue([
+        { technicianId: 't1' }, // already checked in or ON_LEAVE or manual override
+      ]);
+      prisma.technicianAttendance.createMany.mockResolvedValue({ count: 2 });
+
+      const after = await service.runAutoAbsentSweep(istAt(12, 15));
+      expect(after.markedAbsent).toBe(2);
+      expect(prisma.technicianAttendance.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skipDuplicates: true,
+          data: expect.arrayContaining([
+            expect.objectContaining({
+              technicianId: 't2',
+              status: 'ABSENT',
+              source: 'AUTO_ABSENT',
+              isManualOverride: false,
+            }),
+            expect.objectContaining({
+              technicianId: 't3',
+              status: 'ABSENT',
+              source: 'AUTO_ABSENT',
+              isManualOverride: false,
+            }),
+          ]),
+        }),
+      );
+    });
+
+    it('runAutoOfflineAtShiftEnd skips before 8 PM IST and forces online JOB_BASED techs offline at 8 PM IST', async () => {
+      const { service, prisma, realtime, notifications } = makeFullService();
+
+      expect((await service.runAutoOfflineAtShiftEnd(istAt(19, 59))).forcedOffline).toBe(0);
+
+      prisma.technicianProfile.findMany.mockResolvedValue([
+        { id: 'tech-1', userId: 'user-1' },
+      ]);
+
+      const res = await service.runAutoOfflineAtShiftEnd(istAt(20, 0));
+      expect(res.forcedOffline).toBe(1);
+      expect(prisma.technicianProfile.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['tech-1'] }, isOnline: true },
+        data: { isOnline: false },
+      });
+      expect(realtime.emitToRooms).toHaveBeenCalledWith(
+        ['technician:tech-1', 'technician:user-1'],
+        'technician:status_updated',
+        expect.objectContaining({
+          isOnline: false,
+          reason: 'SHIFT_ENDED_8PM',
+        }),
+      );
+      expect(notifications.sendBookingUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('checkInWithSelfie blocks after 8 PM IST and when ON_LEAVE, and uploads selfie + sets online otherwise', async () => {
+      const { service, prisma, storage, realtime } = makeFullService();
+      prisma.technicianProfile.findUnique.mockResolvedValue({
+        id: 'tech-1',
+        fullName: 'Vikas',
+        workforceMode: 'JOB_BASED',
+        onboardingStatus: 'APPROVED',
+        user: { isActive: true },
+      });
+
+      const file = {
+        buffer: Buffer.from('fake-jpeg'),
+        filename: 'selfie.jpg',
+        mimetype: 'image/jpeg',
+      };
+
+      await expect(
+        service.checkInWithSelfie('user-1', file, istAt(8, 30)),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.checkInWithSelfie('user-1', file, istAt(20, 5)),
+      ).rejects.toThrow(BadRequestException);
+
+      prisma.technicianAttendance.findUnique.mockResolvedValue({
+        id: 'att-leave',
+        status: 'ON_LEAVE',
+        checkInPhotoKey: null,
+      });
+      await expect(
+        service.checkInWithSelfie('user-1', file, istAt(10, 5)),
+      ).rejects.toThrow(ConflictException);
+
+      // Fresh check-in at 10:25 IST -> LATE (+25m)
+      prisma.technicianAttendance.findUnique.mockResolvedValue(null);
+      prisma.technicianAttendance.create.mockImplementation(async ({ data }: any) => ({
+        id: 'att-new',
+        ...data,
+      }));
+      const res = await service.checkInWithSelfie('user-1', file, istAt(10, 25));
+      expect(storage.upload).toHaveBeenCalledTimes(1);
+      expect(res.isOnline).toBe(true);
+      expect(res.status).toBe('LATE');
+      expect(res.lateMinutes).toBe(25);
+      expect(prisma.technicianProfile.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'tech-1' },
+          data: expect.objectContaining({ isOnline: true }),
+        }),
+      );
+      expect(realtime.emitToRooms).toHaveBeenCalledWith(
+        ['technician:tech-1', 'technician:user-1'],
+        'technician:status_updated',
+        expect.objectContaining({ isOnline: true, attendanceStatus: 'LATE' }),
+      );
+    });
+
+    it('reviewLeaveRequest atomically materializes ON_LEAVE rows and forces offline if today is in range', async () => {
+      const { service, prisma, realtime } = makeFullService();
+      const start = new Date('2026-12-28T00:00:00.000Z');
+      const end = new Date('2026-12-30T00:00:00.000Z');
+
+      prisma.technicianLeaveRequest.findUnique.mockResolvedValue({
+        id: 'leave-1',
+        technicianId: 'tech-1',
+        startDate: start,
+        endDate: end,
+        daysCount: 3,
+        status: 'PENDING',
+        technician: { id: 'tech-1', userId: 'user-1', fullName: 'Vikas' },
+      });
+
+      const res = await service.reviewLeaveRequest(
+        'leave-1',
+        { decision: 'APPROVE', adminNote: 'Approved for 3 days' },
+        'admin-1',
+        istAt(11, 0, 28),
+      );
+
+      expect(res.status).toBe('APPROVED');
+      expect(res.materializedDays).toBe(3);
+      expect(prisma.technicianAttendance.upsert).toHaveBeenCalledTimes(3);
+      expect(prisma.technicianAttendance.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            status: 'ON_LEAVE',
+            source: 'LEAVE_APPROVAL',
+            isManualOverride: true,
+            leaveRequestId: 'leave-1',
+          }),
+        }),
+      );
+      // Today (Dec 28) is inside Dec 28..30 -> forced offline
+      expect(prisma.technicianProfile.update).toHaveBeenCalledWith({
+        where: { id: 'tech-1' },
+        data: { isOnline: false },
+      });
+      expect(realtime.emitToRooms).toHaveBeenCalledWith(
+        expect.arrayContaining(['technician:tech-1']),
+        'technician:leave_updated',
+        expect.objectContaining({ status: 'APPROVED', leaveRequestId: 'leave-1' }),
+      );
+      expect(realtime.emitToRooms).toHaveBeenCalledWith(
+        expect.arrayContaining(['technician:tech-1']),
+        'technician:status_updated',
+        expect.objectContaining({ isOnline: false, reason: 'ON_LEAVE' }),
+      );
+    });
+
+    it('cleanupExpiredCheckInPhotos only cleans prior dates before 8 PM IST, and cleans today+prior at/after 8 PM IST', async () => {
+      const { service, prisma, storage, redis } = makeFullService();
+
+      prisma.technicianAttendance.findMany.mockResolvedValue([]);
+      await service.cleanupExpiredCheckInPhotos(istAt(19, 59, 28));
+      expect(prisma.technicianAttendance.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            checkInPhotoKey: { not: null },
+            attendanceDate: { lt: new Date('2026-12-28T00:00:00.000Z') },
+          },
+        }),
+      );
+
+      prisma.technicianAttendance.findMany.mockResolvedValue([
+        {
+          id: 'att-1',
+          checkInPhotoKey: 'attendance/t1/2026-12-28/1.jpg',
+          attendanceDate: new Date('2026-12-28T00:00:00.000Z'),
+        },
+        {
+          id: 'att-2',
+          checkInPhotoKey: 'attendance/t2/2026-12-27/2.jpg',
+          attendanceDate: new Date('2026-12-27T00:00:00.000Z'),
+        },
+      ]);
+      storage.delete
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('S3 timeout'));
+
+      const res = await service.cleanupExpiredCheckInPhotos(istAt(20, 0, 28));
+      expect(prisma.technicianAttendance.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: {
+            checkInPhotoKey: { not: null },
+            attendanceDate: { lte: new Date('2026-12-28T00:00:00.000Z') },
+          },
+        }),
+      );
+      expect(storage.delete).toHaveBeenCalledWith('attendance/t1/2026-12-28/1.jpg');
+      expect(storage.delete).toHaveBeenCalledWith('attendance/t2/2026-12-27/2.jpg');
+      expect(res).toEqual({ deletedPhotos: 1, failedPhotos: 1 });
+      // Only att-1 succeeded, so att-2 retains its key for retry on next sweep.
+      expect(prisma.technicianAttendance.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['att-1'] } },
+        data: { checkInPhotoKey: null },
+      });
+      expect(redis.del).toHaveBeenCalledWith('b2b:att:photo-cleanup:lock');
     });
   });
 });

@@ -1,8 +1,18 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { B2bTechnicianService } from './b2b-technician.service';
+
+const B2B_ALARM_REPEAT_MS = 10_000;
+const B2B_MAX_RAPID_ALARM_AGE_MS = 2 * 60 * 60 * 1000;
 
 /** Single socket event for every B2B job change a technician should see. */
 export const B2B_JOB_EVENT = 'b2b:job';
@@ -71,16 +81,115 @@ const SNAPSHOT_SELECT = {
  *    clients resync from the API on reconnect, so a lost packet heals.
  */
 @Injectable()
-export class B2bJobNotifierService {
+export class B2bJobNotifierService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(B2bJobNotifierService.name);
   private readonly chains = new Map<string, Promise<void>>();
+  private repeatTimer: ReturnType<typeof setInterval> | null = null;
+  private repeatRunning = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
     private readonly push: NotificationsService,
     private readonly technicians: B2bTechnicianService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
+
+  onApplicationBootstrap(): void {
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.env.DISPATCH_REMINDERS === 'off'
+    ) {
+      return;
+    }
+    this.repeatTimer = setInterval(() => {
+      void this.repeatPendingJobAlarms();
+    }, B2B_ALARM_REPEAT_MS);
+    this.repeatTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.repeatTimer) clearInterval(this.repeatTimer);
+    this.repeatTimer = null;
+  }
+
+  /**
+   * 10-second loud alarm repeater for unaccepted B2B work orders.
+   * Stops immediately the moment someone accepts, cancels, holds, or assigns the job.
+   */
+  async repeatPendingJobAlarms(now = Date.now()): Promise<{ alerted: number }> {
+    if (this.repeatRunning) return { alerted: 0 };
+    this.repeatRunning = true;
+    let alerted = 0;
+
+    try {
+      if (this.redis) {
+        const locked = await this.redis.tryAcquireLock(
+          'b2b:job:alarm-repeat:lock',
+          String(process.pid),
+          8,
+        );
+        if (!locked) return { alerted: 0 };
+      }
+
+      const openJobs = await this.prisma.b2bWorkOrder.findMany({
+        where: {
+          status: 'PENDING_ASSIGNMENT',
+          assignedTechnicianId: null,
+          createdAt: { gte: new Date(now - B2B_MAX_RAPID_ALARM_AGE_MS) },
+          organization: { status: 'ACTIVE' },
+          branch: { isActive: true, status: 'APPROVED' },
+        },
+        select: SNAPSHOT_SELECT,
+        take: 50,
+      });
+      if (!openJobs.length) return { alerted: 0 };
+
+      const repeatBucket = String(Math.floor(now / B2B_ALARM_REPEAT_MS));
+
+      for (const job of openJobs) {
+        const res = await this.technicians.resolveRecipient({
+          organizationId: job.organizationId,
+          branchId: job.branchId,
+          categorySlug: job.categorySlug,
+          serviceId: job.serviceId,
+        });
+        if (!res.eligible || !res.recipients.length) continue;
+
+        const data = {
+          ...this.payload(job, 'AVAILABLE'),
+          isRepeatAlarm: true,
+        };
+        const pushMeta = {
+          ...this.pushData(data, 'B2B_JOB_AVAILABLE'),
+          isRepeatAlarm: 'true',
+          repeatBucket,
+        };
+        const urgent = job.urgency === 'URGENT' ? 'URGENT · ' : '';
+
+        await Promise.allSettled(
+          res.recipients.map(async (r) => {
+            this.emit(r, data);
+            await this.push.sendB2bJobPush(r.technicianUserId, 'alert', {
+              title: `🚨 ${urgent}New business job`,
+              body: `${job.serviceTitle} · ${job.organization.displayName}, ${job.branchName} (${job.branchPinCode})`,
+              data: pushMeta,
+            });
+            alerted += 1;
+          }),
+        );
+      }
+    } catch (err) {
+      this.logger.warn(
+        `B2B 10s alarm repeat failed: ${(err as Error)?.message}`,
+      );
+    } finally {
+      this.repeatRunning = false;
+    }
+    return { alerted };
+  }
 
   /** Queue work for one job behind any earlier delivery for the same job. */
   private enqueue(
@@ -202,6 +311,7 @@ export class B2bJobNotifierService {
         const freshAssignments = await this.prisma.b2bTechnicianAssignment.findMany({
           where: {
             organizationId: job.organizationId,
+            organization: { status: 'ACTIVE' },
             status: 'ACTIVE',
             technicianId: { in: filtered.map((r) => r.technicianId) },
             coveredPinCodes: { has: job.branchPinCode },
@@ -250,10 +360,18 @@ export class B2bJobNotifierService {
     return this.enqueue(workOrderId, async () => {
       const job = await this.load(workOrderId);
       if (!job) return;
-      // Single query returns every dedicated technician ever assigned to this org
-      // (both active and past), avoiding a redundant resolveRecipient() join.
+      // Only notify currently ACTIVE approved job-based technicians of this org
+      // (prevents leaking Org A metadata to former technicians who left Org A).
       const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
-        where: { organizationId: job.organizationId },
+        where: {
+          organizationId: job.organizationId,
+          status: 'ACTIVE',
+          technician: {
+            onboardingStatus: 'APPROVED',
+            workforceMode: 'JOB_BASED',
+            user: { isActive: true },
+          },
+        },
         select: {
           technicianId: true,
           technician: { select: { userId: true } },

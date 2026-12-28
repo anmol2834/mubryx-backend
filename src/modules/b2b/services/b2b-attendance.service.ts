@@ -1,23 +1,120 @@
 import {
   BadRequestException,
+  ConflictException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import {
   TechnicianAttendanceStatus,
+  TechnicianLeaveStatus,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
+import {
+  STORAGE_PROVIDER,
+  StorageProvider,
+} from '../../../infrastructure/storage/storage.provider';
+import { resolveStoredMediaUrl } from '../../../infrastructure/storage/media-key.util';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { dayKeyOf, istDay } from './b2b-day-report.service';
 import {
   ATTENDANCE_STATUSES,
   AttendanceStatusValue,
   BulkMarkTechnicianAttendanceDto,
+  CreateLeaveRequestDto,
   MarkTechnicianAttendanceDto,
+  ReviewLeaveRequestDto,
 } from '../dto/b2b-attendance.dto';
 
 const DAY_MS = 86_400_000;
 const IST_OFFSET_MS = 330 * 60_000;
+const SWEEP_INTERVAL_MS = 60_000;
+const SHIFT_OPEN_MINUTES_IST = 9 * 60; // 9:00 AM IST (earliest check-in / go-online)
+const SHIFT_START_MINUTES_IST = 10 * 60; // 10:00 AM IST (on-time mark)
+const ON_TIME_GRACE_MINUTES_IST = 10 * 60 + 10; // 10:10 AM IST
+const HALF_DAY_START_MINUTES_IST = 12 * 60; // 12:00 PM IST
+const HALF_DAY_GRACE_MINUTES_IST = 12 * 60 + 10; // 12:10 PM IST
+const SHIFT_END_MINUTES_IST = 20 * 60; // 8:00 PM IST
+const MAX_LEAVE_DAYS = 30;
+const ALLOWED_SELFIE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_SELFIE_BYTES = 5 * 1024 * 1024;
+
+export interface CheckInClassification {
+  status: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'ABSENT';
+  lateMinutes: number;
+  istMinutesOfDay: number;
+  isBeforeShiftStart: boolean;
+  isShiftEnded: boolean;
+  label: string;
+}
+
+/**
+ * Pure IST attendance classification helper.
+ *  - < 09:00 IST       -> before shift opens (check-in / going online blocked)
+ *  - 09:00 - 10:10 IST -> PRESENT  (10-min grace window after 10:00 AM)
+ *  - 10:11 - 11:59 IST -> LATE
+ *  - 12:00 - 12:10 IST -> HALF_DAY
+ *  - > 12:10 IST       -> ABSENT
+ *  - >= 20:00 IST      -> shift ended (check-in / going online blocked until 9:00 AM tomorrow)
+ */
+export function classifyIstCheckIn(now = new Date()): CheckInClassification {
+  const local = new Date(now.getTime() + IST_OFFSET_MS);
+  const istMinutesOfDay = local.getUTCHours() * 60 + local.getUTCMinutes();
+  const lateMinutes = Math.max(0, istMinutesOfDay - SHIFT_START_MINUTES_IST);
+  const isBeforeShiftStart = istMinutesOfDay < SHIFT_OPEN_MINUTES_IST;
+  const isShiftEnded = istMinutesOfDay >= SHIFT_END_MINUTES_IST;
+
+  if (istMinutesOfDay <= ON_TIME_GRACE_MINUTES_IST) {
+    return {
+      status: 'PRESENT',
+      lateMinutes,
+      istMinutesOfDay,
+      isBeforeShiftStart,
+      isShiftEnded,
+      label: isBeforeShiftStart
+        ? 'Check-in opens at 9:00 AM IST'
+        : lateMinutes > 0
+          ? `Present (${lateMinutes}m grace)`
+          : 'On Time',
+    };
+  }
+  if (istMinutesOfDay < HALF_DAY_START_MINUTES_IST) {
+    return {
+      status: 'LATE',
+      lateMinutes,
+      istMinutesOfDay,
+      isBeforeShiftStart,
+      isShiftEnded,
+      label: `Late (+${lateMinutes}m)`,
+    };
+  }
+  if (istMinutesOfDay <= HALF_DAY_GRACE_MINUTES_IST) {
+    return {
+      status: 'HALF_DAY',
+      lateMinutes,
+      istMinutesOfDay,
+      isBeforeShiftStart,
+      isShiftEnded,
+      label: 'Half-Day (12:00 PM window)',
+    };
+  }
+  return {
+    status: 'ABSENT',
+    lateMinutes,
+    istMinutesOfDay,
+    isBeforeShiftStart,
+    isShiftEnded,
+    label: 'Absent (after 12:10 PM)',
+  };
+}
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS_SHORT = [
   'Jan',
@@ -329,11 +426,906 @@ function addDaysUtc(d: Date, n: number): Date {
 // ── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable()
-export class B2bAttendanceService {
+export class B2bAttendanceService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
+  private readonly logger = new Logger(B2bAttendanceService.name);
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogService,
+    @Optional() private readonly redis?: RedisService,
+    @Optional() @Inject(STORAGE_PROVIDER) private readonly storageProvider?: StorageProvider,
+    @Optional() private readonly realtimeService?: RealtimeService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
+
+  onApplicationBootstrap() {
+    this.sweepTimer = setInterval(() => {
+      void this.runScheduledSweeps();
+    }, SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref?.();
+    // Run one non-blocking safety check shortly after boot (catches restarts after 12:10 / 20:00 IST).
+    setTimeout(() => void this.runScheduledSweeps(), 5_000).unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  private async signCheckInPhoto(key?: string | null): Promise<string | null> {
+    if (!key || !this.storageProvider) return null;
+    try {
+      return await resolveStoredMediaUrl(this.storageProvider, key, 3600);
+    } catch {
+      return null;
+    }
+  }
+
+  private async invalidateTechCaches(userId?: string | null, techId?: string | null) {
+    if (!this.redis) return;
+    const ops: Promise<unknown>[] = [
+      this.redis.delByPattern('cache:admin:technicians:*'),
+    ];
+    if (userId) {
+      ops.push(
+        this.redis.del(`technician:profile:${userId}`),
+        this.redis.del(`technician:p0:${userId}`),
+        this.redis.del(`tech:profile:${userId}`),
+      );
+    }
+    if (techId) {
+      ops.push(this.redis.del(`cache:admin:technician:${techId}`));
+    }
+    await Promise.allSettled(ops);
+  }
+
+  private async runScheduledSweeps(now = new Date()) {
+    try {
+      await Promise.allSettled([
+        this.runAutoAbsentSweep(now),
+        this.runAutoOfflineAtShiftEnd(now),
+        this.cleanupExpiredCheckInPhotos(now),
+      ]);
+    } catch (err: any) {
+      this.logger.warn(`Attendance sweep warning: ${err?.message}`);
+    }
+  }
+
+  /**
+   * Automatically deletes temporary check-in selfie photos from cloud storage (S3)
+   * and clears `checkInPhotoKey` once the shift has ended (>= 20:00 IST for today,
+   * or any prior IST date left over from downtime). Keeps check-in timestamps and
+   * attendance status intact in the database.
+   */
+  async cleanupExpiredCheckInPhotos(
+    now = new Date(),
+  ): Promise<{ deletedPhotos: number; failedPhotos: number }> {
+    if (!this.storageProvider) {
+      return { deletedPhotos: 0, failedPhotos: 0 };
+    }
+
+    const cls = classifyIstCheckIn(now);
+    const today = istDay(now);
+    const lockKey = 'b2b:att:photo-cleanup:lock';
+    let acquired = false;
+
+    if (this.redis) {
+      acquired = await this.redis.tryAcquireLock(lockKey, '1', 55);
+      if (!acquired) return { deletedPhotos: 0, failedPhotos: 0 };
+    }
+
+    try {
+      const rows = await this.prisma.technicianAttendance.findMany({
+        where: {
+          checkInPhotoKey: { not: null },
+          attendanceDate: cls.isShiftEnded ? { lte: today } : { lt: today },
+        },
+        select: {
+          id: true,
+          checkInPhotoKey: true,
+          attendanceDate: true,
+        },
+        orderBy: { attendanceDate: 'asc' },
+        take: 200,
+      });
+
+      if (rows.length === 0) {
+        return { deletedPhotos: 0, failedPhotos: 0 };
+      }
+
+      const deletedIds: string[] = [];
+      let failedPhotos = 0;
+      const BATCH_SIZE = 10;
+
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        const chunk = rows.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(
+          chunk.map(async (row) => {
+            await this.storageProvider!.delete(row.checkInPhotoKey!);
+            return row.id;
+          }),
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            deletedIds.push(r.value);
+          } else {
+            failedPhotos += 1;
+            this.logger.warn(
+              `[PhotoCleanup] Failed deleting expired attendance selfie (will retry): ${r.reason?.message || r.reason}`,
+            );
+          }
+        }
+      }
+
+      if (deletedIds.length > 0) {
+        await this.prisma.technicianAttendance.updateMany({
+          where: { id: { in: deletedIds } },
+          data: { checkInPhotoKey: null },
+        });
+        this.logger.log(
+          `[PhotoCleanup] Deleted ${deletedIds.length} expired check-in selfie(s) from cloud storage${failedPhotos ? ` (${failedPhotos} failed, will retry)` : ''}.`,
+        );
+      }
+
+      return { deletedPhotos: deletedIds.length, failedPhotos };
+    } finally {
+      if (this.redis && acquired) {
+        await this.redis.del(lockKey).catch(() => null);
+      }
+    }
+  }
+
+  /**
+   * Automatically marks active JOB_BASED technicians ABSENT after 12:10 PM IST
+   * if they have not checked in and are not on approved leave / manually overridden.
+   */
+  async runAutoAbsentSweep(now = new Date()): Promise<{ markedAbsent: number }> {
+    const cls = classifyIstCheckIn(now);
+    if (cls.istMinutesOfDay <= HALF_DAY_GRACE_MINUTES_IST) {
+      return { markedAbsent: 0 };
+    }
+    const today = istDay(now);
+    const dateKey = dayKeyOf(today);
+
+    if (this.redis) {
+      const acquired = await this.redis.tryAcquireLock(
+        `b2b:att:auto-absent:${dateKey}`,
+        '1',
+        180,
+      );
+      if (!acquired) return { markedAbsent: 0 };
+    }
+
+    const activeTechs = await this.prisma.technicianProfile.findMany({
+      where: {
+        workforceMode: 'JOB_BASED',
+        onboardingStatus: 'APPROVED',
+        user: { isActive: true },
+      },
+      select: { id: true },
+    });
+    if (activeTechs.length === 0) return { markedAbsent: 0 };
+
+    const existing = await this.prisma.technicianAttendance.findMany({
+      where: {
+        attendanceDate: today,
+        technicianId: { in: activeTechs.map((t) => t.id) },
+      },
+      select: { technicianId: true },
+    });
+    const existingSet = new Set(existing.map((e) => e.technicianId));
+    const missingIds = activeTechs
+      .map((t) => t.id)
+      .filter((id) => !existingSet.has(id));
+
+    if (missingIds.length === 0) return { markedAbsent: 0 };
+
+    const created = await this.prisma.technicianAttendance.createMany({
+      data: missingIds.map((technicianId) => ({
+        technicianId,
+        attendanceDate: today,
+        status: 'ABSENT' as TechnicianAttendanceStatus,
+        source: 'AUTO_ABSENT',
+        isManualOverride: false,
+        markedByAdminId: 'system',
+        markedByAdminName: 'Auto Attendance',
+      })),
+      skipDuplicates: true,
+    });
+
+    if (created.count > 0) {
+      this.logger.log(
+        `[AutoAbsent] Marked ${created.count} job-based technician(s) ABSENT for ${dateKey}.`,
+      );
+    }
+    return { markedAbsent: created.count };
+  }
+
+  /**
+   * Forces ALL online JOB_BASED technicians offline at 8:00 PM IST (shift end)
+   * and notifies both their live socket and push notification channel.
+   */
+  async runAutoOfflineAtShiftEnd(now = new Date()): Promise<{ forcedOffline: number }> {
+    const cls = classifyIstCheckIn(now);
+    if (!cls.isShiftEnded) {
+      return { forcedOffline: 0 };
+    }
+    const today = istDay(now);
+    const dateKey = dayKeyOf(today);
+
+    if (this.redis) {
+      const acquired = await this.redis.tryAcquireLock(
+        `b2b:att:auto-offline:${dateKey}`,
+        '1',
+        120,
+      );
+      if (!acquired) return { forcedOffline: 0 };
+    }
+
+    const onlineTechs = await this.prisma.technicianProfile.findMany({
+      where: {
+        workforceMode: 'JOB_BASED',
+        isOnline: true,
+      },
+      select: { id: true, userId: true },
+    });
+    if (onlineTechs.length === 0) return { forcedOffline: 0 };
+
+    const techIds = onlineTechs.map((t) => t.id);
+    await this.prisma.$transaction([
+      this.prisma.technicianProfile.updateMany({
+        where: { id: { in: techIds }, isOnline: true },
+        data: { isOnline: false },
+      }),
+      this.prisma.technicianAttendance.updateMany({
+        where: {
+          technicianId: { in: techIds },
+          attendanceDate: today,
+          autoOfflineAt: null,
+        },
+        data: { autoOfflineAt: now },
+      }),
+    ]);
+
+    await Promise.allSettled(
+      onlineTechs.map(async (t) => {
+        await this.invalidateTechCaches(t.userId, t.id);
+        const rooms = [`technician:${t.id}`, `technician:${t.userId}`];
+        this.realtimeService?.emitToRooms(
+          rooms,
+          'technician:status_updated',
+          {
+            technicianId: t.id,
+            userId: t.userId,
+            isOnline: false,
+            reason: 'SHIFT_ENDED_8PM',
+            message: 'Your shift ended at 8:00 PM IST. You are now offline.',
+            updatedAt: now.toISOString(),
+          },
+        );
+        await this.notificationsService
+          ?.sendBookingUpdate(
+            t.userId,
+            'Shift Ended (8:00 PM IST)',
+            'Your job-based shift has ended automatically. You have been marked offline until tomorrow.',
+            { type: 'SHIFT_ENDED_8PM' },
+            'TECHNICIAN',
+          )
+          .catch(() => null);
+      }),
+    );
+
+    this.logger.log(
+      `[AutoOffline] Marked ${onlineTechs.length} job-based technician(s) offline at shift end (${dateKey}).`,
+    );
+    return { forcedOffline: onlineTechs.length };
+  }
+
+  // ── 0. Technician Self Check-In & Today Status ──────────────────────────
+
+  async getTodayAttendanceForTechnician(userId: string, now = new Date()) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true, workforceMode: true, isOnline: true },
+    });
+    if (!profile) {
+      throw new NotFoundException('Technician profile not found.');
+    }
+
+    const today = istDay(now);
+    const dateKey = dayKeyOf(today);
+    const cls = classifyIstCheckIn(now);
+
+    const record = await this.prisma.technicianAttendance.findUnique({
+      where: {
+        technicianId_attendanceDate: {
+          technicianId: profile.id,
+          attendanceDate: today,
+        },
+      },
+    });
+
+    const photoUrl = await this.signCheckInPhoto(record?.checkInPhotoKey);
+
+    return {
+      date: dateKey,
+      workforceMode: profile.workforceMode,
+      isOnline: profile.isOnline,
+      checkedInToday: Boolean(record?.checkInPhotoKey),
+      onLeaveToday: record?.status === 'ON_LEAVE',
+      isBeforeShiftStart: cls.isBeforeShiftStart,
+      isShiftEnded: cls.isShiftEnded,
+      shiftWindow: '9:00 AM – 8:00 PM IST',
+      expectedStatusIfCheckedInNow: cls.status,
+      expectedLabel: cls.label,
+      attendance: record
+        ? {
+            id: record.id,
+            status: record.status,
+            checkInAt: record.checkInAt?.toISOString() ?? null,
+            autoOfflineAt: record.autoOfflineAt?.toISOString() ?? null,
+            lateMinutes: record.lateMinutes ?? null,
+            source: record.source,
+            isManualOverride: record.isManualOverride,
+            checkInPhotoUrl: photoUrl,
+          }
+        : null,
+    };
+  }
+
+  async checkInWithSelfie(
+    userId: string,
+    fileData: { buffer: Buffer; filename: string; mimetype: string },
+    now = new Date(),
+  ) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        fullName: true,
+        workforceMode: true,
+        onboardingStatus: true,
+        user: { select: { isActive: true } },
+      },
+    });
+    if (!profile) throw new NotFoundException('Technician profile not found.');
+    if (profile.workforceMode !== 'JOB_BASED') {
+      throw new BadRequestException(
+        'Selfie attendance check-in is only required for job-based engineers.',
+      );
+    }
+    if (profile.onboardingStatus !== 'APPROVED' || !profile.user?.isActive) {
+      throw new BadRequestException('Your technician account is not active.');
+    }
+
+    const cls = classifyIstCheckIn(now);
+    if (cls.isBeforeShiftStart) {
+      throw new BadRequestException(
+        'Check-in opens at 9:00 AM IST. You can come online starting at 9:00 AM.',
+      );
+    }
+    if (cls.isShiftEnded) {
+      throw new BadRequestException(
+        'Your shift ended at 8:00 PM IST. Check-in opens again tomorrow at 9:00 AM IST.',
+      );
+    }
+
+    const today = istDay(now);
+    const dateKey = dayKeyOf(today);
+
+    const existing = await this.prisma.technicianAttendance.findUnique({
+      where: {
+        technicianId_attendanceDate: {
+          technicianId: profile.id,
+          attendanceDate: today,
+        },
+      },
+    });
+
+    if (existing?.status === 'ON_LEAVE') {
+      throw new ConflictException(
+        'You are on approved leave today. Contact Admin if you need to resume work.',
+      );
+    }
+
+    // Already checked in today with photo: simply flip online without overwriting original record
+    // or falsifying GPS freshness timestamp.
+    if (existing?.checkInPhotoKey) {
+      await this.prisma.technicianProfile.update({
+        where: { id: profile.id },
+        data: { isOnline: true },
+      });
+      await this.invalidateTechCaches(userId, profile.id);
+      return {
+        isOnline: true,
+        alreadyCheckedIn: true,
+        status: existing.status,
+        lateMinutes: existing.lateMinutes ?? 0,
+        checkInAt: existing.checkInAt?.toISOString() ?? now.toISOString(),
+        checkInPhotoUrl: await this.signCheckInPhoto(existing.checkInPhotoKey),
+        message: 'Already checked in today — you are back online.',
+      };
+    }
+
+    if (!fileData?.buffer || fileData.buffer.length === 0) {
+      throw new BadRequestException('Please capture a live selfie wearing your Mubryx T-shirt.');
+    }
+    if (!ALLOWED_SELFIE_MIMES.has(fileData.mimetype)) {
+      throw new BadRequestException('Invalid photo format. Allowed: JPEG, PNG, WEBP.');
+    }
+    if (fileData.buffer.length > MAX_SELFIE_BYTES) {
+      throw new BadRequestException('Photo size exceeds the 5MB limit.');
+    }
+    if (!this.storageProvider) {
+      throw new BadRequestException('Photo storage is currently unavailable.');
+    }
+
+    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'jpg';
+    const ext = ['jpg', 'jpeg', 'png', 'webp'].includes(rawExt) ? rawExt : 'jpg';
+    const objectKey = `attendance/${profile.id}/${dateKey}/${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
+
+    await this.storageProvider.upload({
+      key: objectKey,
+      buffer: fileData.buffer,
+      mimeType: fileData.mimetype,
+      isPrivate: true,
+    });
+
+    const hhmm = formatIstTimeHHmm(now);
+    let saved: any;
+    try {
+      saved = await this.prisma.$transaction(async (tx) => {
+        const row = existing
+          ? await tx.technicianAttendance.update({
+              where: { id: existing.id },
+              data: {
+                // Respect manual admin override status if admin already explicitly set one
+                ...(existing.isManualOverride
+                  ? {}
+                  : {
+                      status: cls.status as TechnicianAttendanceStatus,
+                      source: 'SELF_CHECKIN',
+                      lateMinutes: cls.lateMinutes,
+                    }),
+                checkInPhotoKey: objectKey,
+                checkInAt: existing.checkInAt ?? now,
+                checkInTime: existing.checkInTime ?? hhmm,
+              },
+            })
+          : await tx.technicianAttendance.create({
+              data: {
+                technicianId: profile.id,
+                attendanceDate: today,
+                status: cls.status as TechnicianAttendanceStatus,
+                checkInPhotoKey: objectKey,
+                checkInAt: now,
+                checkInTime: hhmm,
+                lateMinutes: cls.lateMinutes,
+                source: 'SELF_CHECKIN',
+                isManualOverride: false,
+                markedByAdminId: 'system',
+                markedByAdminName: 'Self Check-In',
+              },
+            });
+
+        await tx.technicianProfile.update({
+          where: { id: profile.id },
+          data: { isOnline: true },
+        });
+        return row;
+      });
+    } catch (err) {
+      await this.storageProvider.delete(objectKey).catch(() => null);
+      throw err;
+    }
+
+    await this.invalidateTechCaches(userId, profile.id);
+
+    const photoUrl = await this.signCheckInPhoto(objectKey);
+    const rooms = [`technician:${profile.id}`, `technician:${userId}`];
+    this.realtimeService?.emitToRooms(rooms, 'technician:status_updated', {
+      technicianId: profile.id,
+      userId,
+      isOnline: true,
+      attendanceStatus: saved.status,
+      checkInAt: saved.checkInAt?.toISOString() ?? now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+
+    const msgMap: Record<string, string> = {
+      PRESENT: 'Checked in on time — Present marked.',
+      LATE: `Checked in ${saved.lateMinutes ?? cls.lateMinutes} min late — Late attendance marked.`,
+      HALF_DAY: 'Checked in during 12:00 PM window — Half-Day marked.',
+      ABSENT: 'Checked in after 12:10 PM IST — Absent marked per shift policy.',
+    };
+
+    return {
+      isOnline: true,
+      alreadyCheckedIn: false,
+      status: saved.status,
+      lateMinutes: saved.lateMinutes ?? cls.lateMinutes,
+      checkInAt: saved.checkInAt?.toISOString() ?? now.toISOString(),
+      checkInPhotoUrl: photoUrl,
+      message: msgMap[saved.status] || 'Checked in and online.',
+    };
+  }
+
+  // ── 0b. Leave Requests (Technician + Admin Approval) ────────────────────
+
+  private enumerateIstDates(startDate: Date, endDate: Date): Date[] {
+    const out: Date[] = [];
+    let cur = startDate.getTime();
+    const end = endDate.getTime();
+    while (cur <= end) {
+      out.push(new Date(cur));
+      cur += DAY_MS;
+    }
+    return out;
+  }
+
+  async createLeaveRequest(userId: string, dto: CreateLeaveRequestDto, now = new Date()) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true, fullName: true, workforceMode: true },
+    });
+    if (!profile) throw new NotFoundException('Technician profile not found.');
+    if (profile.workforceMode !== 'JOB_BASED') {
+      throw new BadRequestException(
+        'Leave requests are available for job-based technicians only.',
+      );
+    }
+
+    const today = istDay(now);
+    const startDate = parseIstDateKey(dto.startDate, now);
+    const endDate = parseIstDateKey(dto.endDate, now);
+    if (startDate < today) {
+      throw new BadRequestException('Leave start date cannot be in the past.');
+    }
+    if (endDate < startDate) {
+      throw new BadRequestException('End date cannot be earlier than start date.');
+    }
+    const daysCount = Math.round((endDate.getTime() - startDate.getTime()) / DAY_MS) + 1;
+    if (daysCount > MAX_LEAVE_DAYS) {
+      throw new BadRequestException(
+        `A single leave request cannot exceed ${MAX_LEAVE_DAYS} days.`,
+      );
+    }
+
+    const cleanReason = dto.reason.trim().replace(/\s+/g, ' ').slice(0, 500);
+    if (cleanReason.length < 3) {
+      throw new BadRequestException('Please provide a clear reason for your leave.');
+    }
+
+    // Prevent overlapping PENDING or APPROVED leave requests
+    const overlap = await this.prisma.technicianLeaveRequest.findFirst({
+      where: {
+        technicianId: profile.id,
+        status: { in: ['PENDING', 'APPROVED'] },
+        startDate: { lte: endDate },
+        endDate: { gte: startDate },
+      },
+      select: { id: true, startDate: true, endDate: true, status: true },
+    });
+    if (overlap) {
+      throw new ConflictException(
+        `You already have a ${overlap.status.toLowerCase()} leave request covering ${dayKeyOf(overlap.startDate)} to ${dayKeyOf(overlap.endDate)}.`,
+      );
+    }
+
+    const created = await this.prisma.technicianLeaveRequest.create({
+      data: {
+        technicianId: profile.id,
+        startDate,
+        endDate,
+        daysCount,
+        reason: cleanReason,
+        status: 'PENDING',
+      },
+    });
+
+    void this.audit.log({
+      userId,
+      action: 'TECHNICIAN_LEAVE_REQUESTED',
+      resourceType: 'TECHNICIAN_LEAVE_REQUEST',
+      resourceId: created.id,
+      details: {
+        technicianId: profile.id,
+        technicianName: profile.fullName,
+        startDate: dayKeyOf(startDate),
+        endDate: dayKeyOf(endDate),
+        daysCount,
+        reason: cleanReason,
+      },
+    });
+
+    return {
+      id: created.id,
+      startDate: dayKeyOf(created.startDate),
+      endDate: dayKeyOf(created.endDate),
+      daysCount: created.daysCount,
+      reason: created.reason,
+      status: created.status,
+      adminNote: created.adminNote,
+      reviewedAt: created.reviewedAt?.toISOString() ?? null,
+      createdAt: created.createdAt.toISOString(),
+    };
+  }
+
+  async listMyLeaveRequests(userId: string) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!profile) throw new NotFoundException('Technician profile not found.');
+
+    const rows = await this.prisma.technicianLeaveRequest.findMany({
+      where: { technicianId: profile.id },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+
+    return rows.map((r) => ({
+      id: r.id,
+      startDate: dayKeyOf(r.startDate),
+      endDate: dayKeyOf(r.endDate),
+      daysCount: r.daysCount,
+      reason: r.reason,
+      status: r.status,
+      adminNote: r.adminNote,
+      reviewedByName: r.reviewedByName,
+      reviewedAt: r.reviewedAt?.toISOString() ?? null,
+      createdAt: r.createdAt.toISOString(),
+    }));
+  }
+
+  async cancelMyLeaveRequest(userId: string, leaveId: string) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!profile) throw new NotFoundException('Technician profile not found.');
+
+    const existing = await this.prisma.technicianLeaveRequest.findFirst({
+      where: { id: leaveId, technicianId: profile.id },
+    });
+    if (!existing) throw new NotFoundException('Leave request not found.');
+    if (existing.status !== 'PENDING') {
+      throw new ConflictException(
+        'Only pending leave requests can be cancelled.',
+      );
+    }
+
+    const updated = await this.prisma.technicianLeaveRequest.update({
+      where: { id: existing.id },
+      data: { status: 'CANCELLED' },
+    });
+
+    return { id: updated.id, status: updated.status };
+  }
+
+  async listAdminLeaveRequests(status?: string) {
+    const cleanStatus = status?.trim().toUpperCase();
+    const where: any = {};
+    if (
+      cleanStatus &&
+      cleanStatus !== 'ALL' &&
+      ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(cleanStatus)
+    ) {
+      where.status = cleanStatus as TechnicianLeaveStatus;
+    }
+
+    const [rows, pendingCount] = await Promise.all([
+      this.prisma.technicianLeaveRequest.findMany({
+        where,
+        orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+        take: 100,
+        include: {
+          technician: {
+            select: {
+              id: true,
+              fullName: true,
+              profilePhoto: true,
+              currentCity: true,
+              user: { select: { phone: true } },
+              b2bAssignments: {
+                where: { status: 'ACTIVE' },
+                select: {
+                  organization: { select: { id: true, displayName: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.technicianLeaveRequest.count({ where: { status: 'PENDING' } }),
+    ]);
+
+    return {
+      pendingCount,
+      items: rows.map((r) => ({
+        id: r.id,
+        technicianId: r.technicianId,
+        technicianName: r.technician.fullName?.trim() || 'Unnamed Technician',
+        technicianPhone: r.technician.user?.phone ?? null,
+        technicianCity: r.technician.currentCity ?? null,
+        profilePhoto: r.technician.profilePhoto ?? null,
+        organizations: r.technician.b2bAssignments.map((a) => ({
+          id: a.organization.id,
+          displayName: a.organization.displayName,
+        })),
+        startDate: dayKeyOf(r.startDate),
+        endDate: dayKeyOf(r.endDate),
+        daysCount: r.daysCount,
+        reason: r.reason,
+        status: r.status,
+        adminNote: r.adminNote,
+        reviewedByName: r.reviewedByName,
+        reviewedAt: r.reviewedAt?.toISOString() ?? null,
+        createdAt: r.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async reviewLeaveRequest(
+    leaveId: string,
+    dto: ReviewLeaveRequestDto,
+    adminId: string,
+    now = new Date(),
+  ) {
+    const adminName = await this.resolveAdminName(adminId);
+    const adminNote = cleanNotes(dto.adminNote);
+    const today = istDay(now);
+
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const req = await tx.technicianLeaveRequest.findUnique({
+        where: { id: leaveId },
+        include: {
+          technician: { select: { id: true, userId: true, fullName: true } },
+        },
+      });
+      if (!req) throw new NotFoundException('Leave request not found.');
+      if (req.status !== 'PENDING') {
+        throw new ConflictException(
+          `This leave request has already been ${req.status.toLowerCase()}.`,
+        );
+      }
+
+      const nextStatus: TechnicianLeaveStatus =
+        dto.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+
+      const claimed = await tx.technicianLeaveRequest.updateMany({
+        where: { id: leaveId, status: 'PENDING' },
+        data: {
+          status: nextStatus,
+          adminNote,
+          reviewedById: adminId,
+          reviewedByName: adminName,
+          reviewedAt: now,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('This leave request was already reviewed.');
+      }
+
+      let materializedDays = 0;
+      if (nextStatus === 'APPROVED') {
+        const allDates = this.enumerateIstDates(req.startDate, req.endDate);
+        materializedDays = allDates.length;
+        for (const dt of allDates) {
+          await tx.technicianAttendance.upsert({
+            where: {
+              technicianId_attendanceDate: {
+                technicianId: req.technicianId,
+                attendanceDate: dt,
+              },
+            },
+            create: {
+              technicianId: req.technicianId,
+              attendanceDate: dt,
+              status: 'ON_LEAVE',
+              source: 'LEAVE_APPROVAL',
+              isManualOverride: true,
+              leaveRequestId: req.id,
+              markedByAdminId: adminId,
+              markedByAdminName: adminName,
+            },
+            update: {
+              status: 'ON_LEAVE',
+              source: 'LEAVE_APPROVAL',
+              isManualOverride: true,
+              leaveRequestId: req.id,
+              updatedByAdminId: adminId,
+              updatedByAdminName: adminName,
+            },
+          });
+        }
+
+        // If today falls within the approved leave range, take technician offline immediately.
+        if (today >= req.startDate && today <= req.endDate) {
+          await tx.technicianProfile.update({
+            where: { id: req.technicianId },
+            data: { isOnline: false },
+          });
+        }
+      }
+
+      return { req, nextStatus, materializedDays };
+    });
+
+    const { req, nextStatus, materializedDays } = outcome;
+    await this.invalidateTechCaches(req.technician.userId, req.technicianId);
+
+    const startKey = dayKeyOf(req.startDate);
+    const endKey = dayKeyOf(req.endDate);
+    const rooms = [
+      `technician:${req.technicianId}`,
+      `technician:${req.technician.userId}`,
+    ];
+    this.realtimeService?.emitToRooms(rooms, 'technician:leave_updated', {
+      leaveRequestId: req.id,
+      status: nextStatus,
+      startDate: startKey,
+      endDate: endKey,
+      adminNote,
+      updatedAt: now.toISOString(),
+    });
+    if (nextStatus === 'APPROVED' && today >= req.startDate && today <= req.endDate) {
+      this.realtimeService?.emitToRooms(rooms, 'technician:status_updated', {
+        technicianId: req.technicianId,
+        userId: req.technician.userId,
+        isOnline: false,
+        reason: 'ON_LEAVE',
+        updatedAt: now.toISOString(),
+      });
+    }
+
+    await this.notificationsService
+      ?.sendBookingUpdate(
+        req.technician.userId,
+        nextStatus === 'APPROVED' ? 'Leave Approved ✅' : 'Leave Request Declined',
+        nextStatus === 'APPROVED'
+          ? `Your leave from ${startKey} to ${endKey} (${req.daysCount} day${req.daysCount === 1 ? '' : 's'}) has been approved.`
+          : adminNote || `Your leave request (${startKey} to ${endKey}) was rejected.`,
+        { type: 'LEAVE_REVIEWED', status: nextStatus, leaveRequestId: req.id },
+        'TECHNICIAN',
+      )
+      .catch(() => null);
+
+    void this.audit.log({
+      userId: adminId,
+      action:
+        nextStatus === 'APPROVED'
+          ? 'TECHNICIAN_LEAVE_APPROVED'
+          : 'TECHNICIAN_LEAVE_REJECTED',
+      resourceType: 'TECHNICIAN_LEAVE_REQUEST',
+      resourceId: req.id,
+      details: {
+        technicianId: req.technicianId,
+        technicianName: req.technician.fullName,
+        startDate: startKey,
+        endDate: endKey,
+        daysCount: req.daysCount,
+        materializedDays,
+        adminNote,
+      },
+    });
+
+    return {
+      id: req.id,
+      status: nextStatus,
+      startDate: startKey,
+      endDate: endKey,
+      materializedDays,
+      adminNote,
+      reviewedByName: adminName,
+      reviewedAt: now.toISOString(),
+    };
+  }
 
   private async resolveAdminName(adminId: string): Promise<string> {
     const user = await this.prisma.user.findUnique({
@@ -377,12 +1369,30 @@ export class B2bAttendanceService {
     const monthInfo = parseIstMonthKey(dateKey.slice(0, 7), now);
 
     // Fetch existing attendance rows for this date (includes historical rows
-    // even if a technician later switched to TASK_BASED).
-    const dayRows = await this.prisma.technicianAttendance.findMany({
-      where: { attendanceDate: targetDate },
-    });
+    // even if a technician later switched to TASK_BASED) + pending leave count.
+    const [dayRows, pendingLeaveCount] = await Promise.all([
+      this.prisma.technicianAttendance.findMany({
+        where: { attendanceDate: targetDate },
+      }),
+      this.prisma.technicianLeaveRequest.count({
+        where: { status: 'PENDING' },
+      }),
+    ]);
     const recordByTechId = new Map(dayRows.map((r) => [r.technicianId, r]));
     const historicalTechIds = Array.from(recordByTechId.keys());
+
+    // Pre-sign all check-in selfie photos in parallel
+    const signedPhotoMap = new Map<string, string | null>();
+    await Promise.all(
+      dayRows
+        .filter((r) => r.checkInPhotoKey)
+        .map(async (r) => {
+          signedPhotoMap.set(
+            r.technicianId,
+            await this.signCheckInPhoto(r.checkInPhotoKey),
+          );
+        }),
+    );
 
     // Eligible active JOB_BASED technicians + anyone who already has a row on targetDate.
     const technicians = await this.prisma.technicianProfile.findMany({
@@ -656,6 +1666,12 @@ export class B2bAttendanceService {
               checkOutTime: rec.checkOutTime,
               workHours: rec.workHours,
               notes: rec.notes,
+              checkInPhotoUrl: signedPhotoMap.get(t.id) ?? null,
+              checkInAt: rec.checkInAt?.toISOString() ?? null,
+              autoOfflineAt: rec.autoOfflineAt?.toISOString() ?? null,
+              lateMinutes: rec.lateMinutes ?? null,
+              source: rec.source ?? 'ADMIN',
+              isManualOverride: Boolean(rec.isManualOverride),
               markedByAdminName: rec.markedByAdminName,
               updatedByAdminName: rec.updatedByAdminName,
               createdAt: rec.createdAt.toISOString(),
@@ -842,6 +1858,7 @@ export class B2bAttendanceService {
         completionRate,
         activeInFieldCount,
         suggestedPresentCount,
+        pendingLeaveCount,
       },
       recentDays,
       filters: {
@@ -922,6 +1939,8 @@ export class B2bAttendanceService {
           checkOutTime: shift.checkOutTime,
           workHours: shift.workHours,
           notes,
+          source: 'ADMIN',
+          isManualOverride: true,
           updatedByAdminId: adminId,
           updatedByAdminName: adminName,
         },
@@ -937,6 +1956,8 @@ export class B2bAttendanceService {
             checkOutTime: shift.checkOutTime,
             workHours: shift.workHours,
             notes,
+            source: 'ADMIN',
+            isManualOverride: true,
             markedByAdminId: adminId,
             markedByAdminName: adminName,
           },
@@ -961,6 +1982,8 @@ export class B2bAttendanceService {
               checkOutTime: shift.checkOutTime,
               workHours: shift.workHours,
               notes,
+              source: 'ADMIN',
+              isManualOverride: true,
               updatedByAdminId: adminId,
               updatedByAdminName: adminName,
             },
@@ -1115,6 +2138,8 @@ export class B2bAttendanceService {
               checkOutTime: shift.checkOutTime,
               workHours: shift.workHours,
               ...(notes !== null ? { notes } : {}),
+              source: 'ADMIN',
+              isManualOverride: true,
               updatedByAdminId: adminId,
               updatedByAdminName: adminName,
             },
@@ -1129,6 +2154,8 @@ export class B2bAttendanceService {
               checkOutTime: shift.checkOutTime,
               workHours: shift.workHours,
               notes,
+              source: 'ADMIN',
+              isManualOverride: true,
               markedByAdminId: adminId,
               markedByAdminName: adminName,
             },
@@ -1565,6 +2592,14 @@ export class B2bAttendanceService {
     const monthRowByDate = new Map(
       monthRowsDetailed.map((r) => [dayKeyOf(r.attendanceDate), r]),
     );
+    const monthPhotoMap = new Map<string, string | null>();
+    await Promise.all(
+      monthRowsDetailed
+        .filter((r) => r.checkInPhotoKey)
+        .map(async (r) => {
+          monthPhotoMap.set(r.id, await this.signCheckInPhoto(r.checkInPhotoKey));
+        }),
+    );
 
     // Index B2B field activity by IST date within the requested month
     const activityByDate = new Map<
@@ -1625,6 +2660,11 @@ export class B2bAttendanceService {
               checkOutTime: rec.checkOutTime,
               workHours: rec.workHours,
               notes: rec.notes,
+              checkInAt: rec.checkInAt?.toISOString() ?? null,
+              lateMinutes: rec.lateMinutes ?? null,
+              source: rec.source ?? 'ADMIN',
+              isManualOverride: Boolean(rec.isManualOverride),
+              checkInPhotoUrl: monthPhotoMap.get(rec.id) ?? null,
               markedByAdminName: rec.markedByAdminName,
               updatedByAdminName: rec.updatedByAdminName,
               updatedAt: rec.updatedAt.toISOString(),

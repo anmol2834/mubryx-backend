@@ -94,6 +94,28 @@ export class AdminTechniciansController {
     return this.techniciansService.getDocumentSignedUrl(id, docId);
   }
 
+  @Patch(':id/bank-details/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify or unverify a technician bank account and UPI details' })
+  async verifyBankDetails(
+    @Param('id') technicianId: string,
+    @Body() body: { isVerified: boolean; upiVerified?: boolean; reason?: string },
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const adminUserId = user?.userId || user?.sub || user?.id;
+    const { ip, userAgent } = getIpAndAgent(req);
+    return this.techniciansService.verifyBankDetails(
+      technicianId,
+      Boolean(body.isVerified),
+      body.upiVerified,
+      body.reason,
+      adminUserId,
+      ip,
+      userAgent,
+    );
+  }
+
   @Patch(':id/documents/:docId/status')
   @ApiOperation({ summary: 'Verify or reject a technician document by technician ID and document ID' })
   async updateTechnicianDocumentStatus(
@@ -113,6 +135,7 @@ export class AdminTechniciansController {
       adminUserId,
       ip,
       userAgent,
+      technicianId,
     );
   }
 }

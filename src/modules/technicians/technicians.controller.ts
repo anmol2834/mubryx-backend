@@ -28,6 +28,10 @@ import {
 } from './dto/auth.dto';
 import {
   UpdateBasicInfoDto,
+  UpdateProfileDto,
+  RequestEmailChangeOtpDto,
+  VerifyEmailChangeOtpDto,
+  UpsertBankDetailsDto,
   UpdateSkillsDto,
   UpdateExperienceDto,
   UpdateStatusDto,
@@ -62,10 +66,10 @@ export class TechniciansController {
   @Public()
   @Post('auth/request-otp')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Request OTP for Technician Login/Signup' })
+  @ApiOperation({ summary: 'Request dual-channel (SMS + Email) OTP for Technician Sign-In or Onboarding' })
   @ApiResponse({ status: 200, description: 'OTP sent successfully' })
   async requestOtp(@Body() dto: TechnicianRequestOtpDto) {
-    return this.techniciansService.requestOtp(dto.phone);
+    return this.techniciansService.requestOtp(dto);
   }
 
   @Public()
@@ -73,8 +77,11 @@ export class TechniciansController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify OTP and get Technician token' })
   @ApiResponse({ status: 200, description: 'OTP verified successfully' })
-  async verifyOtp(@Body() dto: TechnicianVerifyOtpDto) {
-    return this.techniciansService.verifyOtp(dto);
+  async verifyOtp(
+    @Body() dto: TechnicianVerifyOtpDto,
+    @Headers('user-agent') userAgent: string,
+  ) {
+    return this.techniciansService.verifyOtp(dto, userAgent);
   }
 
   @Public()
@@ -127,9 +134,56 @@ export class TechniciansController {
   @ApiOperation({
     summary: 'Get current technician profile and onboarding status',
   })
-  async getProfile(@CurrentUser() user: any) {
+  async getProfile(
+    @CurrentUser() user: any,
+    @Query('refresh') refresh?: string,
+  ) {
     const userId = getUserIdFromUser(user);
-    return this.techniciansService.getProfile(userId);
+    return this.techniciansService.getProfile(userId, refresh === 'true');
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Patch('profile')
+  @ApiOperation({
+    summary: 'Update technician name and city from profile editor',
+  })
+  async updateProfile(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateProfileDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    return this.techniciansService.updateProfile(userId, dto);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('profile/email/request-otp')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Send verification OTP to a new email address before updating login email',
+  })
+  async requestEmailChangeOtp(
+    @CurrentUser() user: any,
+    @Body() dto: RequestEmailChangeOtpDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    return this.techniciansService.requestEmailChangeOtp(userId, dto.newEmail);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('profile/email/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Verify OTP and atomically switch technician login email',
+  })
+  async verifyEmailChangeOtp(
+    @CurrentUser() user: any,
+    @Body() dto: VerifyEmailChangeOtpDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    return this.techniciansService.verifyEmailChangeOtp(userId, dto.code);
   }
 
   @ApiBearerAuth()
@@ -176,15 +230,24 @@ export class TechniciansController {
       }
 
       const rawType = (data.fields as any)?.documentType;
-      const documentType = (
+      const rawDocType = String(
         (req.query as any)?.documentType ||
-        (typeof rawType === 'object' ? rawType?.value : rawType)
-      ) as DocumentType;
+          (typeof rawType === 'object' ? rawType?.value : rawType) ||
+          '',
+      )
+        .trim()
+        .toUpperCase();
 
-      if (!documentType) {
+      if (!rawDocType) {
         throw new BadRequestException('documentType field is required');
       }
+      if (!Object.values(DocumentType).includes(rawDocType as DocumentType)) {
+        throw new BadRequestException(
+          `Invalid documentType. Allowed values: ${Object.values(DocumentType).join(', ')}`,
+        );
+      }
 
+      const documentType = rawDocType as DocumentType;
       const buffer = await data.toBuffer();
       return await this.techniciansService.uploadDocument(userId, documentType, {
         buffer,
@@ -270,6 +333,66 @@ export class TechniciansController {
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
+  @Get('bank-details')
+  @ApiOperation({ summary: 'Get authenticated technician bank details and passbook document' })
+  async getBankDetails(@CurrentUser() user: any) {
+    const userId = getUserIdFromUser(user);
+    return this.techniciansService.getBankDetails(userId);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Put('bank-details')
+  @ApiOperation({ summary: 'Create or update technician bank details (onboarding and profile self-service)' })
+  async upsertBankDetails(
+    @CurrentUser() user: any,
+    @Body() dto: UpsertBankDetailsDto,
+  ) {
+    const userId = getUserIdFromUser(user);
+    return this.techniciansService.upsertBankDetails(userId, dto);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('bank-details/passbook')
+  @ApiOperation({ summary: 'Upload technician bank passbook or cancelled cheque photo' })
+  async uploadPassbookDocument(
+    @CurrentUser() user: any,
+    @Req() req: FastifyRequest,
+  ) {
+    const userId = getUserIdFromUser(user);
+
+    if (!req.isMultipart || !req.isMultipart()) {
+      throw new BadRequestException('Request must be multipart/form-data');
+    }
+
+    try {
+      const data = await req.file({
+        limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 5 },
+      });
+      if (!data) {
+        throw new BadRequestException('No passbook file was uploaded');
+      }
+
+      const buffer = await data.toBuffer();
+      return await this.techniciansService.uploadPassbookDocument(userId, {
+        buffer,
+        filename: data.filename,
+        mimetype: data.mimetype,
+      });
+    } catch (err: any) {
+      if (err instanceof HttpException) throw err;
+      if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
+        throw new BadRequestException('Passbook file size exceeds the 5MB limit.');
+      }
+      throw new BadRequestException(
+        `Passbook upload failed: ${err?.message || 'Unknown error'}`,
+      );
+    }
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @Put('onboarding/skills')
   @ApiOperation({ summary: 'Update selected skills (services)' })
   async updateSkills(@CurrentUser() user: any, @Body() dto: UpdateSkillsDto) {
@@ -329,6 +452,12 @@ export class TechniciansController {
       dto.longitude,
       dto.city,
       dto.state,
+      {
+        accuracy: dto.accuracy,
+        heading: dto.heading,
+        speed: dto.speed,
+        timestamp: dto.timestamp,
+      },
     );
   }
 

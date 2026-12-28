@@ -126,6 +126,7 @@ enum DocumentType {
   DRIVING_LICENSE
   PASSPORT
   VOTER_ID
+  PASSBOOK
   OTHER
 }
 
@@ -188,6 +189,7 @@ model TechnicianProfile {
   b2bJobRemarks          B2bJobRemark[]
   b2bJobPhotos           B2bJobPhoto[]
   attendances            TechnicianAttendance[]
+  leaveRequests          TechnicianLeaveRequest[]
 
   @@index([onboardingStatus])
   @@index([workforceMode])
@@ -239,18 +241,20 @@ model TechnicianExperience {
 }
 
 model TechnicianBankDetails {
-  id            String            @id @default(cuid())
-  technicianId  String            @unique
-  technician    TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  bankName      String
-  accountNumber String
-  ifsc          String
-  accountHolder String
-  isVerified    Boolean           @default(false)
-  upiId         String?
-  upiVerified   Boolean           @default(false)
-  createdAt     DateTime          @default(now())
-  updatedAt     DateTime          @updatedAt
+  id                 String            @id @default(cuid())
+  technicianId       String            @unique
+  technician         TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  bankName           String
+  branchName         String?
+  accountNumber      String
+  ifsc               String
+  accountHolder      String
+  passbookDocumentId String?
+  isVerified         Boolean           @default(false)
+  upiId              String?
+  upiVerified        Boolean           @default(false)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
 
   @@map("technician_bank_details")
 }
@@ -2861,20 +2865,68 @@ enum TechnicianAttendanceStatus {
   WEEK_OFF
 }
 
+enum TechnicianLeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// Leave requests submitted by JOB_BASED technicians. On admin approval,
+/// ON_LEAVE rows are materialized into technician_attendances once in a single
+/// atomic transaction for the entire [startDate, endDate] range.
+model TechnicianLeaveRequest {
+  id             String                @id @default(cuid())
+  technicianId   String
+  startDate      DateTime              @db.Date
+  endDate        DateTime              @db.Date
+  daysCount      Int
+  reason         String                @db.VarChar(500)
+  status         TechnicianLeaveStatus @default(PENDING)
+  adminNote      String?               @db.VarChar(500)
+  reviewedById   String?
+  reviewedByName String?
+  reviewedAt     DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  technician  TechnicianProfile      @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  attendances TechnicianAttendance[]
+
+  @@index([technicianId, status])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([startDate, endDate])
+  @@map("technician_leave_requests")
+}
+
 /// Daily attendance register for JOB_BASED technicians. Keyed by technician +
-/// IST calendar date (`DATE` column, UTC midnight = YYYY-MM-DD). Tracks shift
-/// timings, hours worked, notes, and full admin attribution.
+/// IST calendar date (`DATE` column, UTC midnight = YYYY-MM-DD). Supports
+/// automated selfie check-in rules, 8 PM IST auto-offline, leave approval, and
+/// manual admin overrides.
 model TechnicianAttendance {
   id                 String                     @id @default(cuid())
   technicianId       String
   attendanceDate     DateTime                   @db.Date
   status             TechnicianAttendanceStatus
-  /// Optional 24-hour IST shift timestamps in "HH:mm" format.
+  /// Optional 24-hour IST shift timestamps in "HH:mm" format (legacy fields retained).
   checkInTime        String?                    @db.VarChar(5)
   checkOutTime       String?                    @db.VarChar(5)
   /// Computed from check-in/out or entered manually (0..24 hours).
   workHours          Float?
   notes              String?
+  /// Private S3 object key for the live Mubryx T-shirt check-in selfie.
+  checkInPhotoKey    String?
+  /// Exact UTC timestamp when the technician first checked in online for this IST date.
+  checkInAt          DateTime?
+  /// Exact UTC timestamp when the 8:00 PM IST shift-end sweep marked them offline.
+  autoOfflineAt      DateTime?
+  /// Minutes after 10:00 AM IST on first check-in (0 if on time).
+  lateMinutes        Int?
+  /// SELF_CHECKIN | AUTO_ABSENT | LEAVE_APPROVAL | ADMIN
+  source             String                     @default("ADMIN") @db.VarChar(32)
+  /// True when an admin manually marked/overrode this row (auto-sweeps skip it).
+  isManualOverride   Boolean                    @default(false)
+  leaveRequestId     String?
   markedByAdminId    String
   markedByAdminName  String
   updatedByAdminId   String?
@@ -2882,11 +2934,13 @@ model TechnicianAttendance {
   createdAt          DateTime                   @default(now())
   updatedAt          DateTime                   @updatedAt
 
-  technician TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  technician   TechnicianProfile       @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  leaveRequest TechnicianLeaveRequest? @relation(fields: [leaveRequestId], references: [id], onDelete: SetNull)
 
   @@unique([technicianId, attendanceDate])
   @@index([attendanceDate, status])
   @@index([technicianId, attendanceDate(sort: Desc)])
+  @@index([leaveRequestId])
   @@map("technician_attendances")
 }
 

@@ -268,7 +268,15 @@ describe('Accept / reject races', () => {
 
   it('a repeated accept by the winning technician succeeds again (idempotent), not "taken"', async () => {
     const prisma: any = {
-      technicianProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'tech-a', userId: 'u-a', user: { id: 'u-a' } }) },
+      technicianProfile: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'tech-a',
+          userId: 'u-a',
+          onboardingStatus: 'APPROVED',
+          isOnline: true,
+          user: { id: 'u-a', isActive: true },
+        }),
+      },
       bookingDispatch: {
         findUnique: jest.fn().mockResolvedValue({ id: 'd1', bookingId: 'booking-1', bookingItemId: 'item-1', status: 'ACCEPTED' }),
       },
@@ -282,13 +290,55 @@ describe('Accept / reject races', () => {
 
   it('accept by a different technician after someone won is a conflict', async () => {
     const prisma: any = {
-      technicianProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'tech-b', userId: 'u-b', user: { id: 'u-b' } }) },
+      technicianProfile: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'tech-b',
+          userId: 'u-b',
+          onboardingStatus: 'APPROVED',
+          isOnline: true,
+          user: { id: 'u-b', isActive: true },
+        }),
+      },
       bookingDispatch: {
         findUnique: jest.fn().mockResolvedValue({ id: 'd2', bookingId: 'booking-1', bookingItemId: 'item-1', status: 'ACCEPTED' }),
       },
       bookingItem: { findUnique: jest.fn().mockResolvedValue({ technicianId: 'tech-a' }) },
     };
     await expect(makeAssignment(prisma).acceptBooking('u-b', 'booking-1', 'item-1')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('accept by a technician who moved outside 25 km (Ahmedabad -> Surat) is rejected', async () => {
+    const prisma: any = {
+      technicianProfile: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'tech-far',
+          userId: 'u-far',
+          onboardingStatus: 'APPROVED',
+          isOnline: true,
+          latitude: 21.1702, // Surat
+          longitude: 72.8311,
+          lastLocationUpdatedAt: new Date(),
+          user: { id: 'u-far', isActive: true },
+        }),
+      },
+      bookingDispatch: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'd-far',
+          bookingId: 'booking-ahd',
+          bookingItemId: 'item-ahd',
+          status: 'OFFERED',
+          distanceKm: 2.0,
+        }),
+      },
+      bookingItem: {
+        findUnique: jest.fn().mockResolvedValue({
+          booking: { serviceLatitude: 23.0225, serviceLongitude: 72.5714 }, // Ahmedabad
+        }),
+      },
+    };
+    await expect(makeAssignment(prisma).acceptBooking('u-far', 'booking-ahd', 'item-ahd')).rejects.toMatchObject({
+      status: 409,
+    });
   });
 
   it('a reject racing an accept never overwrites it and triggers no re-dispatch', async () => {
@@ -318,6 +368,12 @@ describe('DispatchReminderService sweep', () => {
     const keys = new Map<string, number>();
     return {
       setNx: jest.fn(async (key: string, _v: string, ttl: number) => {
+        const exp = keys.get(key);
+        if (exp && exp > Date.now()) return false;
+        keys.set(key, Date.now() + ttl * 1000);
+        return true;
+      }),
+      tryAcquireLock: jest.fn(async (key: string, _v: string, ttl: number) => {
         const exp = keys.get(key);
         if (exp && exp > Date.now()) return false;
         keys.set(key, Date.now() + ttl * 1000);

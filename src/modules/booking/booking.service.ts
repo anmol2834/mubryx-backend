@@ -353,11 +353,13 @@ export class BookingService {
     }
 
     // ── 2b. Validate Coverage & Serviceability (Phase A & B) ───────────────────
+    // Prefer authoritative verified/stored postalCode over regex on free-text address
+    // (avoids random 6-digit building/phone numbers hijacking the booking's city).
     const embeddedAddressPin = address.completeAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1];
     let rawPin =
-      embeddedAddressPin ||
       address.verifiedPostalCode ||
-      address.postalCode;
+      address.postalCode ||
+      embeddedAddressPin;
 
     if (!rawPin || rawPin.length !== 6) {
       const resolved = await this.coverageService.resolveAuthoritativePostalCode({
@@ -444,11 +446,11 @@ export class BookingService {
         } else {
           const discrepancyKm = calculateHaversineDistanceKm(serviceLat, serviceLng, centerLat, centerLng);
           if (discrepancyKm > 50.0) {
+            // Preserve the customer's explicit GPS pin instead of silently teleporting
+            // the booking to a postal/city centroid due to an address PIN typo.
             this.logger.warn(
-              `[createBooking] Overriding cross-city coordinate mismatch (${discrepancyKm.toFixed(1)}km) for booking PIN ${rawPin}. Correcting service coordinates to postal center (${centerLat}, ${centerLng})`,
+              `[createBooking] Customer GPS (${serviceLat}, ${serviceLng}) differs by ${discrepancyKm.toFixed(1)}km from PIN ${rawPin} center (${centerLat}, ${centerLng}); preserving explicit GPS coordinates.`,
             );
-            serviceLat = centerLat;
-            serviceLng = centerLng;
           }
         }
       }

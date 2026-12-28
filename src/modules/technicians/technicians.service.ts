@@ -1,6 +1,11 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
   ForbiddenException,
   Inject,
@@ -34,9 +39,43 @@ import {
 import { DocumentType, OnboardingStatus } from '../../generated/prisma/client';
 import * as crypto from 'crypto';
 import { resolveStoredMediaUrl } from '../../infrastructure/storage/media-key.util';
-import { TechnicianVerifyOtpDto } from './dto/auth.dto';
+import { EmailService, maskEmail } from '../../infrastructure/mail/email.service';
+import {
+  TechnicianAuthMode,
+  TechnicianRequestOtpDto,
+  TechnicianVerifyOtpDto,
+} from './dto/auth.dto';
+
+interface TechnicianAuthChallenge {
+  phone: string;
+  email: string | null;
+  mode: TechnicianAuthMode | 'LEGACY';
+  userId: string | null;
+  smsDelivered: boolean;
+  emailDelivered: boolean;
+  emailToAttach: string | null;
+}
+
+const TECH_AUTH_CHALLENGE_TTL_SEC = 30 * 60; // 30m so resend works even after 5m OTP expiry
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function normalizeEmail(raw?: string | null): string | null {
+  const cleaned = String(raw ?? '').trim().toLowerCase();
+  if (!cleaned || cleaned.length > 160 || !EMAIL_REGEX.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+function maskPhone(phone: string | null | undefined): string {
+  const clean = String(phone ?? '').replace(/\D/g, '').slice(-10);
+  if (clean.length < 4) return '+91 ••••••••';
+  return `+91 ••••••${clean.slice(-4)}`;
+}
 import {
   UpdateBasicInfoDto,
+  UpdateProfileDto,
+  UpsertBankDetailsDto,
   UpdateSkillsDto,
   UpdateExperienceDto,
 } from './dto/onboarding.dto';
@@ -55,64 +94,404 @@ export class TechniciansService {
     @Optional() private readonly realtimeService?: RealtimeService,
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly dispatchService?: DispatchService,
+    @Optional() private readonly emailService?: EmailService,
   ) {}
 
-  async requestOtp(phone: string) {
-    const normalizedPhone = normalizeIndianPhoneNumber(phone);
+  private challengeKey(challengeId: string): string {
+    return `tech:auth:challenge:${challengeId}`;
+  }
+
+  private async saveChallenge(
+    challengeId: string,
+    payload: TechnicianAuthChallenge,
+  ): Promise<void> {
+    await this.redis.set(
+      this.challengeKey(challengeId),
+      JSON.stringify(payload),
+      TECH_AUTH_CHALLENGE_TTL_SEC,
+    );
+  }
+
+  private async loadChallenge(
+    challengeId: string,
+  ): Promise<TechnicianAuthChallenge | null> {
+    try {
+      const raw = await this.redis.get(this.challengeKey(challengeId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as TechnicianAuthChallenge;
+      if (!parsed || typeof parsed.phone !== 'string' || !parsed.phone) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private buildOtpMessage(
+    smsOk: boolean,
+    emailOk: boolean,
+    emailExpected: boolean,
+  ): string {
+    if (smsOk && emailOk) {
+      return 'OTP sent to your mobile number and email address.';
+    }
+    if (smsOk && !emailExpected) {
+      return 'OTP sent to your registered mobile number.';
+    }
+    if (smsOk && !emailOk) {
+      return 'OTP sent via SMS. Email delivery is temporarily unavailable.';
+    }
+    if (!smsOk && emailOk) {
+      return 'OTP sent to your email address. SMS delivery is temporarily unavailable.';
+    }
+    return 'OTP sent successfully.';
+  }
+
+  async requestOtp(input: TechnicianRequestOtpDto | string) {
+    const dto: TechnicianRequestOtpDto =
+      typeof input === 'string' ? { phone: input } : input || {};
+
+    let normalizedPhone: string | null = null;
+    let targetEmail: string | null = null;
+    let emailToAttach: string | null = null;
+    let recipientName: string | null = null;
+    let existingUserId: string | null = null;
+    let resolvedMode: TechnicianAuthMode | 'LEGACY' = 'LEGACY';
+    let challengeId = crypto.randomBytes(24).toString('base64url');
+    let includeLegacyRawPhone = false;
+
+    if (dto.challengeId) {
+      const existing = await this.loadChallenge(dto.challengeId);
+      if (!existing) {
+        throw new BadRequestException(
+          'Your verification session expired. Please enter your details again.',
+        );
+      }
+      challengeId = dto.challengeId;
+      normalizedPhone = existing.phone;
+      resolvedMode = existing.mode;
+      emailToAttach = existing.emailToAttach;
+      targetEmail = existing.email;
+
+      const user = await this.prisma.user.findUnique({
+        where: { phone: normalizedPhone },
+      });
+      if (user) {
+        if (!user.isActive) {
+          await this.redis.del(this.challengeKey(challengeId));
+          throw new ForbiddenException(
+            'Your account has been deactivated. Please contact Mubryx support.',
+          );
+        }
+        existingUserId = user.id;
+        recipientName = user.name;
+        if (user.email) {
+          targetEmail = user.email.trim().toLowerCase();
+          emailToAttach = null;
+        }
+      }
+    } else if (dto.mode === 'ONBOARD') {
+      resolvedMode = 'ONBOARD';
+      normalizedPhone = normalizeIndianPhoneNumber(dto.phone || '');
+      if (!normalizedPhone) {
+        throw new BadRequestException('Please enter a valid 10-digit Indian mobile number.');
+      }
+      const normalizedEmail = normalizeEmail(dto.email);
+      if (!normalizedEmail) {
+        throw new BadRequestException('Please enter a valid email address.');
+      }
+
+      const [userByPhone, userByEmail] = await Promise.all([
+        this.prisma.user.findUnique({ where: { phone: normalizedPhone } }),
+        this.prisma.user.findFirst({
+          where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+        }),
+      ]);
+
+      if (
+        (userByPhone && !userByPhone.isActive) ||
+        (userByEmail && !userByEmail.isActive)
+      ) {
+        throw new ForbiddenException(
+          'Your account has been deactivated. Please contact Mubryx support.',
+        );
+      }
+
+      if (userByPhone && userByEmail && userByPhone.id !== userByEmail.id) {
+        throw new ConflictException(
+          'This email address is already linked to a different mobile number. Please sign in or use a different email.',
+        );
+      }
+      if (userByEmail && !userByPhone) {
+        throw new ConflictException(
+          'This email address is already registered with a different mobile number. Please switch to Sign In.',
+        );
+      }
+      if (
+        userByPhone &&
+        userByPhone.email &&
+        userByPhone.email.trim().toLowerCase() !== normalizedEmail
+      ) {
+        throw new ConflictException(
+          'This mobile number is already registered with a different email address. Please switch to Sign In.',
+        );
+      }
+
+      existingUserId = userByPhone?.id || null;
+      recipientName = userByPhone?.name || null;
+      targetEmail = normalizedEmail;
+      emailToAttach = userByPhone?.email ? null : normalizedEmail;
+    } else if (dto.mode === 'SIGN_IN' || (dto.identifier && dto.identifier.trim().length > 0)) {
+      resolvedMode = 'SIGN_IN';
+      const rawIdentifier = String(dto.identifier || dto.phone || dto.email || '').trim();
+      if (!rawIdentifier) {
+        throw new BadRequestException('Please enter your registered email address or mobile number.');
+      }
+
+      let user: any = null;
+      if (rawIdentifier.includes('@')) {
+        const parsedEmail = normalizeEmail(rawIdentifier);
+        if (!parsedEmail) {
+          throw new BadRequestException('Please enter a valid email address.');
+        }
+        user = await this.prisma.user.findFirst({
+          where: { email: { equals: parsedEmail, mode: 'insensitive' } },
+        });
+      } else {
+        const parsedPhone = normalizeIndianPhoneNumber(rawIdentifier);
+        if (!parsedPhone) {
+          throw new BadRequestException(
+            'Please enter a valid 10-digit Indian mobile number or email address.',
+          );
+        }
+        user = await this.prisma.user.findUnique({
+          where: { phone: parsedPhone },
+        });
+      }
+
+      if (!user) {
+        throw new NotFoundException(
+          'No technician account found for these details. New here? Switch to Onboard and enter both your email address and mobile number.',
+        );
+      }
+      if (!user.isActive) {
+        throw new ForbiddenException(
+          'Your account has been deactivated. Please contact Mubryx support.',
+        );
+      }
+
+      normalizedPhone = user.phone;
+      targetEmail = user.email ? String(user.email).trim().toLowerCase() : null;
+      recipientName = user.name;
+      existingUserId = user.id;
+    } else if (dto.phone) {
+      // Backward compatibility for older Play Store app versions sending { phone } only.
+      resolvedMode = 'LEGACY';
+      includeLegacyRawPhone = true;
+      normalizedPhone = normalizeIndianPhoneNumber(dto.phone);
+      if (!normalizedPhone) {
+        throw new BadRequestException('Invalid Indian mobile number');
+      }
+      const user = await this.prisma.user.findUnique({
+        where: { phone: normalizedPhone },
+      });
+      if (user) {
+        if (!user.isActive) {
+          throw new ForbiddenException(
+            'Your account has been deactivated. Please contact Mubryx support.',
+          );
+        }
+        existingUserId = user.id;
+        recipientName = user.name;
+        targetEmail = user.email ? user.email.trim().toLowerCase() : null;
+      }
+    } else {
+      throw new BadRequestException(
+        'Please enter your registered email address or mobile number.',
+      );
+    }
+
     if (!normalizedPhone) {
       throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    // Review account: seed static OTP hash instead of sending SMS
+    // Play Store review account: seed static OTP hash without sending real SMS or email.
     if (this.reviewAccountService.isReviewPhone(normalizedPhone)) {
-      await this.reviewAccountService.seedReviewOtp(normalizedPhone);
-      return {
-        message: 'OTP sent successfully',
+      await this.reviewAccountService.seedReviewOtp(normalizedPhone, 'technician');
+      await this.saveChallenge(challengeId, {
         phone: normalizedPhone,
+        email: targetEmail,
+        mode: resolvedMode,
+        userId: existingUserId,
+        smsDelivered: true,
+        emailDelivered: Boolean(targetEmail),
+        emailToAttach: null,
+      });
+      return {
+        message: this.buildOtpMessage(true, Boolean(targetEmail), Boolean(targetEmail)),
+        ...(includeLegacyRawPhone ? { phone: normalizedPhone } : {}),
+        challengeId,
+        mode: resolvedMode,
+        phoneMasked: maskPhone(normalizedPhone),
+        emailMasked: maskEmail(targetEmail),
+        deliveryChannels: {
+          sms: true,
+          email: Boolean(targetEmail),
+        },
+        emailMissing: !targetEmail,
         expiresIn: 300,
         resendAvailableIn: 30,
       };
     }
 
-    const result = await this.otpService.requestOtp(
-      normalizedPhone,
-      'TECHNICIAN',
-      'LOGIN',
-    );
-    return {
-      message: 'OTP sent successfully',
+    const result = await this.otpService.requestDualChannelOtp({
       phone: normalizedPhone,
+      email: targetEmail,
+      actor: 'TECHNICIAN',
+      purpose: 'LOGIN',
+      emailPortal: 'TECHNICIAN',
+      emailService: this.emailService,
+      recipientName,
+      contextLabel: 'Mubryx Technician App',
+      textSmsOnly: true,
+    });
+
+    await this.saveChallenge(challengeId, {
+      phone: normalizedPhone,
+      email: targetEmail,
+      mode: resolvedMode,
+      userId: existingUserId,
+      smsDelivered: result.deliveryChannels.sms,
+      emailDelivered: result.deliveryChannels.email,
+      emailToAttach,
+    });
+
+    return {
+      message: this.buildOtpMessage(
+        result.deliveryChannels.sms,
+        result.deliveryChannels.email,
+        Boolean(targetEmail),
+      ),
+      ...(includeLegacyRawPhone ? { phone: normalizedPhone } : {}),
+      challengeId,
+      mode: resolvedMode,
+      phoneMasked: maskPhone(normalizedPhone),
+      emailMasked: maskEmail(targetEmail),
+      deliveryChannels: result.deliveryChannels,
+      emailMissing: !targetEmail,
       expiresIn: result.expiresIn,
       resendAvailableIn: result.resendAvailableIn,
     };
   }
 
-  async verifyOtp(dto: TechnicianVerifyOtpDto) {
-    const normalizedPhone = normalizeIndianPhoneNumber(dto.phone);
+  async verifyOtp(dto: TechnicianVerifyOtpDto, deviceInfo?: string) {
+    const cleanCode = String(dto.code ?? '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new BadRequestException('Please enter a valid 6-digit OTP.');
+    }
+
+    let normalizedPhone: string | null = null;
+    let emailToAttach: string | null = null;
+    let smsDelivered = true;
+    let emailDelivered = false;
+    let challengeFromRedis = false;
+
+    if (dto.challengeId) {
+      const challenge = await this.loadChallenge(dto.challengeId);
+      if (!challenge) {
+        throw new BadRequestException(
+          'Your verification session expired. Please request a new OTP.',
+        );
+      }
+      normalizedPhone = challenge.phone;
+      emailToAttach = challenge.emailToAttach;
+      smsDelivered = challenge.smsDelivered;
+      emailDelivered = challenge.emailDelivered;
+      challengeFromRedis = true;
+    } else if (dto.identifier && dto.identifier.trim().length > 0) {
+      const rawIdentifier = dto.identifier.trim();
+      if (rawIdentifier.includes('@')) {
+        const parsedEmail = normalizeEmail(rawIdentifier);
+        if (!parsedEmail) {
+          throw new BadRequestException('Please enter a valid email address.');
+        }
+        const byEmail = await this.prisma.user.findFirst({
+          where: { email: { equals: parsedEmail, mode: 'insensitive' } },
+          select: { phone: true },
+        });
+        if (!byEmail) {
+          throw new BadRequestException('OTP expired or invalid');
+        }
+        normalizedPhone = byEmail.phone;
+      } else {
+        normalizedPhone = normalizeIndianPhoneNumber(rawIdentifier);
+      }
+    } else if (dto.phone) {
+      normalizedPhone = normalizeIndianPhoneNumber(dto.phone);
+    }
+
     if (!normalizedPhone) {
       throw new BadRequestException('Invalid Indian mobile number');
     }
 
-    await this.otpService.verifyOtp(
-      normalizedPhone,
-      dto.code,
-      'TECHNICIAN',
-      'LOGIN',
-    );
+    if (this.reviewAccountService.isReviewPhone(normalizedPhone)) {
+      if (!this.reviewAccountService.validateReviewOtp(normalizedPhone, cleanCode)) {
+        throw new BadRequestException(
+          'Invalid OTP. Please check the code and try again.',
+        );
+      }
+      await this.reviewAccountService.reseedAfterVerify(
+        normalizedPhone,
+        'technician',
+      );
+    } else {
+      await this.otpService.verifyOtp(
+        normalizedPhone,
+        cleanCode,
+        'TECHNICIAN',
+        'LOGIN',
+      );
+    }
 
     let user = await this.prisma.user.findUnique({
       where: { phone: normalizedPhone },
     });
 
+    if (user && !user.isActive) {
+      if (dto.challengeId) {
+        await this.redis.del(this.challengeKey(dto.challengeId));
+      }
+      throw new ForbiddenException(
+        'Your account has been deactivated. Please contact Mubryx support.',
+      );
+    }
+
+    // Only persist a newly collected email if SMTP actually accepted sending the OTP to it.
+    const verifiedEmailToSet =
+      challengeFromRedis && emailToAttach && emailDelivered
+        ? emailToAttach
+        : null;
+
     if (!user) {
-      user = await this.prisma.user.create({
-        data: {
-          phone: normalizedPhone,
-          name: dto.fullName || null,
-          role: 'TECHNICIAN',
-          roles: ['TECHNICIAN'],
-        },
-      });
+      try {
+        user = await this.prisma.user.create({
+          data: {
+            phone: normalizedPhone,
+            email: verifiedEmailToSet,
+            name: dto.fullName?.trim() || null,
+            role: 'TECHNICIAN',
+            roles: ['TECHNICIAN'],
+          },
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          throw new ConflictException(
+            'This mobile number or email address is already registered. Please sign in instead.',
+          );
+        }
+        throw err;
+      }
     } else {
       const existingRoles: any[] =
         Array.isArray((user as any).roles) && (user as any).roles.length > 0
@@ -125,13 +504,31 @@ export class TechniciansService {
           ? user.role
           : 'TECHNICIAN';
 
-      user = await this.prisma.user.update({
-        where: { id: user.id },
-        data: {
-          role: primaryRole,
-          roles: { set: mergedRoles as any },
-        },
-      });
+      const shouldAttachEmail = Boolean(!user.email && verifiedEmailToSet);
+      const shouldUpdateName = Boolean(
+        dto.fullName &&
+          dto.fullName.trim().length > 0 &&
+          (!user.name || user.name.trim() === ''),
+      );
+
+      try {
+        user = await this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            role: primaryRole,
+            roles: { set: mergedRoles as any },
+            ...(shouldAttachEmail ? { email: verifiedEmailToSet } : {}),
+            ...(shouldUpdateName ? { name: dto.fullName!.trim() } : {}),
+          },
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          throw new ConflictException(
+            'This email address is already linked to another account. Please sign in or use a different email.',
+          );
+        }
+        throw err;
+      }
     }
 
     let profile = await this.prisma.technicianProfile.findUnique({
@@ -139,35 +536,63 @@ export class TechniciansService {
     });
 
     if (!profile) {
-      profile = await this.prisma.technicianProfile.create({
-        data: {
-          userId: user.id,
-          fullName: user.name,
-          wallet: {
-            create: {
-              availableBalance: 0.0,
+      try {
+        profile = await this.prisma.technicianProfile.create({
+          data: {
+            userId: user.id,
+            fullName: user.name,
+            contact: user.phone,
+            wallet: {
+              create: {
+                availableBalance: 0.0,
+              },
             },
           },
-        },
-      });
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          profile = await this.prisma.technicianProfile.findUnique({
+            where: { userId: user.id },
+          });
+        } else {
+          throw err;
+        }
+      }
     }
 
-    const tokens = await this.tokenService.generateTokens(user);
+    if (!profile) {
+      throw new BadRequestException('Failed to initialize technician profile.');
+    }
 
-    // Review account: re-seed OTP hash so reviewer can log in again
-    await this.reviewAccountService.reseedAfterVerify(normalizedPhone);
+    const tokens = await this.tokenService.generateTokens(user, deviceInfo);
+
+    // Single-use cleanup for auth challenge binding
+    if (dto.challengeId) {
+      await this.redis.del(this.challengeKey(dto.challengeId));
+    }
+
+    const userRoles =
+      Array.isArray((user as any).roles) && (user as any).roles.length > 0
+        ? (user as any).roles
+        : [user.role];
 
     return {
       user: {
         id: user.id,
         fullName: user.name,
         phone: user.phone,
+        email: user.email,
         role: user.role,
-        isPhoneVerified: true,
+        roles: userRoles,
+        isPhoneVerified: smsDelivered,
+        isEmailVerified: Boolean(
+          user.email && (emailDelivered || !emailToAttach),
+        ),
       },
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       onboardingStatus: profile.onboardingStatus,
+      emailPendingVerification: Boolean(emailToAttach && !emailDelivered),
     };
   }
 
@@ -178,15 +603,17 @@ export class TechniciansService {
     return this.tokenService.rotateTokens(refreshToken, deviceInfo);
   }
 
-  async getProfile(userId: string) {
+  async getProfile(userId: string, forceRefresh = false) {
     const cacheKey = `technician:profile:${userId}`;
-    try {
-      const cached = await this.redis.get(cacheKey);
-      if (cached) {
-        return JSON.parse(cached);
+    if (!forceRefresh) {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (cached) {
+          return JSON.parse(cached);
+        }
+      } catch {
+        // Redis fallback
       }
-    } catch {
-      // Redis fallback
     }
 
     let profile: any = await this.prisma.technicianProfile.findUnique({
@@ -234,6 +661,16 @@ export class TechniciansService {
       this.storageProvider,
       profile.profilePhoto,
     );
+    const passbookDocument = await this.resolvePassbookDocument(profile.documents || []);
+    const enrichedBankDetails = profile.bankDetails
+      ? {
+          ...profile.bankDetails,
+          branchName: profile.bankDetails.branchName || null,
+          passbookDocumentId:
+            profile.bankDetails.passbookDocumentId || passbookDocument?.id || null,
+          passbookDocument,
+        }
+      : null;
 
     // Use optimized aggregate queries with Redis cache
     const performance = await this.getPerformance(userId);
@@ -317,6 +754,8 @@ export class TechniciansService {
     const result = {
       ...profile,
       profilePhoto: signedProfilePhoto,
+      bankDetails: enrichedBankDetails,
+      passbookDocument,
       phone: profile.user?.phone,
       email: profile.user?.email,
       joinedDate: profile.user?.createdAt,
@@ -362,6 +801,7 @@ export class TechniciansService {
         fullName: true,
         isOnline: true,
         onboardingStatus: true,
+        workforceMode: true,
         userId: true,
         rating: true,
       },
@@ -438,6 +878,7 @@ export class TechniciansService {
       fullName: profile.fullName,
       isOnline: profile.isOnline,
       onboardingStatus: profile.onboardingStatus,
+      workforceMode: profile.workforceMode,
       rating: profile.rating,
       activeJob,
       upcomingJobs,
@@ -671,20 +1112,33 @@ export class TechniciansService {
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
-    if (dto.fullName) {
+    const cleanFullName = dto.fullName?.trim();
+    if (cleanFullName) {
       await this.prisma.user.update({
         where: { id: userId },
-        data: { name: dto.fullName },
+        data: { name: cleanFullName },
       });
     }
 
     const contactToSave =
-      dto.contact || profile.contact || profile.user?.phone || null;
+      dto.contact?.trim() || profile.contact || profile.user?.phone || null;
 
-    return this.prisma.technicianProfile.update({
+    const updated = await this.prisma.technicianProfile.update({
       where: { userId },
       data: {
-        ...dto,
+        ...(cleanFullName !== undefined ? { fullName: cleanFullName } : {}),
+        ...(dto.dateOfBirth !== undefined ? { dateOfBirth: dto.dateOfBirth.trim() } : {}),
+        ...(dto.gender !== undefined ? { gender: dto.gender } : {}),
+        ...(dto.currentCity !== undefined ? { currentCity: dto.currentCity.trim() } : {}),
+        ...(dto.currentState !== undefined ? { currentState: dto.currentState.trim() } : {}),
+        ...(dto.pinCode !== undefined ? { pinCode: dto.pinCode.trim() } : {}),
+        ...(dto.bio !== undefined ? { bio: dto.bio.trim() } : {}),
+        ...(typeof dto.latitude === 'number' && Number.isFinite(dto.latitude)
+          ? { latitude: dto.latitude }
+          : {}),
+        ...(typeof dto.longitude === 'number' && Number.isFinite(dto.longitude)
+          ? { longitude: dto.longitude }
+          : {}),
         contact: contactToSave,
       },
       include: {
@@ -693,6 +1147,668 @@ export class TechniciansService {
         skills: true,
       },
     });
+
+    await Promise.allSettled([
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`cache:admin:technician:${profile.id}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+    ]);
+
+    return updated;
+  }
+
+  async updateProfile(userId: string, dto: UpdateProfileDto) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { user: { select: { id: true, name: true, phone: true, email: true } } },
+    });
+    if (!profile) {
+      throw new BadRequestException('Technician profile not found');
+    }
+
+    const cleanName = dto.fullName !== undefined ? dto.fullName.trim() : undefined;
+    const cleanCity = dto.currentCity !== undefined ? dto.currentCity.trim() : undefined;
+    const cleanState = dto.currentState !== undefined ? dto.currentState.trim() : undefined;
+
+    if (cleanName !== undefined && cleanName.length < 2) {
+      throw new BadRequestException('Please enter a valid full name.');
+    }
+    if (cleanCity !== undefined && cleanCity.length < 2) {
+      throw new BadRequestException('Please enter a valid city.');
+    }
+
+    if (cleanName !== undefined) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { name: cleanName },
+      });
+    }
+
+    const updated = await this.prisma.technicianProfile.update({
+      where: { userId },
+      data: {
+        ...(cleanName !== undefined ? { fullName: cleanName } : {}),
+        ...(cleanCity !== undefined ? { currentCity: cleanCity } : {}),
+        ...(cleanState !== undefined ? { currentState: cleanState } : {}),
+        ...(typeof dto.latitude === 'number' && Number.isFinite(dto.latitude)
+          ? { latitude: dto.latitude }
+          : {}),
+        ...(typeof dto.longitude === 'number' && Number.isFinite(dto.longitude)
+          ? { longitude: dto.longitude }
+          : {}),
+      },
+      include: {
+        user: { select: { id: true, name: true, phone: true, email: true, role: true } },
+      },
+    });
+
+    await Promise.allSettled([
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`tech:profile:${userId}`),
+      this.redis.del(`cache:admin:technician:${profile.id}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+    ]);
+
+    return {
+      user: {
+        id: updated.user.id,
+        fullName: updated.user.name,
+        phone: updated.user.phone,
+        email: updated.user.email,
+        role: updated.user.role,
+      },
+      fullName: updated.fullName,
+      currentCity: updated.currentCity,
+      currentState: updated.currentState,
+      latitude: updated.latitude,
+      longitude: updated.longitude,
+    };
+  }
+
+  private emailChangeKey(userId: string): string {
+    return `tech:email-change:${userId}`;
+  }
+
+  private emailChangeCooldownKey(userId: string): string {
+    return `tech:email-change:cooldown:${userId}`;
+  }
+
+  private hashEmailChangeOtp(userId: string, newEmail: string, code: string): string {
+    const secret =
+      process.env.OTP_HASH_SECRET ||
+      process.env.JWT_ACCESS_SECRET ||
+      'mubryx-secure-otp-hash-secret-2026';
+    return crypto
+      .createHmac('sha256', secret)
+      .update(`tech-email-change:${userId}:${newEmail}:${code}`)
+      .digest('hex');
+  }
+
+  async requestEmailChangeOtp(userId: string, rawEmail: string) {
+    const normalizedEmail = normalizeEmail(rawEmail);
+    if (!normalizedEmail) {
+      throw new BadRequestException('Please enter a valid email address.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true, phone: true, email: true, isActive: true },
+    });
+    if (!user) {
+      throw new NotFoundException('User account not found.');
+    }
+    if (!user.isActive) {
+      throw new ForbiddenException(
+        'Your account has been deactivated. Please contact Mubryx support.',
+      );
+    }
+
+    if (user.email && user.email.trim().toLowerCase() === normalizedEmail) {
+      throw new BadRequestException(
+        'This is already your current registered email address.',
+      );
+    }
+
+    const taken = await this.prisma.user.findFirst({
+      where: {
+        email: { equals: normalizedEmail, mode: 'insensitive' },
+        id: { not: userId },
+      },
+      select: { id: true },
+    });
+    if (taken) {
+      throw new ConflictException(
+        'This email address is already registered to another account.',
+      );
+    }
+
+    const cooldownKey = this.emailChangeCooldownKey(userId);
+    const lockAcquired = await this.redis.setNx(cooldownKey, '1', 30);
+    if (!lockAcquired) {
+      const ttl = await this.redis.ttl(cooldownKey);
+      throw new HttpException(
+        `Please wait ${ttl > 0 ? ttl : 30} seconds before requesting another OTP.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    if (!this.emailService) {
+      await this.redis.del(cooldownKey);
+      throw new ServiceUnavailableException(
+        'Email verification service is temporarily unavailable.',
+      );
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const expiresIn = 300;
+    const payload = {
+      newEmail: normalizedEmail,
+      otpHash: this.hashEmailChangeOtp(userId, normalizedEmail, otp),
+      attempts: 0,
+    };
+
+    const key = this.emailChangeKey(userId);
+    await this.redis.set(key, JSON.stringify(payload), expiresIn);
+
+    const dispatch = await this.emailService.sendOtpEmail({
+      to: normalizedEmail,
+      otp,
+      portal: 'TECHNICIAN',
+      recipientName: user.name || 'Partner',
+      contextLabel: 'Email Address Update Verification',
+      expiresInSeconds: expiresIn,
+    });
+
+    if (dispatch.status !== 'ACCEPTED') {
+      await this.redis.del(key, cooldownKey);
+      throw new ServiceUnavailableException(
+        'Could not send the verification code to that email address. Please check the email and try again.',
+      );
+    }
+
+    return {
+      message: 'Verification OTP sent to your new email address.',
+      emailMasked: maskEmail(normalizedEmail),
+      expiresIn,
+      resendAvailableIn: 30,
+    };
+  }
+
+  async verifyEmailChangeOtp(userId: string, rawCode: string) {
+    const cleanCode = String(rawCode ?? '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new BadRequestException('Please enter a valid 6-digit OTP.');
+    }
+
+    const key = this.emailChangeKey(userId);
+    const raw = await this.redis.get(key);
+    if (!raw) {
+      throw new BadRequestException(
+        'Verification code expired. Please request a new OTP.',
+      );
+    }
+
+    let state: { newEmail: string; otpHash: string; attempts: number };
+    try {
+      state = JSON.parse(raw);
+    } catch {
+      await this.redis.del(key);
+      throw new BadRequestException(
+        'Verification session invalid. Please request a new OTP.',
+      );
+    }
+
+    if (state.attempts >= 5) {
+      await this.redis.del(key);
+      throw new HttpException(
+        'Too many invalid attempts. Please request a new OTP.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const expectedBuf = Buffer.from(state.otpHash, 'hex');
+    const providedBuf = Buffer.from(
+      this.hashEmailChangeOtp(userId, state.newEmail, cleanCode),
+      'hex',
+    );
+    const isMatch =
+      expectedBuf.length === providedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+    if (!isMatch) {
+      const nextAttempts = state.attempts + 1;
+      if (nextAttempts >= 5) {
+        await this.redis.del(key);
+        throw new HttpException(
+          'Too many invalid attempts. Please request a new OTP.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      const remainingTtl = await this.redis.ttl(key);
+      await this.redis.set(
+        key,
+        JSON.stringify({ ...state, attempts: nextAttempts }),
+        remainingTtl > 0 ? remainingTtl : 180,
+      );
+      throw new BadRequestException(
+        `Invalid OTP. You have ${5 - nextAttempts} attempts left.`,
+      );
+    }
+
+    // Consume atomically via Lua when available so parallel replay cannot succeed twice
+    const client =
+      typeof this.redis.getClient === 'function' ? this.redis.getClient() : null;
+    if (client && typeof client.eval === 'function') {
+      const lua = `
+        if redis.call("GET", KEYS[1]) == ARGV[1] then
+          redis.call("DEL", KEYS[1], KEYS[2])
+          return 1
+        end
+        return 0
+      `;
+      const consumed = Number(
+        await client.eval(lua, 2, key, this.emailChangeCooldownKey(userId), raw),
+      );
+      if (consumed !== 1) {
+        throw new BadRequestException('Verification code already used or expired.');
+      }
+    } else {
+      await this.redis.del(key, this.emailChangeCooldownKey(userId));
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, phone: true, isActive: true },
+    });
+    if (!user || !user.isActive) {
+      throw new ForbiddenException(
+        'Your account is inactive. Please contact Mubryx support.',
+      );
+    }
+
+    let updatedUser: any;
+    try {
+      updatedUser = await this.prisma.user.update({
+        where: { id: userId },
+        data: { email: state.newEmail },
+        select: { id: true, name: true, phone: true, email: true, role: true },
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException(
+          'This email address was just claimed by another account. Please use a different email.',
+        );
+      }
+      throw err;
+    }
+
+    // Clear all pending login OTPs & auth challenges for this phone so the OLD email
+    // can NEVER receive an OTP on a resend or pending login challenge.
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    await Promise.allSettled([
+      this.redis.del(`otp:technician:login:${user.phone}`),
+      this.redis.del(`otp:cooldown:technician:login:${user.phone}`),
+      this.redis.del(`otp:attempts:technician:login:${user.phone}`),
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`tech:profile:${userId}`),
+      ...(profile ? [this.redis.del(`cache:admin:technician:${profile.id}`)] : []),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+    ]);
+
+    return {
+      message: 'Email address updated successfully.',
+      email: updatedUser.email,
+      user: {
+        id: updatedUser.id,
+        fullName: updatedUser.name,
+        phone: updatedUser.phone,
+        email: updatedUser.email,
+        role: updatedUser.role,
+      },
+    };
+  }
+
+  private async resolvePassbookDocument(documents: any[]) {
+    const passbookDoc = (documents || [])
+      .filter((d: any) => d?.type === DocumentType.PASSBOOK)
+      .sort(
+        (a: any, b: any) =>
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime(),
+      )[0];
+    if (!passbookDoc) return null;
+
+    const url = await resolveStoredMediaUrl(
+      this.storageProvider,
+      passbookDoc.objectKey,
+      7200,
+    );
+    return {
+      id: passbookDoc.id,
+      type: passbookDoc.type,
+      objectKey: passbookDoc.objectKey,
+      mimeType: passbookDoc.mimeType,
+      fileSize: passbookDoc.fileSize,
+      status: passbookDoc.status || 'PENDING',
+      rejectionReason: passbookDoc.rejectionReason || null,
+      url: url || null,
+      createdAt: passbookDoc.createdAt,
+      updatedAt: passbookDoc.updatedAt,
+    };
+  }
+
+  private async invalidateBankAndProfileCaches(
+    userId: string,
+    profileId: string,
+    includeDocs = false,
+  ) {
+    const tasks: Array<Promise<any>> = [
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`tech:profile:${userId}`),
+      this.redis.del(`cache:admin:technician:${profileId}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+    ];
+    if (includeDocs) {
+      tasks.push(this.redis.delByPattern('cache:admin:documents:*'));
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  async getBankDetails(userId: string) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        onboardingStatus: true,
+        bankDetails: true,
+        documents: {
+          where: { type: DocumentType.PASSBOOK },
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
+    });
+    if (!profile) {
+      throw new BadRequestException('Technician profile not found');
+    }
+
+    const passbookDocument = await this.resolvePassbookDocument(profile.documents || []);
+    const bankDetails = profile.bankDetails
+      ? {
+          id: profile.bankDetails.id,
+          bankName: profile.bankDetails.bankName,
+          branchName: profile.bankDetails.branchName || null,
+          accountNumber: profile.bankDetails.accountNumber,
+          maskedAccount:
+            profile.bankDetails.accountNumber &&
+            profile.bankDetails.accountNumber !== 'REDACTED'
+              ? `•••• ${profile.bankDetails.accountNumber.slice(-4)}`
+              : null,
+          ifsc: profile.bankDetails.ifsc,
+          accountHolder: profile.bankDetails.accountHolder,
+          upiId: profile.bankDetails.upiId || null,
+          isVerified: Boolean(profile.bankDetails.isVerified),
+          upiVerified: Boolean(profile.bankDetails.upiVerified),
+          passbookDocumentId:
+            profile.bankDetails.passbookDocumentId || passbookDocument?.id || null,
+          passbookDocument,
+          updatedAt: profile.bankDetails.updatedAt,
+        }
+      : null;
+
+    return {
+      bankDetails,
+      passbookDocument,
+      onboardingStatus: profile.onboardingStatus,
+    };
+  }
+
+  async upsertBankDetails(userId: string, dto: UpsertBankDetailsDto) {
+    const accountHolder = String(dto.accountHolder ?? '').trim();
+    const bankName = String(dto.bankName ?? '').trim();
+    const branchName = String(dto.branchName ?? '').trim();
+    const accountNumber = String(dto.accountNumber ?? '').replace(/\s+/g, '');
+    const ifsc = String(dto.ifsc ?? '').replace(/\s+/g, '').toUpperCase();
+    const upiId =
+      dto.upiId === undefined || dto.upiId === null || String(dto.upiId).trim() === ''
+        ? null
+        : String(dto.upiId).trim().toLowerCase();
+
+    if (dto.confirmAccountNumber !== undefined) {
+      const confirm = String(dto.confirmAccountNumber).replace(/\s+/g, '');
+      if (confirm !== accountNumber) {
+        throw new BadRequestException('Account number and confirm account number do not match.');
+      }
+    }
+
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        userId: true,
+        user: { select: { phone: true } },
+        bankDetails: true,
+        documents: {
+          where: { type: DocumentType.PASSBOOK },
+          orderBy: { updatedAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!profile) {
+      throw new BadRequestException('Technician profile not found');
+    }
+
+    const existing = profile.bankDetails;
+    const latestPassbook = profile.documents?.[0] || null;
+    const bankFieldsChanged =
+      !existing ||
+      existing.accountHolder !== accountHolder ||
+      existing.bankName !== bankName ||
+      (existing.branchName || null) !== branchName ||
+      existing.accountNumber !== accountNumber ||
+      existing.ifsc !== ifsc;
+    const upiChanged = !existing || (existing.upiId || null) !== upiId;
+
+    const nextIsVerified = bankFieldsChanged ? false : Boolean(existing?.isVerified);
+    const nextUpiVerified =
+      upiId === null ? false : upiChanged ? false : Boolean(existing?.upiVerified);
+
+    await this.prisma.technicianBankDetails.upsert({
+      where: { technicianId: profile.id },
+      create: {
+        technicianId: profile.id,
+        accountHolder,
+        bankName,
+        branchName,
+        accountNumber,
+        ifsc,
+        upiId,
+        passbookDocumentId: latestPassbook?.id || null,
+        isVerified: false,
+        upiVerified: false,
+      },
+      update: {
+        accountHolder,
+        bankName,
+        branchName,
+        accountNumber,
+        ifsc,
+        upiId,
+        passbookDocumentId: latestPassbook?.id || existing?.passbookDocumentId || null,
+        isVerified: nextIsVerified,
+        upiVerified: nextUpiVerified,
+      },
+    });
+
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          userId,
+          userPhone: profile.user?.phone || null,
+          action: existing
+            ? 'TECHNICIAN_BANK_DETAILS_UPDATED'
+            : 'TECHNICIAN_BANK_DETAILS_CREATED',
+          resourceType: 'TECHNICIAN_BANK_DETAILS',
+          resourceId: profile.id,
+          details: {
+            bankName,
+            branchName,
+            maskedAccount: `****${accountNumber.slice(-4)}`,
+            hasUpi: Boolean(upiId),
+            passbookDocumentId: latestPassbook?.id || null,
+            verificationReset: Boolean(existing && bankFieldsChanged && existing.isVerified),
+          },
+          status: 'SUCCESS',
+        },
+      });
+    } catch (auditErr: any) {
+      this.logger.warn(`Audit log warning on bank upsert: ${auditErr?.message}`);
+    }
+
+    await this.invalidateBankAndProfileCaches(userId, profile.id, false);
+    return this.getBankDetails(userId);
+  }
+
+  async uploadPassbookDocument(
+    userId: string,
+    fileData: { buffer: Buffer; filename: string; mimetype: string },
+  ) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        userId: true,
+        user: { select: { phone: true } },
+        bankDetails: { select: { id: true, isVerified: true } },
+      },
+    });
+    if (!profile) throw new BadRequestException('Technician profile not found');
+
+    if (!fileData || !fileData.buffer) {
+      throw new BadRequestException('File payload is missing');
+    }
+
+    const allowedMimeTypes = [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'application/pdf',
+    ];
+    if (!allowedMimeTypes.includes(fileData.mimetype)) {
+      throw new BadRequestException(
+        'Invalid passbook file type. Allowed formats: JPEG, PNG, WEBP, PDF.',
+      );
+    }
+
+    const MAX_DOC_SIZE = 5 * 1024 * 1024;
+    if (fileData.buffer.length > MAX_DOC_SIZE) {
+      throw new BadRequestException('Passbook file size exceeds the 5MB limit.');
+    }
+
+    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
+    const ext = ['jpeg', 'jpg', 'png', 'webp', 'pdf'].includes(rawExt)
+      ? rawExt
+      : fileData.mimetype === 'application/pdf'
+      ? 'pdf'
+      : 'png';
+    const objectKey = `technicians/${profile.id}/documents/PASSBOOK_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
+
+    await this.storageProvider.upload({
+      key: objectKey,
+      buffer: fileData.buffer,
+      mimeType: fileData.mimetype,
+      isPrivate: true,
+    });
+
+    const oldObjectKeys: string[] = [];
+    let newDoc: any;
+    try {
+      newDoc = await this.prisma.$transaction(async (tx) => {
+        const existingDocs = await tx.technicianDocument.findMany({
+          where: { technicianId: profile.id, type: DocumentType.PASSBOOK },
+          select: { id: true, objectKey: true },
+        });
+        for (const doc of existingDocs) {
+          if (doc.objectKey) oldObjectKeys.push(doc.objectKey);
+        }
+
+        const created = await tx.technicianDocument.create({
+          data: {
+            technicianId: profile.id,
+            type: DocumentType.PASSBOOK,
+            objectKey,
+            mimeType: fileData.mimetype,
+            fileSize: fileData.buffer.length,
+            status: 'PENDING',
+          },
+        });
+
+        // Reset bank verification whenever a new passbook/cheque proof is uploaded
+        if (profile.bankDetails) {
+          await tx.technicianBankDetails.update({
+            where: { technicianId: profile.id },
+            data: {
+              passbookDocumentId: created.id,
+              isVerified: false,
+            },
+          });
+        }
+
+        if (existingDocs.length > 0) {
+          await tx.technicianDocument.deleteMany({
+            where: { id: { in: existingDocs.map((d) => d.id) } },
+          });
+        }
+
+        return created;
+      });
+    } catch (err) {
+      await this.storageProvider.delete(objectKey).catch(() => null);
+      throw err;
+    }
+
+    await Promise.allSettled(
+      oldObjectKeys
+        .filter((k) => k !== objectKey)
+        .map((k) => this.storageProvider.delete(k)),
+    );
+
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          userId,
+          userPhone: profile.user?.phone || null,
+          action: 'TECHNICIAN_PASSBOOK_UPLOADED',
+          resourceType: 'DOCUMENT',
+          resourceId: newDoc.id,
+          details: {
+            technicianId: profile.id,
+            mimeType: fileData.mimetype,
+            fileSize: fileData.buffer.length,
+            replacedCount: oldObjectKeys.length,
+          },
+          status: 'SUCCESS',
+        },
+      });
+    } catch (auditErr: any) {
+      this.logger.warn(`Audit log warning on passbook upload: ${auditErr?.message}`);
+    }
+
+    await this.invalidateBankAndProfileCaches(userId, profile.id, true);
+
+    const signedUrl = await resolveStoredMediaUrl(this.storageProvider, objectKey, 7200);
+    return {
+      ...newDoc,
+      url: signedUrl || null,
+    };
   }
 
   async uploadDocument(
@@ -700,14 +1816,22 @@ export class TechniciansService {
     documentType: DocumentType,
     fileData: { buffer: Buffer; filename: string; mimetype: string },
   ) {
+    // Bank passbook/cheque updates are always self-service (onboarding + profile edit).
+    if (documentType === DocumentType.PASSBOOK) {
+      return this.uploadPassbookDocument(userId, fileData);
+    }
+
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     // Document Re-upload Permission Guard:
-    // If onboarding is not in DRAFT, technician can ONLY re-upload documents if Admin enabled allowDocumentReupload
-    const canUpload = profile.onboardingStatus === 'DRAFT' || profile.allowDocumentReupload === true;
+    // Allow uploads during DRAFT or REJECTED resubmission, or when Admin enabled allowDocumentReupload.
+    const canUpload =
+      profile.onboardingStatus === OnboardingStatus.DRAFT ||
+      profile.onboardingStatus === OnboardingStatus.REJECTED ||
+      profile.allowDocumentReupload === true;
     if (!canUpload) {
       throw new ForbiddenException(
         'Document re-upload is currently disabled by Admin. Please contact Mubryx support to request document re-upload permission.',
@@ -787,14 +1911,7 @@ export class TechniciansService {
     }
 
     // Instantly invalidate caches so both admin & mobile dashboard see newly re-uploaded document
-    try {
-      await this.redis.del(`technician:profile:${userId}`);
-      await this.redis.del(`cache:admin:technician:${profile.id}`);
-      await this.redis.delByPattern('cache:admin:technicians:*');
-      await this.redis.delByPattern('cache:admin:documents:*');
-    } catch (cacheErr: any) {
-      this.logger.warn(`Redis cache invalidation warning on doc upload: ${cacheErr?.message}`);
-    }
+    await this.invalidateBankAndProfileCaches(userId, profile.id, true);
 
     const signedUrl = await resolveStoredMediaUrl(this.storageProvider, objectKey, 7200);
     return {
@@ -965,24 +2082,23 @@ export class TechniciansService {
       );
     }
 
-    // Notify / discover open requests for newly added skills right away
+    // Notify / discover open requests for newly added skills right away.
+    // Online JOB_BASED engineers receive matching nearby retail requests too.
     if (addedCategories.length > 0 && updated.onboardingStatus === 'APPROVED') {
-      if (updated.workforceMode === 'TASK_BASED') {
-        if (updated.isOnline && updated.latitude && updated.longitude) {
-          void this.runBackgroundLeadDiscovery(updated, nextSkillIds)
-            .then(() =>
-              this.notifyAddedTaskSkills(
-                updated,
-                addedCategories.map((c) => c.id),
-              ),
-            )
-            .catch((err) =>
-              this.logger.warn(
-                `Skill-update retail discovery failed for tech=${profile.id}: ${err?.message}`,
-              ),
-            );
-        }
-      } else if (updated.workforceMode === 'JOB_BASED') {
+      if (updated.isOnline && updated.latitude && updated.longitude) {
+        // Notify first so silent discovery rows cannot suppress fresh push/socket alerts.
+        void this.notifyAddedTaskSkills(
+          updated,
+          addedCategories.map((c) => c.id),
+        )
+          .then(() => this.runBackgroundLeadDiscovery(updated, nextSkillIds))
+          .catch((err) =>
+            this.logger.warn(
+              `Skill-update retail discovery failed for tech=${profile.id}: ${err?.message}`,
+            ),
+          );
+      }
+      if (updated.workforceMode === 'JOB_BASED') {
         void this.notifyAddedB2bSkills(
           profile.id,
           userId,
@@ -1311,12 +2427,44 @@ export class TechniciansService {
       }
     });
 
+    await Promise.allSettled([
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`cache:admin:technician:${profile.id}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+    ]);
+
     return this.getProfile(userId);
   }
 
   async submitApplication(userId: string) {
-    const profile = await this.getProfile(userId);
+    // Always read fresh from DB so cached profile never blocks or bypasses guards.
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: {
+        documents: true,
+        experiences: true,
+        skills: true,
+        bankDetails: true,
+      },
+    });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    if (
+      profile.onboardingStatus === OnboardingStatus.SUBMITTED ||
+      profile.onboardingStatus === OnboardingStatus.UNDER_REVIEW
+    ) {
+      return profile;
+    }
+
+    if (
+      profile.onboardingStatus !== OnboardingStatus.DRAFT &&
+      profile.onboardingStatus !== OnboardingStatus.REJECTED
+    ) {
+      throw new ConflictException(
+        `Application cannot be submitted while status is ${profile.onboardingStatus}.`,
+      );
+    }
 
     if (!profile.fullName || !profile.dateOfBirth || !profile.currentCity) {
       throw new BadRequestException('Basic information is incomplete');
@@ -1329,6 +2477,27 @@ export class TechniciansService {
       );
     }
 
+    const b = profile.bankDetails;
+    if (
+      !b ||
+      !b.accountHolder?.trim() ||
+      !b.bankName?.trim() ||
+      !b.branchName?.trim() ||
+      !b.accountNumber?.trim() ||
+      b.accountNumber === 'REDACTED' ||
+      !b.ifsc?.trim()
+    ) {
+      throw new BadRequestException(
+        'Complete bank details (account holder, bank name, branch, account number, IFSC) are required',
+      );
+    }
+
+    if (!docTypes.includes('PASSBOOK')) {
+      throw new BadRequestException(
+        'Bank passbook or cancelled cheque photo is required',
+      );
+    }
+
     if (!profile.profilePhoto) {
       throw new BadRequestException('Profile photo is missing');
     }
@@ -1337,41 +2506,174 @@ export class TechniciansService {
       throw new BadRequestException('At least one skill must be selected');
     }
 
-    return this.prisma.technicianProfile.update({
-      where: { userId },
+    // Conditional transition prevents overwriting a concurrent admin APPROVED decision.
+    const transition = await this.prisma.technicianProfile.updateMany({
+      where: {
+        userId,
+        onboardingStatus: {
+          in: [OnboardingStatus.DRAFT, OnboardingStatus.REJECTED],
+        },
+      },
       data: {
         onboardingStatus: OnboardingStatus.SUBMITTED,
         submittedAt: new Date(),
+        allowDocumentReupload: false,
+        reuploadRequestedAt: null,
+        reuploadReason: null,
       },
+    });
+
+    if (transition.count === 0) {
+      const fresh = await this.prisma.technicianProfile.findUnique({
+        where: { userId },
+        include: {
+          documents: true,
+          experiences: true,
+          skills: true,
+          bankDetails: true,
+        },
+      });
+      if (
+        fresh &&
+        (fresh.onboardingStatus === OnboardingStatus.SUBMITTED ||
+          fresh.onboardingStatus === OnboardingStatus.UNDER_REVIEW)
+      ) {
+        return fresh;
+      }
+      throw new ConflictException(
+        `Application cannot be submitted while status is ${fresh?.onboardingStatus || 'CHANGED'}.`,
+      );
+    }
+
+    const updated = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
       include: {
         documents: true,
         experiences: true,
         skills: true,
+        bankDetails: true,
       },
     });
+
+    await Promise.allSettled([
+      this.redis.del(`technician:profile:${userId}`),
+      this.redis.del(`technician:p0:${userId}`),
+      this.redis.del(`tech:profile:${userId}`),
+      this.redis.del(`cache:admin:technician:${profile.id}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+      this.redis.delByPattern('cache:admin:documents:*'),
+      this.redis.del('cache:admin:dashboard:operations-overview'),
+      this.redis.del('cache:admin:dashboard:stats'),
+    ]);
+
+    return updated;
   }
 
   async updateStatus(userId: string, isOnline: boolean) {
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      select: { id: true, latitude: true, longitude: true },
+      select: {
+        id: true,
+        latitude: true,
+        longitude: true,
+        workforceMode: true,
+        onboardingStatus: true,
+      },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
-    const updateData: any = { isOnline };
-    if (isOnline) {
-      updateData.lastLocationUpdatedAt = new Date();
+    // Enforce selfie check-in + 9:00 AM–8:00 PM IST shift window + approved leave
+    // guard for JOB_BASED technicians going online.
+    if (isOnline && profile.workforceMode === 'JOB_BASED') {
+      if (profile.onboardingStatus !== OnboardingStatus.APPROVED) {
+        throw new ForbiddenException(
+          'Your technician account must be approved before going online.',
+        );
+      }
+      const now = new Date();
+      const istNow = new Date(now.getTime() + 330 * 60_000);
+      const totalMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+      if (totalMin < 9 * 60) {
+        throw new BadRequestException(
+          'Check-in opens at 9:00 AM IST. You can come online starting at 9:00 AM.',
+        );
+      }
+      if (totalMin >= 20 * 60) {
+        throw new BadRequestException(
+          'Your shift ended at 8:00 PM IST. Check-in opens again tomorrow at 9:00 AM IST.',
+        );
+      }
+
+      const todayIst = new Date(
+        Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()),
+      );
+      const todayAttendance = await this.prisma.technicianAttendance.findUnique({
+        where: {
+          technicianId_attendanceDate: {
+            technicianId: profile.id,
+            attendanceDate: todayIst,
+          },
+        },
+        select: { status: true, checkInPhotoKey: true },
+      });
+
+      if (todayAttendance?.status === 'ON_LEAVE') {
+        throw new ConflictException(
+          'You are on approved leave today. Contact Admin if you need to resume duty.',
+        );
+      }
+
+      if (!todayAttendance?.checkInPhotoKey) {
+        throw new ConflictException({
+          code: 'CHECKIN_PHOTO_REQUIRED',
+          message:
+            'Please take your live selfie wearing the Mubryx T-shirt to check in and go online.',
+        });
+      }
     }
 
+    // Enforce shift lock: once a JOB_BASED engineer checks in / is online,
+    // they cannot manually switch offline until shift end at 8:00 PM IST.
+    // (TASK_BASED technicians can go offline anytime; 8 PM cron & leave approval
+    // update Prisma directly so they are unaffected.)
+    if (!isOnline && profile.workforceMode === 'JOB_BASED') {
+      const now = new Date();
+      const istNow = new Date(now.getTime() + 330 * 60_000);
+      const totalMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+      if (totalMin < 20 * 60) {
+        const todayIst = new Date(
+          Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()),
+        );
+        const todayAttendance = await this.prisma.technicianAttendance.findUnique({
+          where: {
+            technicianId_attendanceDate: {
+              technicianId: profile.id,
+              attendanceDate: todayIst,
+            },
+          },
+          select: { status: true },
+        });
+        if (todayAttendance?.status !== 'ON_LEAVE') {
+          throw new ForbiddenException(
+            'Job-based engineers cannot go offline during shift hours. You will automatically go offline at 8:00 PM IST.',
+          );
+        }
+      }
+    }
+
+    // Do NOT overwrite lastLocationUpdatedAt without receiving new GPS coordinates;
+    // otherwise stale coordinates from a previous city appear freshly verified.
     const updated = await this.prisma.technicianProfile.update({
       where: { userId },
-      data: updateData,
+      data: { isOnline },
       include: { skills: true },
     });
     this.redis.del(`technician:profile:${userId}`).catch(() => {});
     this.redis.del(`technician:p0:${userId}`).catch(() => {});
+    this.redis.del(`tech:profile:${userId}`).catch(() => {});
+    void bumpNearbyVersion(this.redis, updated.id);
 
-    // If technician just went online and has coordinates, discover pending open bookings within 25km
+    // If technician just went online and has fresh coordinates, discover pending open bookings within 25km
     if (isOnline && updated.latitude && updated.longitude) {
       const skillIds = (updated.skills || []).map((s: any) => s.id);
       this.runBackgroundLeadDiscovery(updated, skillIds).catch((err) => {
@@ -1388,6 +2690,12 @@ export class TechniciansService {
     longitude: number,
     city?: string,
     state?: string,
+    meta?: {
+      accuracy?: number;
+      heading?: number;
+      speed?: number;
+      timestamp?: number | string;
+    },
   ) {
     if (
       typeof latitude !== 'number' ||
@@ -1403,16 +2711,75 @@ export class TechniciansService {
       throw new BadRequestException('Invalid geographic coordinates supplied');
     }
 
+    // Reject extremely coarse cell-tower fixes (> 5 km accuracy) so bad pings
+    // cannot falsely place a technician inside another city's 25 km radius.
+    if (
+      typeof meta?.accuracy === 'number' &&
+      Number.isFinite(meta.accuracy) &&
+      meta.accuracy > 5000
+    ) {
+      this.logger.warn(
+        `[updateLocation] Ignored coarse GPS fix (accuracy=${Math.round(meta.accuracy)}m) for user=${userId}`,
+      );
+      return { skipped: true, reason: 'LOW_ACCURACY' };
+    }
+
     const profile = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      select: { id: true },
+      select: {
+        id: true,
+        latitude: true,
+        longitude: true,
+        lastLocationUpdatedAt: true,
+        isOnline: true,
+        onboardingStatus: true,
+        workforceMode: true,
+        skills: { select: { id: true } },
+      },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    const nowMs = Date.now();
+    let fixTime = new Date(nowMs);
+    if (meta?.timestamp !== undefined && meta?.timestamp !== null) {
+      const parsed =
+        typeof meta.timestamp === 'number'
+          ? new Date(meta.timestamp)
+          : new Date(String(meta.timestamp));
+      if (Number.isFinite(parsed.getTime())) {
+        // Clamp future-skewed device clocks to server `now`, and ignore stale
+        // out-of-order background pings captured before the currently saved fix.
+        fixTime = parsed.getTime() > nowMs ? new Date(nowMs) : parsed;
+        if (
+          profile.lastLocationUpdatedAt &&
+          fixTime.getTime() < new Date(profile.lastLocationUpdatedAt).getTime() - 5000
+        ) {
+          this.logger.debug(
+            `[updateLocation] Ignored out-of-order stale fix for user=${userId}`,
+          );
+          return { skipped: true, reason: 'STALE_FIX' };
+        }
+      }
+    }
+
+    const movedKm =
+      typeof profile.latitude === 'number' &&
+      typeof profile.longitude === 'number' &&
+      Number.isFinite(profile.latitude) &&
+      Number.isFinite(profile.longitude) &&
+      !(profile.latitude === 0 && profile.longitude === 0)
+        ? calculateHaversineDistanceKm(
+            profile.latitude,
+            profile.longitude,
+            latitude,
+            longitude,
+          )
+        : Number.POSITIVE_INFINITY;
 
     const dataToUpdate: any = {
       latitude,
       longitude,
-      lastLocationUpdatedAt: new Date(),
+      lastLocationUpdatedAt: fixTime,
     };
 
     if (city && city.trim().length > 0) {
@@ -1431,8 +2798,27 @@ export class TechniciansService {
         `technician:profile:${userId}`,
         `technician:p0:${userId}`,
         `tech:profile:${userId}`,
+        `cache:admin:technician:${profile.id}`,
       )
       .catch(() => undefined);
+
+    if (movedKm >= 0.1) {
+      void bumpNearbyVersion(this.redis, profile.id);
+      if (
+        updated.isOnline &&
+        updated.onboardingStatus === OnboardingStatus.APPROVED &&
+        profile.skills?.length > 0
+      ) {
+        this.runBackgroundLeadDiscovery(
+          updated,
+          profile.skills.map((s) => s.id),
+        ).catch((err) =>
+          this.logger.warn(
+            `[updateLocation] Background lead discovery failed for tech=${profile.id}: ${err?.message}`,
+          ),
+        );
+      }
+    }
     return updated;
   }
 
@@ -1454,16 +2840,23 @@ export class TechniciansService {
         id: true,
         latitude: true,
         longitude: true,
+        lastLocationUpdatedAt: true,
         isOnline: true,
+        onboardingStatus: true,
         currentCity: true,
         currentState: true,
         workforceMode: true,
+        user: { select: { isActive: true } },
         skills: { select: { id: true } },
       },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
-    if (profile.workforceMode === 'JOB_BASED') {
-      // Dedicated B2B engineers see no retail leads.
+    if (profile.onboardingStatus !== OnboardingStatus.APPROVED || !profile.user?.isActive) {
+      return { data: [], items: [], nextCursor: null, hasMore: false };
+    }
+    // Online JOB_BASED technicians can see nearby retail task-based leads too;
+    // offline JOB_BASED technicians must go online via check-in first (never auto-online!).
+    if (profile.workforceMode === 'JOB_BASED' && !profile.isOnline) {
       return { data: [], items: [], nextCursor: null, hasMore: false };
     }
 
@@ -1482,30 +2875,35 @@ export class TechniciansService {
       const latDiff = Math.abs((profile.latitude || 0) - options.latitude);
       const lngDiff = Math.abs((profile.longitude || 0) - options.longitude);
       if (latDiff > 0.0001 || lngDiff > 0.0001) {
+        const fixAt = new Date();
         await this.prisma.technicianProfile.update({
           where: { id: profile.id },
           data: {
             latitude: options.latitude,
             longitude: options.longitude,
-            lastLocationUpdatedAt: new Date(),
+            lastLocationUpdatedAt: fixAt,
           },
         }).catch(() => {});
+        profile.lastLocationUpdatedAt = fixAt;
       }
       profile.latitude = options.latitude;
       profile.longitude = options.longitude;
     }
 
-    // If technician is requesting nearby leads, auto-mark online so they receive real-time leads
-    if (!profile.isOnline) {
+    // Auto-online ONLY for TASK_BASED technicians (never bypass JOB_BASED selfie
+    // check-in, 9 AM–8 PM shift window, or approved leave guards), and NEVER
+    // overwrite lastLocationUpdatedAt without receiving new GPS coordinates.
+    if (!profile.isOnline && profile.workforceMode === 'TASK_BASED') {
       profile.isOnline = true;
       this.prisma.technicianProfile
         .update({
           where: { id: profile.id },
-          data: { isOnline: true, lastLocationUpdatedAt: new Date() },
+          data: { isOnline: true },
         })
         .catch(() => {});
       this.redis.del(`technician:profile:${userId}`).catch(() => {});
       this.redis.del(`technician:p0:${userId}`).catch(() => {});
+      this.redis.del(`tech:profile:${userId}`).catch(() => {});
     }
 
     const limit = Math.min(Math.max(options?.limit ?? 5, 1), 20);
@@ -1688,18 +3086,22 @@ export class TechniciansService {
     };
     const inRange = dispatches.filter((d: any) => {
       const km = currentDistance(d);
-      if (km !== null) return km <= TECHNICIAN_DISPATCH_RADIUS_KM;
-      return typeof d.distanceKm === 'number' && d.distanceKm <= TECHNICIAN_DISPATCH_RADIUS_KM;
+      // Strict live proximity: never fall back to stale offer-time distance when
+      // current GPS coordinates are missing/invalid.
+      return km !== null && km <= TECHNICIAN_DISPATCH_RADIUS_KM;
     });
 
     let hasMore = false;
     let nextCursor: string | null = null;
 
     let rawItems = inRange;
-    if (rawItems.length > limit || dispatches.length === (limit + 1) * 3) {
-      hasMore = rawItems.length > limit || dispatches.length === (limit + 1) * 3;
-      rawItems = rawItems.slice(0, limit);
-      nextCursor = rawItems.length > 0 ? rawItems[rawItems.length - 1].id : (dispatches[dispatches.length - 1]?.id ?? null);
+    if (inRange.length > limit) {
+      hasMore = true;
+      rawItems = inRange.slice(0, limit);
+      nextCursor = rawItems[rawItems.length - 1]?.id ?? null;
+    } else if (dispatches.length === (limit + 1) * 3) {
+      hasMore = true;
+      nextCursor = dispatches[dispatches.length - 1]?.id ?? null;
     }
     const snoozeMs = DISPATCH_REMINDER_INTERVAL_SECONDS * 1000;
 
@@ -1806,11 +3208,21 @@ export class TechniciansService {
     skillCategoryIds: string[],
   ) {
     try {
-      // Strictly never discover leads for a technician with no skills or JOB_BASED mode.
+      // Strictly never discover retail leads for a technician with no skills,
+      // offline JOB_BASED mode, unapproved status, or stale/missing GPS.
       if (!Array.isArray(skillCategoryIds) || skillCategoryIds.length === 0) {
         return;
       }
-      if (profile.workforceMode === 'JOB_BASED') {
+      if (profile.workforceMode === 'JOB_BASED' && !profile.isOnline) {
+        return;
+      }
+      if (profile.isOnline === false) {
+        return;
+      }
+      if (
+        profile.onboardingStatus &&
+        profile.onboardingStatus !== OnboardingStatus.APPROVED
+      ) {
         return;
       }
       if (
@@ -1821,6 +3233,12 @@ export class TechniciansService {
         (profile.latitude === 0 && profile.longitude === 0)
       ) {
         return;
+      }
+      if (profile.lastLocationUpdatedAt) {
+        const ageMs = Date.now() - new Date(profile.lastLocationUpdatedAt).getTime();
+        if (ageMs > 2 * 60 * 60 * 1000) {
+          return;
+        }
       }
 
       const RADIUS_KM = 25.0; // Strictly 25 km discovery radius
@@ -1957,6 +3375,9 @@ export class TechniciansService {
       }
 
       await Promise.all(upsertPromises);
+      if (upsertPromises.length > 0) {
+        void bumpNearbyVersion(this.redis, profile.id);
+      }
     } catch (err) {
       this.logger.error(
         `[runBackgroundLeadDiscovery] Error discovering leads: ${err}`,
@@ -2029,12 +3450,12 @@ export class TechniciansService {
 
       const itemById = new Map(bookingItems.map((i) => [i.id, i]));
       const techSkills = techProfile?.skills ?? [];
-      const isJobBased = techProfile?.workforceMode === 'JOB_BASED';
 
-      // Identify stale or skill-mismatched incoming booking notifications
+      // Identify stale or skill-mismatched incoming booking notifications.
+      // (Online JOB_BASED engineers can receive retail requests too, so do NOT
+      // purge valid open retail notifications solely because workforceMode === 'JOB_BASED'.)
       const staleNotifIds = incomingBookingNotifs
         .filter((n) => {
-          if (isJobBased) return true;
           if (!activeBookingIds.has(n.bookingId as string)) return true;
           const itemId = (n.metadata as any)?.bookingItemId;
           if (itemId) {
@@ -2275,15 +3696,19 @@ export class TechniciansService {
       payoutInfo: {
         availableBalance:
           Math.round((wallet?.availableBalance || 0) * 100) / 100,
-        bank: profile.bankDetails
-          ? {
-              bankName: profile.bankDetails.bankName,
-              maskedAccount:
-                '•••• ' + profile.bankDetails.accountNumber.slice(-4),
-              ifsc: profile.bankDetails.ifsc,
-              isVerified: profile.bankDetails.isVerified,
-            }
-          : null,
+        bank:
+          profile.bankDetails &&
+          profile.bankDetails.accountNumber &&
+          profile.bankDetails.accountNumber !== 'REDACTED'
+            ? {
+                bankName: profile.bankDetails.bankName,
+                branchName: profile.bankDetails.branchName || null,
+                maskedAccount:
+                  '•••• ' + profile.bankDetails.accountNumber.slice(-4),
+                ifsc: profile.bankDetails.ifsc,
+                isVerified: profile.bankDetails.isVerified,
+              }
+            : null,
         upi: profile.bankDetails?.upiId
           ? {
               upiId: profile.bankDetails.upiId,

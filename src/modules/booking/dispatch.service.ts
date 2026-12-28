@@ -111,8 +111,15 @@ export class DispatchService {
           select: { id: true, technicianId: true, status: true, expiresAt: true, respondedAt: true },
         })) ?? [];
       const byTech = new Map(existing.map((d) => [d.technicianId, d]));
+      // Allow a 20s jitter grace so a reminder firing right around the 10m TTL
+      // never skips all technicians and doubles the interval to 20 minutes.
       const liveCutoff =
-        nowMs + (DISPATCH_EXPIRATION_SECONDS - DISPATCH_REMINDER_INTERVAL_SECONDS) * 1000;
+        nowMs +
+        Math.max(
+          0,
+          (DISPATCH_EXPIRATION_SECONDS - DISPATCH_REMINDER_INTERVAL_SECONDS - 20) *
+            1000,
+        );
 
       const toCreate: Array<{ technicianId: string; distanceKm: number }> = [];
       const toReopen: Array<{ id: string; technicianId: string; status: string; distanceKm: number }> = [];
@@ -273,6 +280,8 @@ export class DispatchService {
       const pin =
         booking.servicePostalCode ||
         booking.snapshotPostalCode ||
+        booking.address?.verifiedPostalCode ||
+        booking.address?.postalCode ||
         booking.snapshotAddress?.match(/\b([1-9][0-9]{5})\b/)?.[1];
 
       if (pin) {
@@ -339,14 +348,13 @@ export class DispatchService {
       Date.now() - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000,
     );
 
-    // Retrieve all online, active, and approved candidate technicians once per booking
+    // Retrieve all online, active, and approved candidate technicians once per booking.
+    // Online JOB_BASED engineers are eligible for nearby retail task-based requests too;
+    // offline JOB_BASED engineers are strictly excluded here (`isOnline: true`).
     const eligibleTechnicians = await this.prisma.technicianProfile.findMany({
       where: {
         onboardingStatus: OnboardingStatus.APPROVED,
         isOnline: true,
-        // Job-based (dedicated B2B) engineers never receive retail offers,
-        // including reminder re-dispatch rounds that reuse this query.
-        workforceMode: 'TASK_BASED',
         user: {
           isActive: true,
         },
@@ -584,14 +592,15 @@ export class DispatchService {
             : `${item.serviceTitleSnapshot} • Distance: ${match.distance.toFixed(1)} km`;
 
           // Persist the notification. A reminder refreshes the technician's
-          // existing request notification (marked unread again) instead of
-          // adding a new row every 10 minutes.
+          // existing request notification for THIS booking item instead of
+          // overwriting another item or adding a new row every 10 minutes.
           const prior = isReminder
             ? await this.prisma.notification.findFirst({
                 where: {
                   recipientId: match.tech.user.id,
                   bookingId: booking.id,
                   type: 'booking:incoming',
+                  metadata: { path: ['bookingItemId'], equals: item.id },
                 },
                 select: { id: true },
                 orderBy: { createdAt: 'desc' },

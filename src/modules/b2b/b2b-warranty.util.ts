@@ -2,6 +2,9 @@
  * Shared 30-day free warranty reopen policy for B2B work orders.
  * Anchored strictly to the root original work order's completion timestamp
  * so warranty windows cannot be extended indefinitely via repeated reopens.
+ *
+ * Reopen is ONLY enabled after the final tax invoice for the warranty root
+ * has been issued (`ISSUED`, `ACCEPTED`, or `SETTLED`).
  */
 export const B2B_WARRANTY_DAYS = 30;
 export const B2B_WARRANTY_MS = B2B_WARRANTY_DAYS * 24 * 60 * 60 * 1000;
@@ -9,6 +12,18 @@ export const B2B_WARRANTY_MS = B2B_WARRANTY_DAYS * 24 * 60 * 60 * 1000;
 export const COMPLETED_WARRANTY_STATUSES = ['VERIFIED', 'CLOSED'] as const;
 export const TERMINAL_WORK_ORDER_STATUSES = ['VERIFIED', 'CLOSED', 'CANCELLED'] as const;
 export const NEW_FAULT_RESOLUTION = 'NEW_FAULT_NOT_COVERED';
+export const REOPEN_ELIGIBLE_INVOICE_STATUSES = ['ISSUED', 'ACCEPTED', 'SETTLED'] as const;
+
+export function isInvoiceIssuedForWarranty(
+  invoice?: { status?: string | null } | null,
+): boolean {
+  return Boolean(
+    invoice?.status &&
+      (REOPEN_ELIGIBLE_INVOICE_STATUSES as readonly string[]).includes(
+        invoice.status,
+      ),
+  );
+}
 
 export interface WarrantyInput {
   id: string;
@@ -24,6 +39,8 @@ export interface WarrantyInput {
   verifiedAt: Date | null;
   previousTechnicianId?: string | null;
   previousTechnicianName?: string | null;
+  /** True only when the warranty root work order has a finally issued invoice. */
+  rootInvoiceIssued?: boolean;
 }
 
 export interface ActiveReopenRef {
@@ -43,6 +60,7 @@ export interface WarrantyMeta {
   warrantyExpiresAt: string | null;
   warrantyDaysLeft: number | null;
   warrantyExpired: boolean;
+  invoiceIssued: boolean;
   canReopen: boolean;
   activeReopenId: string | null;
   activeReopenRequestNumber: string | null;
@@ -79,9 +97,16 @@ export function computeWarrantyMeta(
   const warrantyExpired = Boolean(expiresAt && msLeft <= 0);
   const hasActiveReopen = Boolean(activeReopen);
   const closedAsNewFault = w.resolution === NEW_FAULT_RESOLUTION;
-  // A visit closed as a new unrelated fault cannot itself be reopened under free warranty.
+  const invoiceIssued = Boolean(w.rootInvoiceIssued);
+  // Reopen is strictly gated on a finally issued bill for the warranty root,
+  // inside the 30-day window, and never on visits closed as a new unrelated fault.
   const canReopen = Boolean(
-    isDone && !closedAsNewFault && expiresAt && msLeft > 0 && !hasActiveReopen,
+    isDone &&
+      invoiceIssued &&
+      !closedAsNewFault &&
+      expiresAt &&
+      msLeft > 0 &&
+      !hasActiveReopen,
   );
 
   return {
@@ -95,6 +120,7 @@ export function computeWarrantyMeta(
     warrantyExpiresAt: expiresAt ? expiresAt.toISOString() : null,
     warrantyDaysLeft: expiresAt ? warrantyDaysLeft : null,
     warrantyExpired,
+    invoiceIssued,
     canReopen,
     activeReopenId: activeReopen?.id ?? null,
     activeReopenRequestNumber: activeReopen?.requestNumber ?? null,

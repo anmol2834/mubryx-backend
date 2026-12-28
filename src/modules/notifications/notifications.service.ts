@@ -74,6 +74,8 @@ export class NotificationsService {
       appType = 'CUSTOMER';
     } else if (rawAppType === 'D2C' || rawAppType === 'D2C_TECHNICIAN') {
       appType = 'D2C';
+    } else if (rawAppType === 'TECHNICIAN' || rawAppType === 'PARTNER') {
+      appType = 'TECHNICIAN';
     } else if (data.deviceId && data.deviceId.toLowerCase().includes('d2c')) {
       appType = 'D2C';
     } else {
@@ -241,9 +243,11 @@ export class NotificationsService {
       const nativeFcmTokens: string[] = [];
       const expoTokens: string[] = [];
 
+      const expoTokenRecords: typeof tokens = [];
       for (const tokenRecord of tokens) {
         if (Expo.isExpoPushToken(tokenRecord.pushToken)) {
           expoTokens.push(tokenRecord.pushToken);
+          expoTokenRecords.push(tokenRecord);
         } else {
           nativeFcmTokens.push(tokenRecord.pushToken);
         }
@@ -290,13 +294,18 @@ export class NotificationsService {
         }));
 
         const chunks = this.expo.chunkPushNotifications(messages);
-        const tickets = [];
+        const tickets: any[] = [];
+        const sentRecords: typeof expoTokenRecords = [];
+        let cursor = 0;
 
         for (const chunk of chunks) {
+          const chunkRecords = expoTokenRecords.slice(cursor, cursor + chunk.length);
+          cursor += chunk.length;
           try {
             const ticketChunk =
               await this.expo.sendPushNotificationsAsync(chunk);
             tickets.push(...ticketChunk);
+            sentRecords.push(...chunkRecords);
             expoSuccessCount += ticketChunk.filter(
               (t) => t.status === 'ok',
             ).length;
@@ -305,7 +314,7 @@ export class NotificationsService {
           }
         }
 
-        this.processTickets(tickets, tokens);
+        await this.processTickets(tickets, sentRecords);
       }
 
       const isMockMode = !this.firebaseAdmin.isReady();
@@ -351,20 +360,33 @@ export class NotificationsService {
    */
   async sendBookingRequest(technicianUserId: string, payload: any) {
     try {
-      // Deduplicate push notification dispatch: prevent duplicate FCM messages within 30s window
+      // Deduplicate push notification dispatch:
+      //  - Initial / manual offers deduplicate within 30s.
+      //  - 10s repeat alarm ticks include `repeatBucket` and deduplicate within 8s
+      //    so every 10-second unaccepted alarm rings reliably without burst dupes.
       const dedupIdentifier =
         payload?.dispatchId ||
         payload?.bookingItemId ||
         payload?.bookingId ||
         payload?.bookingNumber;
+      const isRepeatAlarm = Boolean(payload?.isRepeatAlarm && payload?.repeatBucket);
       if (dedupIdentifier && this.redisService?.isReady()) {
-        const dedupKey = `fcm:dedup:request:${technicianUserId}:${dedupIdentifier}`;
-        const isNew = await this.redisService.setNx(dedupKey, '1', 30);
-        if (!isNew) {
-          this.logger.log(
-            `[NotificationsService] Duplicate booking request FCM push suppressed for technician ${technicianUserId} (target=${dedupIdentifier})`,
+        const dedupKey = isRepeatAlarm
+          ? `fcm:dedup:request:${technicianUserId}:${dedupIdentifier}:r${payload.repeatBucket}`
+          : `fcm:dedup:request:${technicianUserId}:${dedupIdentifier}`;
+        const ttlSec = isRepeatAlarm ? 8 : 30;
+        try {
+          const isNew = await this.redisService.setNx(dedupKey, '1', ttlSec);
+          if (!isNew) {
+            this.logger.log(
+              `[NotificationsService] Duplicate booking request FCM push suppressed for technician ${technicianUserId} (target=${dedupIdentifier})`,
+            );
+            return;
+          }
+        } catch (redisErr) {
+          this.logger.warn(
+            `[NotificationsService] Redis dedup check failed for retail push (continuing): ${(redisErr as Error)?.message}`,
           );
-          return;
         }
       }
 
@@ -393,7 +415,11 @@ export class NotificationsService {
         : 'New Request';
       const serviceTitle =
         payload.serviceSummary || payload.categoryName || 'Service Request';
-      const title = '🚨 NEW SERVICE REQUEST';
+      const title = payload.isOutsideCoverage
+        ? `⚠️ Out-of-Area Request: ${serviceTitle}`
+        : payload.isReminder
+          ? `⏰ Still waiting: ${serviceTitle}`
+          : '🚨 NEW SERVICE REQUEST';
       const body = `${serviceTitle} • ${distanceText} • ${cityText} • ${amountText}`;
       const fcmData = {
         ...payload,
@@ -689,11 +715,20 @@ export class NotificationsService {
     try {
       const workOrderId = message.data.workOrderId;
       // Include version in dedupe key so rapid accept->release within 20s still alerts.
+      // 10s repeat alarm ticks pass `repeatBucket` with an 8s dedup window.
       const versionPart = message.data.version ? `:v${message.data.version}` : '';
-      const dedupKey = `fcm:dedup:b2bjob:${technicianUserId}:${workOrderId}:${kind}:${message.data.action ?? ''}${versionPart}`;
+      const repeatPart = message.data.repeatBucket ? `:r${message.data.repeatBucket}` : '';
+      const dedupKey = `fcm:dedup:b2bjob:${technicianUserId}:${workOrderId}:${kind}:${message.data.action ?? ''}${versionPart}${repeatPart}`;
+      const dedupTtlSec = message.data.repeatBucket ? 8 : 20;
       if (workOrderId && this.redisService?.isReady()) {
-        const isNew = await this.redisService.setNx(dedupKey, '1', 20);
-        if (!isNew) return;
+        try {
+          const isNew = await this.redisService.setNx(dedupKey, '1', dedupTtlSec);
+          if (!isNew) return;
+        } catch (redisErr) {
+          this.logger.warn(
+            `[NotificationsService] Redis dedup check failed for B2B push (continuing): ${(redisErr as Error)?.message}`,
+          );
+        }
       }
       const tokens = await this.prisma.devicePushToken.findMany({
         where: {
@@ -751,6 +786,11 @@ export class NotificationsService {
               standard,
               commonNative,
             );
+            if (r.failureCount > 0) {
+              this.logger.warn(
+                `[NotificationsService] B2B standard FCM partial failure (${r.failureCount}/${standard.length}) for user=${technicianUserId} wo=${workOrderId}`,
+              );
+            }
             if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
           }
           if (insistent.length > 0) {
@@ -761,6 +801,11 @@ export class NotificationsService {
                 dataOnly: true,
               },
             );
+            if (r.failureCount > 0) {
+              this.logger.warn(
+                `[NotificationsService] B2B insistent FCM partial failure (${r.failureCount}/${insistent.length}) for user=${technicianUserId} wo=${workOrderId}`,
+              );
+            }
             if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
           }
         } else {
@@ -771,7 +816,13 @@ export class NotificationsService {
             priority: 'high',
             channelId: 'booking_updates',
             tag,
+            ttlSeconds: 60 * 60,
           });
+          if (r.failureCount > 0) {
+            this.logger.warn(
+              `[NotificationsService] B2B update FCM partial failure (${r.failureCount}/${native.length}) for user=${technicianUserId} wo=${workOrderId}`,
+            );
+          }
           if (r.invalidTokens?.length) invalidTokens.push(...r.invalidTokens);
         }
         if (invalidTokens.length) {
@@ -802,21 +853,28 @@ export class NotificationsService {
                   : kind === 'withdraw'
                     ? BOOKING_SILENT_CHANNEL
                     : 'booking_updates',
+              ...(tag ? { tag } : {}),
+              ttl: 3600,
             }) as any,
         );
-        const tickets = [];
+        const tickets: any[] = [];
+        const sentRecords: typeof expoTokenRecords = [];
+        let cursor = 0;
         for (const chunk of this.expo.chunkPushNotifications(messages)) {
+          const chunkRecords = expoTokenRecords.slice(cursor, cursor + chunk.length);
+          cursor += chunk.length;
           try {
             const ticketChunk =
               await this.expo.sendPushNotificationsAsync(chunk);
             tickets.push(...ticketChunk);
+            sentRecords.push(...chunkRecords);
           } catch (err) {
             this.logger.warn(
               `B2B job Expo push failed: ${(err as Error)?.message}`,
             );
           }
         }
-        await this.processTickets(tickets, expoTokenRecords);
+        await this.processTickets(tickets, sentRecords);
       }
     } catch (error) {
       this.logger.error(
@@ -999,22 +1057,24 @@ export class NotificationsService {
   }
 
   private async processTickets(tickets: any[], tokens: any[]) {
-    tickets.forEach(async (ticket, index) => {
-      if (
-        ticket.status === 'error' &&
-        ticket.details?.error === 'DeviceNotRegistered'
-      ) {
-        const token = tokens[index];
-        if (token) {
-          this.logger.log(
-            `Marking token ${token.pushToken} as inactive due to DeviceNotRegistered.`,
-          );
-          await this.prisma.devicePushToken.update({
-            where: { pushToken: token.pushToken },
-            data: { isActive: false },
-          });
+    await Promise.allSettled(
+      tickets.map(async (ticket, index) => {
+        if (
+          ticket?.status === 'error' &&
+          ticket?.details?.error === 'DeviceNotRegistered'
+        ) {
+          const token = tokens[index];
+          if (token?.pushToken) {
+            this.logger.log(
+              `Marking token ${token.pushToken.slice(0, 20)}... as inactive due to DeviceNotRegistered.`,
+            );
+            await this.prisma.devicePushToken.updateMany({
+              where: { pushToken: token.pushToken },
+              data: { isActive: false },
+            });
+          }
         }
-      }
-    });
+      }),
+    );
   }
 }

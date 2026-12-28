@@ -3,11 +3,15 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../admin/services/audit-log.service';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
+import { RealtimeService } from '../../../realtime/services/realtime.service';
 import { technicianHasCategorySkill } from '../../../common/utils/skill-match.util';
+import { bumpNearbyVersion } from '../../booking/nearby-cache.util';
 
 export interface Recipient {
   technicianId: string;
@@ -92,7 +96,56 @@ export class B2bTechnicianService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogService,
+    @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
+
+  private async emitTechnicianAssignmentChanged(
+    technicianIds: string[],
+    payload: {
+      organizationId?: string;
+      workforceMode?: 'TASK_BASED' | 'JOB_BASED';
+      reason: 'ASSIGNED' | 'UNASSIGNED' | 'MODE_CHANGED';
+    },
+  ) {
+    const ids = Array.from(new Set(technicianIds.filter(Boolean)));
+    if (ids.length === 0) return;
+
+    const profiles = await this.prisma.technicianProfile.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, userId: true, workforceMode: true },
+    });
+
+    if (this.redis) {
+      await Promise.allSettled(
+        profiles.flatMap((p) => [
+          this.redis!.del(`cache:admin:technician:${p.id}`),
+          bumpNearbyVersion(this.redis, p.id),
+          this.redis!.del(`technician:profile:${p.userId}`),
+          this.redis!.del(`technician:p0:${p.userId}`),
+          this.redis!.del(`tech:profile:${p.userId}`),
+        ]),
+      );
+      await this.redis.delByPattern('cache:admin:technicians:*').catch(() => null);
+    }
+
+    if (this.realtime) {
+      const at = new Date().toISOString();
+      for (const p of profiles) {
+        this.realtime.emitToRooms(
+          [`technician:${p.id}`, `technician:${p.userId}`],
+          'b2b:job',
+          {
+            action: 'UPDATED',
+            reason: payload.reason,
+            organizationId: payload.organizationId,
+            workforceMode: payload.workforceMode ?? p.workforceMode,
+            at,
+          },
+        );
+      }
+    }
+  }
 
   // ── Resolver ──────────────────────────────────────────────────────────
 
@@ -567,6 +620,17 @@ export class B2bTechnicianService {
       return { assigned, updated, unchanged, switched, withdrawnOffers, pins };
     });
 
+    const affectedIds = Array.from(
+      new Set([...result.assigned, ...result.updated, ...result.switched]),
+    );
+    if (affectedIds.length > 0) {
+      await this.emitTechnicianAssignmentChanged(affectedIds, {
+        organizationId,
+        workforceMode: 'JOB_BASED',
+        reason: 'ASSIGNED',
+      });
+    }
+
     void this.audit.log({
       userId: adminId,
       action: 'B2B_DEDICATED_TECHNICIANS_ASSIGNED',
@@ -632,6 +696,11 @@ export class B2bTechnicianService {
       }
       return { assignmentId: current.id, version: current.version, released };
     });
+    await this.emitTechnicianAssignmentChanged([technicianId], {
+      organizationId,
+      workforceMode: result.released ? 'TASK_BASED' : undefined,
+      reason: 'UNASSIGNED',
+    });
     void this.audit.log({
       userId: adminId,
       action: 'B2B_DEDICATED_TECHNICIAN_REMOVED',
@@ -655,10 +724,11 @@ export class B2bTechnicianService {
   // ── Admin: workforce mode ────────────────────────────────────────────
 
   /**
-   * TASK_BASED → JOB_BASED withdraws every unaccepted retail offer in the
-   * same transaction (a racing accept is refused by the accept path's mode
-   * gate). JOB_BASED → TASK_BASED is refused while the technician still holds
-   * an active dedicated assignment.
+   * TASK_BASED → JOB_BASED withdraws unaccepted retail offers (when offline)
+   * in the same transaction.
+   * JOB_BASED → TASK_BASED automatically revokes all active dedicated business
+   * assignments and cancels pending leave requests so all job-based access &
+   * features are immediately removed from the technician dashboard.
    */
   async setWorkforceMode(
     technicianId: string,
@@ -672,9 +742,13 @@ export class B2bTechnicianService {
       throw new BadRequestException('A reason is required.');
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "technician_profiles" WHERE id = ${technicianId} FOR UPDATE`;
-      return this.switchModeInTx(tx, technicianId, mode);
+      return this.switchModeInTx(tx, technicianId, mode, { adminId, reason });
     });
     if (result.changed) {
+      await this.emitTechnicianAssignmentChanged([technicianId], {
+        workforceMode: mode,
+        reason: 'MODE_CHANGED',
+      });
       void this.audit.log({
         userId: adminId,
         action: 'TECHNICIAN_WORKFORCE_MODE_CHANGED',
@@ -685,6 +759,8 @@ export class B2bTechnicianService {
           to: mode,
           version: result.version,
           withdrawnOffers: result.withdrawnOffers,
+          endedOrganizationIds: (result as any).endedOrganizationIds ?? [],
+          cancelledLeaveCount: (result as any).cancelledLeaveCount ?? 0,
           reason,
         },
       });
@@ -697,33 +773,71 @@ export class B2bTechnicianService {
     tx: any,
     technicianId: string,
     mode: 'TASK_BASED' | 'JOB_BASED',
+    opts?: { adminId?: string; reason?: string },
   ) {
     const t = await tx.technicianProfile.findUnique({
       where: { id: technicianId },
-      select: { id: true, workforceMode: true, workforceModeVersion: true },
+      select: {
+        id: true,
+        userId: true,
+        isOnline: true,
+        workforceMode: true,
+        workforceModeVersion: true,
+      },
     });
     if (!t) throw new NotFoundException('Technician not found.');
     if (t.workforceMode === mode)
       return {
         changed: false,
         withdrawnOffers: 0,
+        endedOrganizationIds: [] as string[],
+        cancelledLeaveCount: 0,
         mode,
         version: t.workforceModeVersion,
       };
+    let endedOrganizationIds: string[] = [];
+    let cancelledLeaveCount = 0;
     if (mode === 'TASK_BASED') {
-      const active = await tx.b2bTechnicianAssignment.count({
+      // Automatically revoke all active B2B dedicated assignments across every organization.
+      const activeAssignments = await tx.b2bTechnicianAssignment.findMany({
         where: { technicianId, status: 'ACTIVE' },
+        select: { id: true, organizationId: true },
       });
-      if (active > 0) {
-        throw new ConflictException(
-          'Remove this technician’s dedicated business assignments before switching to task-based mode.',
+      if (activeAssignments.length > 0) {
+        endedOrganizationIds = Array.from(
+          new Set(activeAssignments.map((a: any) => String(a.organizationId))),
         );
+        await tx.b2bTechnicianAssignment.updateMany({
+          where: { technicianId, status: 'ACTIVE' },
+          data: {
+            status: 'ENDED',
+            endedAt: new Date(),
+            endedByAdminId: opts?.adminId ?? 'system',
+            endReason: opts?.reason?.trim().slice(0, 300) || 'SWITCHED_TO_TASK_BASED',
+          },
+        });
+      }
+      // Cancel any pending job-based leave requests so no stale leave sits awaiting approval.
+      if (tx.technicianLeaveRequest?.updateMany) {
+        const cancelled = await tx.technicianLeaveRequest.updateMany({
+          where: { technicianId, status: 'PENDING' },
+          data: {
+            status: 'CANCELLED',
+            adminNote: 'Auto-cancelled: technician switched to task-based mode.',
+          },
+        });
+        cancelledLeaveCount = cancelled?.count ?? 0;
       }
     }
     let withdrawn = 0;
-    if (mode === 'JOB_BASED') {
+    // Online JOB_BASED engineers remain eligible for nearby retail task-based jobs;
+    // only clear unaccepted retail offers if they are currently offline.
+    if (mode === 'JOB_BASED' && !t.isOnline) {
       const res = await tx.bookingDispatch.updateMany({
-        where: { technicianId, status: { in: ['OFFERED', 'VIEWED'] } },
+        where: {
+          technicianId,
+          status: { in: ['OFFERED', 'VIEWED', 'REJECTED', 'EXPIRED'] },
+        },
         data: { status: 'CANCELLED' },
       });
       withdrawn = res.count;
@@ -740,9 +854,12 @@ export class B2bTechnicianService {
     return {
       changed: true,
       withdrawnOffers: withdrawn,
+      endedOrganizationIds,
+      cancelledLeaveCount,
       mode,
       version: updated.workforceModeVersion,
       from: t.workforceMode,
+      userId: t.userId,
     };
   }
 }

@@ -16,6 +16,8 @@ import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { UserRole } from '../../../common/enums/user-role.enum';
 import { B2bJobService } from '../services/b2b-job.service';
+import { B2bAttendanceService } from '../services/b2b-attendance.service';
+import { CreateLeaveRequestDto } from '../dto/b2b-attendance.dto';
 import type { MultipartRequest } from '../services/b2b-work-order.service';
 import {
   JobCompleteDto,
@@ -50,7 +52,70 @@ type AuthUser = { userId?: string; sub?: string; id?: string };
 @Roles(UserRole.TECHNICIAN)
 @Controller('technicians/b2b')
 export class B2bTechnicianJobsController {
-  constructor(private readonly jobs: B2bJobService) {}
+  constructor(
+    private readonly jobs: B2bJobService,
+    private readonly attendance: B2bAttendanceService,
+  ) {}
+
+  // ── Job-Based Attendance Check-In & Leave Requests ─────────────────────
+
+  @Get('attendance/today')
+  todayAttendance(@CurrentUser() user: AuthUser) {
+    return this.attendance.getTodayAttendanceForTechnician(userIdOf(user));
+  }
+
+  @Post('attendance/check-in')
+  @HttpCode(HttpStatus.OK)
+  async checkInWithSelfie(
+    @CurrentUser() user: AuthUser,
+    @Req() req: MultipartRequest,
+  ) {
+    if (!req.isMultipart || !req.isMultipart()) {
+      throw new BadRequestException('Request must be multipart/form-data.');
+    }
+    const data = await req.file({
+      limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 5 },
+    });
+    if (!data) {
+      throw new BadRequestException('Please attach your live check-in selfie photo.');
+    }
+    const buffer = await data.toBuffer();
+    if (data.file?.truncated) {
+      throw new BadRequestException('Photo size exceeds the 5MB limit.');
+    }
+    const filename = data.filename || 'selfie.jpg';
+    const ext = filename.split('.').pop()?.toLowerCase();
+    const inferredMime =
+      ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    return this.attendance.checkInWithSelfie(userIdOf(user), {
+      buffer,
+      filename,
+      mimetype: data.mimetype || inferredMime,
+    });
+  }
+
+  @Get('leave-requests')
+  myLeaveRequests(@CurrentUser() user: AuthUser) {
+    return this.attendance.listMyLeaveRequests(userIdOf(user));
+  }
+
+  @Post('leave-requests')
+  @HttpCode(HttpStatus.CREATED)
+  createLeaveRequest(
+    @CurrentUser() user: AuthUser,
+    @Body() body: CreateLeaveRequestDto,
+  ) {
+    return this.attendance.createLeaveRequest(userIdOf(user), body);
+  }
+
+  @Post('leave-requests/:id/cancel')
+  @HttpCode(HttpStatus.OK)
+  cancelLeaveRequest(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+  ) {
+    return this.attendance.cancelMyLeaveRequest(userIdOf(user), id);
+  }
 
   /** Whether to show the Business jobs screen, plus badge counts. */
   @Get('summary')

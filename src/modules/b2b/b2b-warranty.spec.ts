@@ -38,13 +38,38 @@ describe('B2B 30-day warranty helper', () => {
         reopenReason: null,
         completedAt: daysAgo(5),
         verifiedAt: daysAgo(5),
+        rootInvoiceIssued: true,
       },
       null,
       NOW,
     );
     expect(meta.canReopen).toBe(true);
+    expect(meta.invoiceIssued).toBe(true);
     expect(meta.warrantyExpired).toBe(false);
     expect(meta.warrantyDaysLeft).toBe(25);
+  });
+
+  it('blocks reopen until the final bill is issued', () => {
+    const meta = computeWarrantyMeta(
+      {
+        id: 'wo-1',
+        status: 'VERIFIED',
+        isWarrantyReopen: false,
+        reopenedFromId: null,
+        warrantyRootId: null,
+        warrantyExpiresAt: null,
+        reopenCount: 0,
+        reopenReason: null,
+        completedAt: daysAgo(1),
+        verifiedAt: daysAgo(1),
+        rootInvoiceIssued: false,
+      },
+      null,
+      NOW,
+    );
+    expect(meta.canReopen).toBe(false);
+    expect(meta.invoiceIssued).toBe(false);
+    expect(meta.warrantyDaysLeft).toBe(29);
   });
 
   it('blocks reopen after 30 days', () => {
@@ -108,6 +133,7 @@ describe('B2bWorkOrderService.reopen', () => {
   function makeService(opts: {
     sourceStatus?: string;
     completedAt?: Date;
+    invoiceIssued?: boolean;
     activeReopen?: { id: string; requestNumber: string } | null;
     pool?: Array<{ technicianId: string; userId: string; fullName: string; phone: string | null; activeJobs: number }>;
   }) {
@@ -158,6 +184,11 @@ describe('B2bWorkOrderService.reopen', () => {
       },
       b2bBranch: {
         findFirst: jest.fn(async () => ({ isActive: true, status: 'APPROVED' })),
+      },
+      b2bInvoice: {
+        findFirst: jest.fn(async () =>
+          opts.invoiceIssued === false ? null : { id: 'inv-1', status: 'ISSUED' },
+        ),
       },
       b2bWorkOrderEvent: {
         create: jest.fn(async ({ data }: any) => {
@@ -227,6 +258,15 @@ describe('B2bWorkOrderService.reopen', () => {
       activeReopen: { id: 'wo-active', requestNumber: 'MBX-WO-000008' },
     });
     await expect(svc.reopen(ACTOR, 'wo-1', { reason: 'Cooling dropped' })).rejects.toThrow(ConflictException);
+  });
+
+  it('rejects reopen with REOPEN_BILL_NOT_ISSUED before the final invoice is issued', async () => {
+    const { svc } = makeService({ invoiceIssued: false });
+    await expect(
+      svc.reopen(ACTOR, 'wo-1', { reason: 'Cooling dropped again' }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ errorCode: 'REOPEN_BILL_NOT_ISSUED' }),
+    });
   });
 
   it('leaves PENDING_ASSIGNMENT when no eligible org technician exists (never routes outside org)', async () => {

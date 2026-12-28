@@ -88,6 +88,7 @@ export class AdminTechniciansService {
           },
           skills: { select: { id: true, name: true, slug: true } },
           wallet: { select: { availableBalance: true } },
+          bankDetails: true,
           documents: true,
         },
       }),
@@ -304,17 +305,51 @@ export class AdminTechniciansService {
       status: 'SUCCESS',
     });
 
-    // Notify technician via realtime socket if connected
+    // Invalidate technician mobile caches FIRST so the immediate refetch
+    // triggered by the socket event below always sees authoritative DB state.
+    const adminInvalidations = [
+      this.redis.del(`cache:admin:technician:${id}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+      this.redis.del('cache:admin:dashboard:operations-overview'),
+      this.redis.del('cache:admin:dashboard:stats'),
+      this.redis.del('cache:admin:live-ops'),
+      this.redis.delByPattern('cache:admin:documents:*'),
+    ];
     if (current.userId) {
-      this.realtimeService.emitToTechnician(
-        current.userId,
+      adminInvalidations.push(
+        this.redis.del(`technician:profile:${current.userId}`),
+        this.redis.del(`technician:p0:${current.userId}`),
+        this.redis.del(`technician:performance:${current.userId}`),
+        this.redis.del(`tech:profile:${current.userId}`),
+      );
+    }
+    try {
+      await Promise.allSettled(adminInvalidations);
+    } catch {}
+
+    // Notify technician via realtime socket across all scoped rooms
+    if (current.userId) {
+      const payload = {
+        technicianId: id,
+        userId: current.userId,
+        onboardingStatus: dto.status,
+        reason: dto.reason,
+        updatedAt: new Date().toISOString(),
+      };
+      const targetRooms = [
+        `technician:${id}`,
+        `technician:${current.userId}`,
+        `user:${current.userId}`,
+      ];
+      this.realtimeService.emitToRooms(
+        targetRooms,
+        REALTIME_EVENTS.TECHNICIAN.STATUS_UPDATED,
+        payload,
+      );
+      this.realtimeService.emitToRooms(
+        targetRooms,
         REALTIME_EVENTS.TECHNICIAN.PERFORMANCE_UPDATED,
-        {
-          technicianId: id,
-          onboardingStatus: dto.status,
-          reason: dto.reason,
-          updatedAt: new Date().toISOString(),
-        },
+        payload,
       );
 
       // Send push notification
@@ -345,18 +380,6 @@ export class AdminTechniciansService {
           this.logger.warn(`Failed to send push notification to technician: ${err?.message}`);
         });
     }
-
-    // Invalidate technician lists, individual technician, and operations overview in Redis
-    try {
-      await Promise.all([
-        this.redis.del(`cache:admin:technician:${id}`),
-        this.redis.delByPattern('cache:admin:technicians:*'),
-        this.redis.del('cache:admin:dashboard:operations-overview'),
-        this.redis.del('cache:admin:dashboard:stats'),
-        this.redis.del('cache:admin:live-ops'),
-        this.redis.delByPattern('cache:admin:documents:*'),
-      ]);
-    } catch {}
 
     return updated;
   }
@@ -662,6 +685,8 @@ export class AdminTechniciansService {
       dlCount,
       passportCount,
       voterIdCount,
+      passbookCount,
+      otherCount,
       pendingCount,
       verifiedCount,
       rejectedCount,
@@ -699,6 +724,8 @@ export class AdminTechniciansService {
       this.prisma.technicianDocument.count({ where: { type: 'DRIVING_LICENSE' as any } }),
       this.prisma.technicianDocument.count({ where: { type: 'PASSPORT' as any } }),
       this.prisma.technicianDocument.count({ where: { type: 'VOTER_ID' as any } }),
+      this.prisma.technicianDocument.count({ where: { type: 'PASSBOOK' as any } }),
+      this.prisma.technicianDocument.count({ where: { type: 'OTHER' as any } }),
       this.prisma.technicianDocument.count({ where: { status: 'PENDING' as any } }),
       this.prisma.technicianDocument.count({ where: { status: 'VERIFIED' as any } }),
       this.prisma.technicianDocument.count({ where: { status: 'REJECTED' as any } }),
@@ -758,6 +785,8 @@ export class AdminTechniciansService {
         drivingLicense: dlCount,
         passport: passportCount,
         voterId: voterIdCount,
+        passbook: passbookCount,
+        other: otherCount,
         pending: pendingCount,
         verified: verifiedCount,
         rejected: rejectedCount,
@@ -771,6 +800,71 @@ export class AdminTechniciansService {
     return result;
   }
 
+  async verifyBankDetails(
+    technicianId: string,
+    isVerified: boolean,
+    upiVerified?: boolean,
+    reason?: string,
+    adminUserId?: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { id: technicianId },
+      include: { bankDetails: true },
+    });
+
+    if (!profile) {
+      throw new NotFoundException(`Technician with ID "${technicianId}" not found`);
+    }
+    if (!profile.bankDetails) {
+      throw new NotFoundException('No bank details registered for this technician');
+    }
+
+    const updated = await this.prisma.technicianBankDetails.update({
+      where: { technicianId },
+      data: {
+        isVerified,
+        ...(upiVerified !== undefined && profile.bankDetails.upiId
+          ? { upiVerified: Boolean(upiVerified) }
+          : {}),
+      },
+    });
+
+    await Promise.allSettled([
+      this.redis.del(`cache:admin:technician:${technicianId}`),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+      this.redis.del(`technician:profile:${profile.userId}`),
+      this.redis.del(`technician:p0:${profile.userId}`),
+      this.redis.del(`tech:profile:${profile.userId}`),
+    ]);
+
+    await this.auditLogService.log({
+      userId: adminUserId || 'SYSTEM',
+      action: isVerified
+        ? 'ADMIN_TECHNICIAN_BANK_VERIFY'
+        : 'ADMIN_TECHNICIAN_BANK_UNVERIFY',
+      resourceType: 'TECHNICIAN_BANK_DETAILS',
+      resourceId: technicianId,
+      details: {
+        technicianId,
+        bankName: updated.bankName,
+        maskedAccount:
+          updated.accountNumber && updated.accountNumber !== 'REDACTED'
+            ? `****${updated.accountNumber.slice(-4)}`
+            : '****',
+        isVerified: updated.isVerified,
+        upiVerified: updated.upiVerified,
+        reason: reason || null,
+      },
+      ipAddress,
+      userAgent,
+      status: 'SUCCESS',
+    });
+
+    return updated;
+  }
+
   async updateDocumentStatus(
     documentId: string,
     status: 'VERIFIED' | 'REJECTED' | 'PENDING',
@@ -778,6 +872,7 @@ export class AdminTechniciansService {
     adminUserId?: string,
     ipAddress?: string,
     userAgent?: string,
+    technicianId?: string,
   ) {
     const existing = await this.prisma.technicianDocument.findUnique({
       where: { id: documentId },
@@ -786,6 +881,11 @@ export class AdminTechniciansService {
 
     if (!existing) {
       throw new NotFoundException(`Document with ID "${documentId}" not found`);
+    }
+    if (technicianId && existing.technicianId !== technicianId) {
+      throw new NotFoundException(
+        `Document "${documentId}" does not belong to technician "${technicianId}"`,
+      );
     }
 
     const updated = await this.prisma.technicianDocument.update({
@@ -800,15 +900,31 @@ export class AdminTechniciansService {
       include: { technician: true },
     });
 
-    // Invalidate document cache
-    try {
-      await this.redis.delByPattern('docs:audit:*');
-      await this.redis.del(`tech:profile:${existing.technicianId}`);
-    } catch {}
+    // Invalidate both admin and technician caches
+    await Promise.allSettled([
+      this.redis.delByPattern('cache:admin:documents:*'),
+      this.redis.delByPattern('cache:admin:technicians:*'),
+      this.redis.del(`cache:admin:technician:${existing.technicianId}`),
+      this.redis.delByPattern('docs:audit:*'),
+      ...(existing.technician?.userId
+        ? [
+            this.redis.del(`technician:profile:${existing.technician.userId}`),
+            this.redis.del(`technician:p0:${existing.technician.userId}`),
+            this.redis.del(`tech:profile:${existing.technician.userId}`),
+          ]
+        : []),
+    ]);
+
+    const auditAction =
+      status === 'VERIFIED'
+        ? 'ADMIN_DOCUMENT_VERIFY'
+        : status === 'REJECTED'
+        ? 'ADMIN_DOCUMENT_REJECT'
+        : 'ADMIN_DOCUMENT_RESET_PENDING';
 
     await this.auditLogService.log({
       userId: adminUserId || 'SYSTEM',
-      action: status === 'VERIFIED' ? 'ADMIN_DOCUMENT_VERIFY' : 'ADMIN_DOCUMENT_REJECT',
+      action: auditAction,
       resourceType: 'DOCUMENT',
       resourceId: documentId,
       details: {

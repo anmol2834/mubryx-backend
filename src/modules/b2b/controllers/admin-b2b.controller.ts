@@ -32,6 +32,7 @@ import { AdminAssignJobDto } from '../dto/b2b-job.dto';
 import {
   BulkMarkTechnicianAttendanceDto,
   MarkTechnicianAttendanceDto,
+  ReviewLeaveRequestDto,
 } from '../dto/b2b-attendance.dto';
 import {
   IssueB2bInvoiceDto,
@@ -465,17 +466,30 @@ export class AdminB2bController {
   }
 
   @Put('technicians/:technicianId/workforce-mode')
-  setWorkforceMode(
+  async setWorkforceMode(
     @CurrentUser() user: any,
     @Param('technicianId') technicianId: string,
     @Body() body: AdminWorkforceModeDto,
   ) {
-    return this.technicians.setWorkforceMode(
+    const result = await this.technicians.setWorkforceMode(
       technicianId,
       body.mode,
       user.sub,
       body.reason,
     );
+    const endedOrgs: string[] = (result as any).endedOrganizationIds ?? [];
+    const releasedJobs: string[] = [];
+    if (body.mode === 'TASK_BASED' && endedOrgs.length > 0) {
+      for (const orgId of endedOrgs) {
+        const released = await this.jobs.releaseForRemovedTechnician(
+          orgId,
+          technicianId,
+          user.sub,
+        );
+        releasedJobs.push(...released);
+      }
+    }
+    return { ...result, releasedJobs };
   }
 
   // ── B2B Billing & Invoicing ──────────────────────────────────────────────
@@ -634,5 +648,20 @@ export class AdminB2bController {
     @Query('month') month?: string,
   ) {
     return this.attendance.getTechnicianStats(technicianId, month);
+  }
+
+  @Get('attendance/leave-requests')
+  attendanceLeaveRequests(@Query('status') status?: string) {
+    return this.attendance.listAdminLeaveRequests(status);
+  }
+
+  @Post('attendance/leave-requests/:id/review')
+  @HttpCode(HttpStatus.OK)
+  reviewLeaveRequest(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: ReviewLeaveRequestDto,
+  ) {
+    return this.attendance.reviewLeaveRequest(id, body, user.sub);
   }
 }

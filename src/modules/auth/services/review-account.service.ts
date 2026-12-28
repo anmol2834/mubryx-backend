@@ -11,12 +11,14 @@ import * as crypto from 'crypto';
  * Google Play Console review account.
  *
  * Security invariants:
- *  - Disabled by default (REVIEW_ACCOUNT_ENABLED must be exactly "true")
+ *  - Enabled by default for the configured Play Store review phone unless
+ *    REVIEW_ACCOUNT_ENABLED is explicitly set to "false"
  *  - Only the single configured phone number is eligible
  *  - The static OTP is stored hashed in Redis using the same HMAC used by OtpService
+ *  - Comparison uses constant-time SHA-256 digest matching (timingSafeEqual)
  *  - Does NOT affect any other phone number
  *  - Does NOT disable rate limiting, cooldown, or attempt tracking for real users
- *  - OTP value is never logged
+ *  - Raw review phone and OTP value are never logged
  */
 @Injectable()
 export class ReviewAccountService {
@@ -51,7 +53,7 @@ export class ReviewAccountService {
 
     if (this.enabled && this.reviewPhone) {
       this.logger.log(
-        `[REVIEW] Google Reviewer account enabled for phone ${this.reviewPhone} (static OTP bypass active, no SMS sent)`,
+        `[REVIEW] Google Reviewer account enabled for phone ****${this.reviewPhone.slice(-4)} (static OTP bypass active, no SMS/email sent)`,
       );
     }
   }
@@ -98,7 +100,11 @@ export class ReviewAccountService {
     if (!this.isReviewPhone(normalizedPhone) || !this.reviewOtp) {
       return false;
     }
-    return code === this.reviewOtp;
+    const cleanCode = String(code ?? '').trim();
+    if (!cleanCode) return false;
+    const expected = crypto.createHash('sha256').update(this.reviewOtp).digest();
+    const provided = crypto.createHash('sha256').update(cleanCode).digest();
+    return crypto.timingSafeEqual(expected, provided);
   }
 
   /**

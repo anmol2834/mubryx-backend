@@ -15,6 +15,7 @@ import {
 
 export const ATTENDANCE_STATUSES = [
   'PRESENT',
+  'LATE',
   'HALF_DAY',
   'ABSENT',
   'ON_LEAVE',
@@ -109,4 +110,28 @@ export class BulkMarkTechnicianAttendanceDto {
   @IsString()
   @MaxLength(500)
   notes?: string | null;
+}
+
+export class CreateLeaveRequestDto {
+  @IsString()
+  @Matches(DATE_PATTERN, { message: 'startDate must be in YYYY-MM-DD format.' })
+  startDate!: string;
+
+  @IsString()
+  @Matches(DATE_PATTERN, { message: 'endDate must be in YYYY-MM-DD format.' })
+  endDate!: string;
+
+  @IsString()
+  @Length(3, 500, { message: 'Please provide a brief leave reason (3-500 characters).' })
+  reason!: string;
+}
+
+export class ReviewLeaveRequestDto {
+  @IsIn(['APPROVE', 'REJECT'])
+  decision!: 'APPROVE' | 'REJECT';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminNote?: string | null;
 }

@@ -379,12 +379,17 @@ export class FirebaseAdminService implements OnModuleInit {
             const errorCode = resp.error?.code;
             if (
               errorCode === 'messaging/registration-token-not-registered' ||
-              errorCode === 'messaging/invalid-registration-token'
+              errorCode === 'messaging/invalid-registration-token' ||
+              errorCode === 'messaging/invalid-argument'
             ) {
               const deadToken = batchTokens[idx];
               if (deadToken) {
                 invalidTokens.push(deadToken);
               }
+            } else {
+              this.logger.warn(
+                `[FCM] Token send failed (${errorCode || 'unknown'}): ${resp.error?.message || 'no detail'}`,
+              );
             }
           }
         });
