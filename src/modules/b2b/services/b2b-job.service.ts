@@ -816,6 +816,20 @@ export class B2bJobService {
     });
     if (!wo) throw new NotFoundException('Job not found.');
     if (wo.assignedTechnicianId === tech.id && wo.status === 'ASSIGNED') {
+      // Security: verify the technician is still actively assigned to this org/PIN before replaying job PII.
+      const stillActive = await this.prisma.b2bTechnicianAssignment.findFirst({
+        where: {
+          organizationId: wo.organizationId,
+          technicianId: tech.id,
+          status: 'ACTIVE',
+          coveredPinCodes: { has: wo.branchPinCode },
+          organization: { status: 'ACTIVE' },
+        },
+        select: { id: true },
+      });
+      if (!stillActive) {
+        throw new NotFoundException('Job not found.');
+      }
       return this.view(wo.id, {
         audience: 'TECHNICIAN',
         technicianId: tech.id,
@@ -975,7 +989,13 @@ export class B2bJobService {
         message: 'Add a reason.',
         field: 'reason',
       });
+    let settledAffected = new Set<string>();
     await this.prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${w.id} FOR UPDATE`;
+      }
+      // Settle inside the lock: handing a job back across midnight never erases a missed day.
+      settledAffected = await this.dayReports.settleJob(w.id, tx);
       const res = await tx.b2bWorkOrder.updateMany({
         where: {
           id: w.id,
@@ -1009,6 +1029,9 @@ export class B2bJobService {
         note,
       });
     });
+    for (const tid of settledAffected) {
+      this.notifySettledTechnician(w.id, tid);
+    }
     void this.notifier.toTechnician(w.id, tech.id, 'UNASSIGNED');
     void this.notifier.announce(w.id, { exclude: tech.id });
     this.notifier.toAdmins(w.id, 'RELEASED');
@@ -1634,13 +1657,18 @@ export class B2bJobService {
       if (sameCode(given, liveExpected)) {
         return { kind: 'OK' as const };
       }
+      const left = MAX_CODE_ATTEMPTS - liveAttempts - 1;
       await tx.b2bWorkOrder.updateMany({
         where: { id: w.id, version: w.version },
-        data: { [field]: { increment: 1 } },
+        data: {
+          [field]: { increment: 1 },
+          // Bump version when code locks so any concurrent in-flight start()/complete() fails CAS.
+          ...(left <= 0 ? { version: { increment: 1 } } : {}),
+        },
       });
       return {
         kind: 'WRONG' as const,
-        left: MAX_CODE_ATTEMPTS - liveAttempts - 1,
+        left,
       };
     });
 
@@ -2085,6 +2113,7 @@ export class B2bJobService {
           'VERSION_CONFLICT',
         );
       }
+      await this.dayReports.settleJob(w.id, tx);
       const resLabel = body.resolution.replace(/_/g, ' ').toLowerCase();
       await this.event(tx, w, tech, 'COMPLETED', {
         from: 'IN_PROGRESS',
@@ -3185,7 +3214,49 @@ export class B2bJobService {
     let settledAffected = new Set<string>();
     await this.prisma.$transaction(async (tx) => {
       if (tx.$queryRaw) {
+        // Canonical lock order: technician_profiles -> b2b_work_orders
+        await tx.$queryRaw`SELECT id FROM "technician_profiles" WHERE id = ${body.technicianId} FOR SHARE`;
         await tx.$queryRaw`SELECT id FROM "b2b_work_orders" WHERE id = ${wo.id} FOR UPDATE`;
+      }
+      // Re-verify live technician eligibility inside tx to prevent TOCTOU with unassign/mode-switch/suspend.
+      const liveTech = await tx.technicianProfile.findUnique({
+        where: { id: body.technicianId },
+        select: {
+          onboardingStatus: true,
+          workforceMode: true,
+          user: { select: { isActive: true } },
+        },
+      });
+      if (
+        !liveTech ||
+        !liveTech.user?.isActive ||
+        liveTech.onboardingStatus !== 'APPROVED' ||
+        liveTech.workforceMode !== 'JOB_BASED'
+      ) {
+        throw err(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          'That technician is no longer an active, approved job-based engineer.',
+          'TECHNICIAN_NOT_ELIGIBLE',
+          'technicianId',
+        );
+      }
+      const liveAssign = await tx.b2bTechnicianAssignment.findFirst({
+        where: {
+          organizationId: wo.organizationId,
+          technicianId: body.technicianId,
+          status: 'ACTIVE',
+          coveredPinCodes: { has: wo.branchPinCode },
+          organization: { status: 'ACTIVE' },
+        },
+        select: { id: true },
+      });
+      if (!liveAssign) {
+        throw err(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          'That technician is no longer assigned to this business or branch PIN code.',
+          'TECHNICIAN_NOT_ELIGIBLE',
+          'technicianId',
+        );
       }
       if (previous) {
         settledAffected = await this.dayReports.settleJob(wo.id, tx);

@@ -140,7 +140,28 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Atomic owner-checked lock release via Lua so an expired tick never deletes another pod's lock. */
+  async releaseLock(key: string, value: string): Promise<boolean> {
+    if (!this.isReady()) return false;
+    try {
+      const lua = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end`;
+      if (typeof this.client.eval === 'function') {
+        const res = await this.client.eval(lua, 1, key, value);
+        return Number(res) === 1;
+      }
+      const cur = await this.client.get(key);
+      if (cur === value) {
+        await this.client.del(key);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   async del(...keys: string[]): Promise<void> {
+    if (!this.isReady()) return;
     try {
       if (keys.length > 0) await this.client.del(...keys);
     } catch {
@@ -151,21 +172,29 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async delByPattern(pattern: string): Promise<void> {
     if (!this.isReady()) return;
     try {
-      // SCAN (non-blocking) instead of KEYS so invalidation never stalls Redis.
+      // SCAN (non-blocking) + UNLINK (async free) instead of KEYS / blocking DEL.
       let cursor = '0';
+      let iterations = 0;
+      const MAX_ITERATIONS = 40;
       do {
         const [next, keys] = await this.client.scan(cursor, 'MATCH', pattern, 'COUNT', 500);
         cursor = next;
+        iterations += 1;
         if (keys && keys.length > 0) {
-          await this.client.del(...keys);
+          if (typeof (this.client as any).unlink === 'function') {
+            await (this.client as any).unlink(...keys);
+          } else {
+            await this.client.del(...keys);
+          }
         }
-      } while (cursor !== '0');
+      } while (cursor !== '0' && iterations < MAX_ITERATIONS);
     } catch (err: any) {
       this.logger.warn(`Redis delByPattern error: ${err?.message}`);
     }
   }
 
   async exists(key: string): Promise<boolean> {
+    if (!this.isReady()) return false;
     try {
       const result = await this.client.exists(key);
       return result === 1;
@@ -175,6 +204,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async incr(key: string): Promise<number> {
+    if (!this.isReady()) return 1;
     try {
       return await this.client.incr(key);
     } catch {
@@ -183,6 +213,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async expire(key: string, ttlSeconds: number): Promise<void> {
+    if (!this.isReady()) return;
     try {
       await this.client.expire(key, ttlSeconds);
     } catch {
@@ -191,6 +222,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async ttl(key: string): Promise<number> {
+    if (!this.isReady()) return -1;
     try {
       return await this.client.ttl(key);
     } catch {
@@ -203,6 +235,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async ping(): Promise<boolean> {
+    if (!this.isReady()) return false;
     try {
       const result = await this.client.ping();
       return result === 'PONG';

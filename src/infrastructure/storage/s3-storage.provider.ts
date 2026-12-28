@@ -79,7 +79,29 @@ export class S3StorageProvider implements StorageProvider {
   private readonly legacyWasabiBucket: string;
   private readonly legacyWasabiFallback: boolean;
   private readonly keyOptions: MediaKeyResolveOptions;
+  private static readonly MAX_SIGNED_URL_CACHE = 5000;
   private readonly signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+  private evictSignedUrlsForKey(objectKey: string): void {
+    const prefix = `${objectKey}:`;
+    for (const cacheKey of this.signedUrlCache.keys()) {
+      if (cacheKey.startsWith(prefix)) {
+        this.signedUrlCache.delete(cacheKey);
+      }
+    }
+  }
+
+  private setCachedSignedUrl(cacheKey: string, url: string, expiresAt: number): void {
+    if (this.signedUrlCache.has(cacheKey)) {
+      this.signedUrlCache.delete(cacheKey);
+    } else if (this.signedUrlCache.size >= S3StorageProvider.MAX_SIGNED_URL_CACHE) {
+      const oldestKey = this.signedUrlCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.signedUrlCache.delete(oldestKey);
+      }
+    }
+    this.signedUrlCache.set(cacheKey, { url, expiresAt });
+  }
 
   constructor(private readonly configService: ConfigService) {
     const region = this.configService.get<string>('storage.s3.region')?.trim();
@@ -216,7 +238,7 @@ export class S3StorageProvider implements StorageProvider {
 
     try {
       await this.s3Client.send(command);
-      this.signedUrlCache.delete(`${objectKey}:3600`);
+      this.evictSignedUrlsForKey(objectKey);
       this.logger.log(`[S3 UPLOAD] Stored object key="${objectKey}" (${options.buffer.length} bytes, sha256=${sha256.slice(0, 12)})`);
       return objectKey;
     } catch (err: any) {
@@ -242,11 +264,7 @@ export class S3StorageProvider implements StorageProvider {
         }),
       );
       // Clear any cached presigned URLs for this key
-      for (const cacheKey of this.signedUrlCache.keys()) {
-        if (cacheKey.startsWith(`${objectKey}:`)) {
-          this.signedUrlCache.delete(cacheKey);
-        }
-      }
+      this.evictSignedUrlsForKey(objectKey);
       this.logger.log(`[S3 DELETE] Deleted key="${objectKey}"`);
     } catch (err: any) {
       this.logger.error(`[S3 DELETE FAILED] key="${objectKey}": ${err?.message}`);
@@ -295,7 +313,13 @@ export class S3StorageProvider implements StorageProvider {
     const cacheKey = `${objectKey}:${ttl}`;
     const cached = this.signedUrlCache.get(cacheKey);
     if (cached && cached.expiresAt > now + 60_000) {
+      // Refresh LRU recency
+      this.signedUrlCache.delete(cacheKey);
+      this.signedUrlCache.set(cacheKey, cached);
       return cached.url;
+    }
+    if (cached) {
+      this.signedUrlCache.delete(cacheKey);
     }
 
     const command = new GetObjectCommand({
@@ -304,10 +328,7 @@ export class S3StorageProvider implements StorageProvider {
     });
 
     const url = await presignS3Url(this.s3Client, command, { expiresIn: ttl });
-    this.signedUrlCache.set(cacheKey, {
-      url,
-      expiresAt: now + ttl * 1000,
-    });
+    this.setCachedSignedUrl(cacheKey, url, now + ttl * 1000);
     return url;
   }
 

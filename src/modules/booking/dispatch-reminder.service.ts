@@ -93,13 +93,13 @@ export class DispatchReminderService
     this.alarmRunning = true;
     let alerted = 0;
 
+    const lockKey = 'dispatch:alarm-repeat:lock';
+    const lockToken = `${process.pid}-${now}-${Math.random().toString(36).slice(2, 10)}`;
+    let acquired = false;
+
     try {
-      const gotLock = await this.redis.tryAcquireLock(
-        'dispatch:alarm-repeat:lock',
-        String(process.pid),
-        8,
-      );
-      if (!gotLock) return { alerted: 0 };
+      acquired = await this.redis.tryAcquireLock(lockKey, lockToken, 25);
+      if (!acquired) return { alerted: 0 };
 
       const freshnessCutoff = new Date(
         now - TECHNICIAN_LOCATION_MAX_AGE_SECONDS * 1000,
@@ -168,6 +168,7 @@ export class DispatchReminderService
             },
           },
         },
+        orderBy: { createdAt: 'asc' },
         take: 150,
       });
 
@@ -215,8 +216,9 @@ export class DispatchReminderService
             bookingStatus: d.booking.status,
             bookingType: d.booking.bookingType,
             scheduledAt: d.booking.scheduledAt,
-            customerName: d.booking.customer?.name || 'Customer',
-            customerPhone: d.booking.customer?.phone || null,
+            // Privacy & security: do NOT expose customer phone/name on unaccepted offers.
+            customerName: 'Customer',
+            customerPhone: null,
             serviceSummary: d.bookingItem.serviceTitleSnapshot,
             categoryName: d.bookingItem.categoryNameSnapshot,
             customerArea: d.booking.snapshotCity || 'Nearby',
@@ -243,6 +245,12 @@ export class DispatchReminderService
         `[DispatchReminder] 10s alarm repeat failed: ${e instanceof Error ? e.message : String(e)}`,
       );
     } finally {
+      if (acquired) {
+        await (typeof (this.redis as any).releaseLock === 'function'
+          ? (this.redis as any).releaseLock(lockKey, lockToken)
+          : this.redis.del(lockKey)
+        ).catch(() => undefined);
+      }
       this.alarmRunning = false;
     }
 

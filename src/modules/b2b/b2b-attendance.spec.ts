@@ -462,7 +462,10 @@ describe('Job-Based Technician Attendance', () => {
       });
 
       const file = {
-        buffer: Buffer.from('fake-jpeg'),
+        buffer: Buffer.concat([
+          Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+          Buffer.from('jpeg-payload'),
+        ]),
         filename: 'selfie.jpg',
         mimetype: 'image/jpeg',
       };

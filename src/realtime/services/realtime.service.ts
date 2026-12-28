@@ -258,11 +258,19 @@ export class RealtimeService {
     if (RealtimeService.AVAILABILITY_EVENTS.has(event)) {
       work.push(this.redis.delByPattern('nearby:*'));
     }
-    // Never let a slow cache hold a realtime event back for long.
-    await Promise.race([
-      Promise.allSettled(work),
-      new Promise((resolve) => setTimeout(resolve, 1500)),
-    ]);
+    // Never let a slow cache hold a realtime event back; clear the timer cleanly when work finishes.
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(work),
+        new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(resolve, 600);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
   }
 
   /**

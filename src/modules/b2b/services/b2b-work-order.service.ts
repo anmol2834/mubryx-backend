@@ -1269,9 +1269,16 @@ export class B2bWorkOrderService {
       this.notifier.toAdmins(createdId, 'REOPENED');
       return this.detailFor(actor, createdId);
     } catch (err) {
-      if (providedKey && isUniqueViolation(err)) {
-        const winner = await this.findReplay(actor, key, fingerprint);
-        if (winner) return winner;
+      if (isUniqueViolation(err)) {
+        if (providedKey) {
+          const winner = await this.findReplay(actor, key, fingerprint);
+          if (winner) return winner;
+        }
+        throw new ConflictException({
+          message:
+            'A warranty revisit is already open for this service request. Please wait for it to finish before reopening again.',
+          errorCode: 'REOPEN_ALREADY_ACTIVE',
+        });
       }
       throw err;
     }

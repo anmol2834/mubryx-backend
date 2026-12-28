@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   Injectable,
   Logger,
@@ -110,9 +111,10 @@ export class B2bJobNotifierService
     this.repeatTimer.unref?.();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     if (this.repeatTimer) clearInterval(this.repeatTimer);
     this.repeatTimer = null;
+    await this.drain().catch(() => undefined);
   }
 
   /**
@@ -122,16 +124,15 @@ export class B2bJobNotifierService
   async repeatPendingJobAlarms(now = Date.now()): Promise<{ alerted: number }> {
     if (this.repeatRunning) return { alerted: 0 };
     this.repeatRunning = true;
+    const lockKey = 'b2b:job:alarm-repeat:lock';
+    const lockToken = randomUUID();
+    let acquired = false;
     let alerted = 0;
 
     try {
       if (this.redis) {
-        const locked = await this.redis.tryAcquireLock(
-          'b2b:job:alarm-repeat:lock',
-          String(process.pid),
-          8,
-        );
-        if (!locked) return { alerted: 0 };
+        acquired = await this.redis.tryAcquireLock(lockKey, lockToken, 25);
+        if (!acquired) return { alerted: 0 };
       }
 
       const openJobs = await this.prisma.b2bWorkOrder.findMany({
@@ -143,6 +144,7 @@ export class B2bJobNotifierService
           branch: { isActive: true, status: 'APPROVED' },
         },
         select: SNAPSHOT_SELECT,
+        orderBy: [{ urgency: 'desc' }, { createdAt: 'asc' }],
         take: 50,
       });
       if (!openJobs.length) return { alerted: 0 };
@@ -186,6 +188,12 @@ export class B2bJobNotifierService
         `B2B 10s alarm repeat failed: ${(err as Error)?.message}`,
       );
     } finally {
+      if (this.redis && acquired) {
+        await (typeof (this.redis as any).releaseLock === 'function'
+          ? (this.redis as any).releaseLock(lockKey, lockToken)
+          : this.redis.del(lockKey)
+        ).catch(() => undefined);
+      }
       this.repeatRunning = false;
     }
     return { alerted };
@@ -361,11 +369,14 @@ export class B2bJobNotifierService
       const job = await this.load(workOrderId);
       if (!job) return;
       // Only notify currently ACTIVE approved job-based technicians of this org
-      // (prevents leaking Org A metadata to former technicians who left Org A).
+      // covering this branch PIN code (prevents leaking Org/branch metadata across unrelated cities).
       const assignments = await this.prisma.b2bTechnicianAssignment.findMany({
         where: {
           organizationId: job.organizationId,
           status: 'ACTIVE',
+          ...(job.branchPinCode
+            ? { coveredPinCodes: { has: job.branchPinCode } }
+            : {}),
           technician: {
             onboardingStatus: 'APPROVED',
             workforceMode: 'JOB_BASED',

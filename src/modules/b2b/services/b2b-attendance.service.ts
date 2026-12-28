@@ -441,16 +441,26 @@ export class B2bAttendanceService
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
+  private bootTimer: NodeJS.Timeout | null = null;
+
   onApplicationBootstrap() {
     this.sweepTimer = setInterval(() => {
       void this.runScheduledSweeps();
     }, SWEEP_INTERVAL_MS);
     this.sweepTimer.unref?.();
     // Run one non-blocking safety check shortly after boot (catches restarts after 12:10 / 20:00 IST).
-    setTimeout(() => void this.runScheduledSweeps(), 5_000).unref?.();
+    this.bootTimer = setTimeout(() => {
+      this.bootTimer = null;
+      void this.runScheduledSweeps();
+    }, 5_000);
+    this.bootTimer.unref?.();
   }
 
   onModuleDestroy() {
+    if (this.bootTimer) {
+      clearTimeout(this.bootTimer);
+      this.bootTimer = null;
+    }
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
@@ -466,11 +476,15 @@ export class B2bAttendanceService
     }
   }
 
-  private async invalidateTechCaches(userId?: string | null, techId?: string | null) {
+  private async invalidateTechCaches(
+    userId?: string | null,
+    techId?: string | null,
+    includeAdminList = true,
+  ) {
     if (!this.redis) return;
-    const ops: Promise<unknown>[] = [
-      this.redis.delByPattern('cache:admin:technicians:*'),
-    ];
+    const ops: Promise<unknown>[] = includeAdminList
+      ? [this.redis.delByPattern('cache:admin:technicians:*')]
+      : [];
     if (userId) {
       ops.push(
         this.redis.del(`technician:profile:${userId}`),
@@ -512,10 +526,11 @@ export class B2bAttendanceService
     const cls = classifyIstCheckIn(now);
     const today = istDay(now);
     const lockKey = 'b2b:att:photo-cleanup:lock';
+    const lockToken = crypto.randomUUID();
     let acquired = false;
 
     if (this.redis) {
-      acquired = await this.redis.tryAcquireLock(lockKey, '1', 55);
+      acquired = await this.redis.tryAcquireLock(lockKey, lockToken, 55);
       if (!acquired) return { deletedPhotos: 0, failedPhotos: 0 };
     }
 
@@ -575,7 +590,10 @@ export class B2bAttendanceService
       return { deletedPhotos: deletedIds.length, failedPhotos };
     } finally {
       if (this.redis && acquired) {
-        await this.redis.del(lockKey).catch(() => null);
+        await (typeof (this.redis as any).releaseLock === 'function'
+          ? (this.redis as any).releaseLock(lockKey, lockToken)
+          : this.redis.del(lockKey)
+        ).catch(() => null);
       }
     }
   }
@@ -595,7 +613,7 @@ export class B2bAttendanceService
     if (this.redis) {
       const acquired = await this.redis.tryAcquireLock(
         `b2b:att:auto-absent:${dateKey}`,
-        '1',
+        crypto.randomUUID(),
         180,
       );
       if (!acquired) return { markedAbsent: 0 };
@@ -661,7 +679,7 @@ export class B2bAttendanceService
     if (this.redis) {
       const acquired = await this.redis.tryAcquireLock(
         `b2b:att:auto-offline:${dateKey}`,
-        '1',
+        crypto.randomUUID(),
         120,
       );
       if (!acquired) return { forcedOffline: 0 };
@@ -692,9 +710,12 @@ export class B2bAttendanceService
       }),
     ]);
 
+    // Invalidate the shared admin technicians list cache ONCE (not N times inside map).
+    await this.redis?.delByPattern('cache:admin:technicians:*').catch(() => null);
+
     await Promise.allSettled(
       onlineTechs.map(async (t) => {
-        await this.invalidateTechCaches(t.userId, t.id);
+        await this.invalidateTechCaches(t.userId, t.id, false);
         const rooms = [`technician:${t.id}`, `technician:${t.userId}`];
         this.realtimeService?.emitToRooms(
           rooms,
@@ -858,6 +879,21 @@ export class B2bAttendanceService
     if (!ALLOWED_SELFIE_MIMES.has(fileData.mimetype)) {
       throw new BadRequestException('Invalid photo format. Allowed: JPEG, PNG, WEBP.');
     }
+    const buf = fileData.buffer;
+    const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng =
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47;
+    const isWebp =
+      buf.length >= 12 &&
+      buf.toString('ascii', 0, 4) === 'RIFF' &&
+      buf.toString('ascii', 8, 12) === 'WEBP';
+    if (!isJpeg && !isPng && !isWebp) {
+      throw new BadRequestException('Uploaded file is not a valid JPEG, PNG, or WEBP image.');
+    }
     if (fileData.buffer.length > MAX_SELFIE_BYTES) {
       throw new BadRequestException('Photo size exceeds the 5MB limit.');
     }
@@ -880,12 +916,29 @@ export class B2bAttendanceService
     let saved: any;
     try {
       saved = await this.prisma.$transaction(async (tx) => {
-        const row = existing
+        // Lock technician row to serialize concurrent check-ins and approved leave reviews.
+        if (tx.$queryRaw) {
+          await tx.$queryRaw`SELECT id FROM "technician_profiles" WHERE id = ${profile.id} FOR UPDATE`;
+        }
+        const liveExisting = await tx.technicianAttendance.findUnique({
+          where: {
+            technicianId_attendanceDate: {
+              technicianId: profile.id,
+              attendanceDate: today,
+            },
+          },
+        });
+        if (liveExisting?.status === 'ON_LEAVE') {
+          throw new ConflictException(
+            'You are on approved leave today. Contact Admin if you need to resume work.',
+          );
+        }
+        const row = liveExisting
           ? await tx.technicianAttendance.update({
-              where: { id: existing.id },
+              where: { id: liveExisting.id },
               data: {
                 // Respect manual admin override status if admin already explicitly set one
-                ...(existing.isManualOverride
+                ...(liveExisting.isManualOverride
                   ? {}
                   : {
                       status: cls.status as TechnicianAttendanceStatus,
@@ -893,8 +946,8 @@ export class B2bAttendanceService
                       lateMinutes: cls.lateMinutes,
                     }),
                 checkInPhotoKey: objectKey,
-                checkInAt: existing.checkInAt ?? now,
-                checkInTime: existing.checkInTime ?? hhmm,
+                checkInAt: liveExisting.checkInAt ?? now,
+                checkInTime: liveExisting.checkInTime ?? hhmm,
               },
             })
           : await tx.technicianAttendance.create({
@@ -1100,12 +1153,21 @@ export class B2bAttendanceService
       );
     }
 
-    const updated = await this.prisma.technicianLeaveRequest.update({
-      where: { id: existing.id },
+    const updated = await this.prisma.technicianLeaveRequest.updateMany({
+      where: {
+        id: existing.id,
+        technicianId: profile.id,
+        status: 'PENDING',
+      },
       data: { status: 'CANCELLED' },
     });
+    if (updated.count !== 1) {
+      throw new ConflictException(
+        'Only pending leave requests can be cancelled.',
+      );
+    }
 
-    return { id: updated.id, status: updated.status };
+    return { id: existing.id, status: 'CANCELLED' };
   }
 
   async listAdminLeaveRequests(status?: string) {

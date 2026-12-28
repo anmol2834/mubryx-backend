@@ -1674,6 +1674,16 @@ export class B2bBillingService {
 
     const updated = settleResult.row;
     if (!settleResult.didSettle) {
+      if (updated.status === 'DISPUTED') {
+        throw new ConflictException(
+          'This invoice was just rejected by the business owner. Edit and reissue it before marking settled.',
+        );
+      }
+      if (updated.status === 'CANCELLED') {
+        throw new BadRequestException(
+          'Cancelled invoices cannot be marked settled.',
+        );
+      }
       return this.toAdminInvoiceDto(updated);
     }
 
@@ -1837,6 +1847,11 @@ export class B2bBillingService {
           if (st === 'REJECTED') {
             throw new BadRequestException(
               `Rejected spare part "${line.description}" cannot be billed. Remove it from the bill lines.`,
+            );
+          }
+          if (st === 'PENDING_VERIFICATION') {
+            throw new BadRequestException(
+              `Spare part "${line.description}" is still pending verification. Approve or remove it before reissuing this bill.`,
             );
           }
         }

@@ -24,7 +24,7 @@ function isTransientConnectionError(err: unknown): boolean {
     /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ENETUNREACH/i.test(
       `${code} ${message}`,
     ) ||
-    /Connection terminated|timeout|terminating connection|socket|Cannot read properties of null/i.test(
+    /Connection terminated|timeout|terminating connection|socket/i.test(
       message,
     )
   );
@@ -87,8 +87,10 @@ export class PrismaService
       connectionString,
       ssl: resolvePgSslOptions(rawConnectionString),
       max: poolMax,
-      connectionTimeoutMillis: isLocalTunnel ? 20000 : 30000,
+      connectionTimeoutMillis: isLocalTunnel ? 15000 : 10000,
       idleTimeoutMillis: Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : 25000,
+      statement_timeout: isLocalTunnel ? 15000 : 10000,
+      idle_in_transaction_session_timeout: 15000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10000,
       allowExitOnIdle: false,

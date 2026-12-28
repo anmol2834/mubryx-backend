@@ -367,35 +367,61 @@ export class FirebaseAdminService implements OnModuleInit {
         android: buildAndroidConfig(payload),
       };
 
-      try {
-        const batchResponse = await getMessaging(this.app).sendEachForMulticast(
-          multicastMessage,
-        );
-        successCount += batchResponse.successCount;
-        failureCount += batchResponse.failureCount;
+      let pendingTokens = [...batchTokens];
+      let attempt = 0;
+      const MAX_RETRIES = 2;
+      const RETRYABLE_CODES = new Set([
+        'messaging/server-unavailable',
+        'messaging/internal-error',
+        'messaging/quota-exceeded',
+        'messaging/message-rate-exceeded',
+      ]);
 
-        batchResponse.responses.forEach((resp: SendResponse, idx: number) => {
-          if (!resp.success) {
-            const errorCode = resp.error?.code;
+      while (pendingTokens.length > 0 && attempt <= MAX_RETRIES) {
+        const retryTokens: string[] = [];
+        try {
+          const batchResponse = await getMessaging(this.app).sendEachForMulticast({
+            ...multicastMessage,
+            tokens: pendingTokens,
+          });
+
+          batchResponse.responses.forEach((resp: SendResponse, idx: number) => {
+            const token = pendingTokens[idx];
+            if (resp.success) {
+              successCount += 1;
+              return;
+            }
+            const errorCode = resp.error?.code || '';
             if (
               errorCode === 'messaging/registration-token-not-registered' ||
-              errorCode === 'messaging/invalid-registration-token' ||
-              errorCode === 'messaging/invalid-argument'
+              errorCode === 'messaging/invalid-registration-token'
             ) {
-              const deadToken = batchTokens[idx];
-              if (deadToken) {
-                invalidTokens.push(deadToken);
-              }
+              failureCount += 1;
+              if (token) invalidTokens.push(token);
+            } else if (RETRYABLE_CODES.has(errorCode) && attempt < MAX_RETRIES && token) {
+              retryTokens.push(token);
             } else {
+              failureCount += 1;
               this.logger.warn(
                 `[FCM] Token send failed (${errorCode || 'unknown'}): ${resp.error?.message || 'no detail'}`,
               );
             }
+          });
+        } catch (batchErr: any) {
+          if (attempt < MAX_RETRIES) {
+            retryTokens.push(...pendingTokens);
+          } else {
+            this.logger.error('[FCM] Multicast batch failed:', batchErr?.message);
+            failureCount += pendingTokens.length;
           }
-        });
-      } catch (batchErr: any) {
-        this.logger.error('[FCM] Multicast batch failed:', batchErr?.message);
-        failureCount += batchTokens.length;
+        }
+
+        pendingTokens = retryTokens;
+        if (pendingTokens.length > 0) {
+          attempt += 1;
+          const backoffMs = 250 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
+          await new Promise((r) => setTimeout(r, backoffMs));
+        }
       }
     }
 

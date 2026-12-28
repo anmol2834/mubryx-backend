@@ -11,6 +11,7 @@ import { ValidationPipe } from '@nestjs/common';
 import helmet from '@fastify/helmet';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
+import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import { ConfigService } from '@nestjs/config';
@@ -31,16 +32,33 @@ import {
 } from './common/security/uploads-access.hook';
 
 async function bootstrap() {
+  const trustProxyEnv = process.env.TRUST_PROXY;
+  const trustProxy =
+    trustProxyEnv === 'false'
+      ? false
+      : trustProxyEnv && /^\d+$/.test(trustProxyEnv)
+        ? parseInt(trustProxyEnv, 10)
+        : trustProxyEnv || true;
+
   const fastifyAdapter = new FastifyAdapter({
     logger: false,
+    trustProxy,
     requestIdHeader: 'x-request-id',
     genReqId: (req: any) => {
-      return (
-        (req.headers['x-request-id'] as string) ||
-        `req_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
-      );
+      const incoming = req.headers['x-request-id'];
+      if (
+        typeof incoming === 'string' &&
+        incoming.length > 0 &&
+        incoming.length <= 128 &&
+        /^[a-zA-Z0-9._:-]+$/.test(incoming)
+      ) {
+        return incoming;
+      }
+      return `req_${randomUUID()}`;
     },
     keepAliveTimeout: 65000,
+    connectionTimeout: 10000,
+    requestTimeout: 30000,
     rewriteUrl: (req: any) => {
       if (req.url && req.url.includes('//')) {
         return req.url.replace(/\/{2,}/g, '/');
@@ -62,6 +80,10 @@ async function bootstrap() {
   // Private uploads (KYC documents, invoices) — must be registered BEFORE the
   // static file plugins below so the hook is inherited by all of them.
   const fastifyInstance = app.getHttpAdapter().getInstance();
+  // Ensure Node headersTimeout exceeds keepAliveTimeout (65s) to prevent ALB/Nginx 502 races.
+  if (fastifyInstance.server) {
+    fastifyInstance.server.headersTimeout = 66000;
+  }
   fastifyInstance.addHook(
     'onRequest',
     createUploadsAccessHook({
@@ -79,7 +101,11 @@ async function bootstrap() {
       logger.warn(`Network socket reset (ECONNRESET) intercepted gracefully: ${err.message}`);
       return;
     }
-    logger.error('Uncaught Exception:', err);
+    logger.error({ err }, 'Fatal uncaughtException — shutting down cleanly');
+    void app
+      .close()
+      .catch(() => undefined)
+      .finally(() => process.exit(1));
   });
 
   process.on('unhandledRejection', (reason: any) => {
@@ -87,7 +113,7 @@ async function bootstrap() {
       logger.warn(`Network socket rejection (ECONNRESET) intercepted gracefully: ${reason.message}`);
       return;
     }
-    logger.error('Unhandled Rejection:', reason);
+    logger.error({ err: reason }, 'Unhandled Rejection');
   });
 
   await app.register(helmet as any, {
@@ -144,6 +170,9 @@ async function bootstrap() {
   await app.register(fastifyMultipart as any, {
     limits: {
       fileSize: 25 * 1024 * 1024, // 25MB limit for high-res camera captures & PDF bills
+      files: 6,
+      fields: 25,
+      parts: 35,
     },
   });
 

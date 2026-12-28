@@ -144,6 +144,45 @@ export class RealtimeGateway
   /**
    * Called upon client disconnect.
    */
+  private readonly socketRates = new WeakMap<
+    AuthenticatedSocket,
+    Map<string, { count: number; resetAt: number }>
+  >();
+
+  private allowSocketEvent(
+    client: AuthenticatedSocket,
+    event: string,
+    max: number,
+    windowMs: number,
+  ): boolean {
+    let bucket = this.socketRates.get(client);
+    if (!bucket) {
+      bucket = new Map();
+      this.socketRates.set(client, bucket);
+    }
+    const now = Date.now();
+    const cur = bucket.get(event);
+    if (!cur || now >= cur.resetAt) {
+      bucket.set(event, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (cur.count >= max) return false;
+    cur.count += 1;
+    return true;
+  }
+
+  async beforeApplicationShutdown(): Promise<void> {
+    if (this.server) {
+      try {
+        this.server.emit('system:restarting', { reconnectJitterMs: 5000 });
+        await new Promise((r) => setTimeout(r, 150));
+        await new Promise<void>((resolve) => this.server.close(() => resolve()));
+      } catch {
+        // Ignore close errors during shutdown
+      }
+    }
+  }
+
   handleDisconnect(client: AuthenticatedSocket): void {
     const user = client.data?.user;
     const b2bActor = client.data?.b2bActor;
@@ -167,6 +206,10 @@ export class RealtimeGateway
   ) {
     if (!data || !data.bookingId) {
       return { success: false, error: 'bookingId is required' };
+    }
+
+    if (!this.allowSocketEvent(client, 'booking:join', 12, 10_000)) {
+      return { success: false, error: 'Rate limit exceeded' };
     }
 
     const success = await this.roomManager.authorizeAndJoinBookingRoom(
@@ -223,11 +266,16 @@ export class RealtimeGateway
     }
 
     if (
+      !data ||
       !data.bookingId ||
       typeof data.latitude !== 'number' ||
       typeof data.longitude !== 'number'
     ) {
       return { success: false, error: 'Invalid location payload format' };
+    }
+
+    if (!this.allowSocketEvent(client, 'technician:location_update', 2, 3_000)) {
+      return { success: false, error: 'Location update rate limited' };
     }
 
     if (
@@ -287,6 +335,10 @@ export class RealtimeGateway
     const b2bActor = client.data?.b2bActor;
     if (!user && !b2bActor) {
       return { success: false, error: 'Unauthenticated' };
+    }
+
+    if (!this.allowSocketEvent(client, 'client:sync', 3, 10_000)) {
+      return { success: false, error: 'Sync rate limited' };
     }
 
     // Self-heal room membership on every sync (cheap, idempotent).
