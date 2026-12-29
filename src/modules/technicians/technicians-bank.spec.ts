@@ -214,7 +214,7 @@ describe('Technician Bank Details & Passbook', () => {
     });
 
     const result = await service.uploadPassbookDocument('u1', {
-      buffer: Buffer.from('fake-jpeg'),
+      buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
       filename: 'passbook.jpg',
       mimetype: 'image/jpeg',
     });

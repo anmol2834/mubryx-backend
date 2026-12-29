@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  PayloadTooLargeException,
   Post,
   Put,
   Query,
@@ -79,9 +80,17 @@ export class B2bTechnicianJobsController {
     if (!data) {
       throw new BadRequestException('Please attach your live check-in selfie photo.');
     }
-    const buffer = await data.toBuffer();
+    let buffer: Buffer;
+    try {
+      buffer = await data.toBuffer();
+    } catch (err: any) {
+      if (err?.code === 'FST_REQ_FILE_TOO_LARGE' || /file too large/i.test(String(err?.message))) {
+        throw new PayloadTooLargeException('Photo size exceeds the 5MB limit.');
+      }
+      throw err;
+    }
     if (data.file?.truncated) {
-      throw new BadRequestException('Photo size exceeds the 5MB limit.');
+      throw new PayloadTooLargeException('Photo size exceeds the 5MB limit.');
     }
     const filename = data.filename || 'selfie.jpg';
     const ext = filename.split('.').pop()?.toLowerCase();

@@ -59,10 +59,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       if (typeof response === 'object' && response !== null) {
         const r = response as Record<string, unknown>;
 
-        // Preserve domain-specific errorCode when services throw
-        // e.g. new BadRequestException({ message, errorCode }).
+        // Preserve domain-specific errorCode / code when services throw
+        // e.g. new BadRequestException({ message, errorCode }) or ConflictException({ code, message }).
         if (typeof r['errorCode'] === 'string') {
           errorCode = r['errorCode'];
+        } else if (typeof r['code'] === 'string') {
+          errorCode = r['code'];
         }
 
         if (Array.isArray(r['message'])) {

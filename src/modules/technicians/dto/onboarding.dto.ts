@@ -1,9 +1,10 @@
 import { Gender } from '../../../generated/prisma/client';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsEmail,
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -13,6 +14,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 
 export class UpdateBasicInfoDto {
@@ -131,11 +133,14 @@ export class UpdateExperienceDto {
 
   @IsOptional()
   @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ExperienceItemDto)
   history?: ExperienceItemDto[];
 }
 
 export class UpdateStatusDto {
   @IsString()
+  @IsIn(['online', 'offline'])
   status!: 'online' | 'offline';
 }
 

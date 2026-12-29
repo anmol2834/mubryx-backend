@@ -45,6 +45,13 @@ import {
   TechnicianRequestOtpDto,
   TechnicianVerifyOtpDto,
 } from './dto/auth.dto';
+import {
+  DRAFT_RETENTION_MS,
+  TechnicianDraftCleanupService,
+  computeTechnicianResumeStep,
+  getDraftExpiresAt,
+  isExpiredDraftProfile,
+} from './technician-draft-cleanup.service';
 
 interface TechnicianAuthChallenge {
   phone: string;
@@ -105,7 +112,145 @@ export class TechniciansService {
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly dispatchService?: DispatchService,
     @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly draftCleanupService?: TechnicianDraftCleanupService,
   ) {}
+
+  private async purgeDraftIfExpired(profile: any): Promise<boolean> {
+    if (!isExpiredDraftProfile(profile)) return false;
+    if (this.draftCleanupService) {
+      return this.draftCleanupService.purgeExpiredDraft(
+        profile,
+        new Date(Date.now() - DRAFT_RETENTION_MS),
+      );
+    }
+    const cutoffDate = new Date(Date.now() - DRAFT_RETENTION_MS);
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      const wallet = await tx.technicianWallet.findUnique({
+        where: { technicianId: profile.id },
+        select: {
+          id: true,
+          availableBalance: true,
+          _count: { select: { transactions: true } },
+        },
+      });
+      if (wallet && (wallet.availableBalance !== 0 || wallet._count.transactions > 0)) {
+        return { count: 0 };
+      }
+      const stillExpired = await tx.technicianProfile.findFirst({
+        where: {
+          id: profile.id,
+          onboardingStatus: OnboardingStatus.DRAFT,
+          submittedAt: null,
+          updatedAt: { lt: cutoffDate },
+          bookings: { none: {} },
+          dispatches: { none: {} },
+          bookingItems: { none: {} },
+          reviews: { none: {} },
+          b2bAssignments: { none: {} },
+          b2bJobs: { none: {} },
+          b2bJobParts: { none: {} },
+          bookingSpareParts: { none: {} },
+          b2bJobRemarks: { none: {} },
+          b2bJobPhotos: { none: {} },
+          attendances: { none: {} },
+          leaveRequests: { none: {} },
+        },
+        select: { id: true },
+      });
+      if (!stillExpired) return { count: 0 };
+      if (wallet) {
+        const wDel = await tx.technicianWallet.deleteMany({
+          where: {
+            id: wallet.id,
+            technicianId: profile.id,
+            availableBalance: 0,
+            transactions: { none: {} },
+          },
+        });
+        if (wDel.count !== 1) return { count: 0 };
+      }
+      const pDel = await tx.technicianProfile.deleteMany({
+        where: {
+          id: profile.id,
+          onboardingStatus: OnboardingStatus.DRAFT,
+          submittedAt: null,
+          updatedAt: { lt: cutoffDate },
+          bookings: { none: {} },
+          dispatches: { none: {} },
+          bookingItems: { none: {} },
+          reviews: { none: {} },
+          b2bAssignments: { none: {} },
+          b2bJobs: { none: {} },
+          b2bJobParts: { none: {} },
+          bookingSpareParts: { none: {} },
+          b2bJobRemarks: { none: {} },
+          b2bJobPhotos: { none: {} },
+          attendances: { none: {} },
+          leaveRequests: { none: {} },
+        },
+      });
+      if (pDel.count !== 1 && wallet) {
+        throw new Error('DRAFT_CONCURRENT_MODIFICATION');
+      }
+      return pDel;
+    }).catch((err: any) => {
+      if (err?.message === 'DRAFT_CONCURRENT_MODIFICATION') {
+        return { count: 0 };
+      }
+      throw err;
+    });
+    return deleted.count === 1;
+  }
+
+  private normalizeAndValidateUpload(
+    fileData: { buffer: Buffer; filename: string; mimetype: string },
+    allowPdf: boolean,
+  ): { mime: string; ext: string } {
+    const rawMime = String(fileData.mimetype || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^image\/jpg$/, 'image/jpeg');
+    const allowed = allowPdf
+      ? ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+      : ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowed.includes(rawMime)) {
+      throw new BadRequestException(
+        allowPdf
+          ? 'Invalid file type. Allowed formats: JPEG, PNG, WEBP, PDF.'
+          : 'Invalid image type. Allowed formats: JPEG, PNG, WEBP.',
+      );
+    }
+    const buf = fileData.buffer;
+    const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng =
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47;
+    const isWebp =
+      buf.length >= 12 &&
+      buf.toString('ascii', 0, 4) === 'RIFF' &&
+      buf.toString('ascii', 8, 12) === 'WEBP';
+    const isPdf =
+      allowPdf &&
+      buf.length >= 4 &&
+      buf[0] === 0x25 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x44 &&
+      buf[3] === 0x46;
+    if (!isJpeg && !isPng && !isWebp && !isPdf) {
+      throw new BadRequestException(
+        allowPdf
+          ? 'Uploaded file content does not match a valid JPEG, PNG, WEBP, or PDF.'
+          : 'Uploaded file content does not match a valid JPEG, PNG, or WEBP image.',
+      );
+    }
+    if (isPdf) return { mime: 'application/pdf', ext: 'pdf' };
+    if (isPng) return { mime: 'image/png', ext: 'png' };
+    if (isWebp) return { mime: 'image/webp', ext: 'webp' };
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
 
   private challengeKey(challengeId: string): string {
     return `tech:auth:challenge:${challengeId}`;
@@ -244,21 +389,32 @@ export class TechniciansService {
         );
       }
 
-      const existingTechByPhone =
+      let existingTechByPhone =
         userByPhone && userByPhone.technicianProfile && userHasTechnicianRole(userByPhone)
           ? userByPhone.technicianProfile
           : null;
 
+      // Lazily purge expired >30-day DRAFT accounts so users can re-onboard cleanly without 409.
+      if (existingTechByPhone && isExpiredDraftProfile(existingTechByPhone)) {
+        const purged = await this.purgeDraftIfExpired(existingTechByPhone);
+        if (purged) existingTechByPhone = null;
+      }
+      let activeTechByEmail = techByEmail;
+      if (activeTechByEmail && isExpiredDraftProfile(activeTechByEmail)) {
+        const purged = await this.purgeDraftIfExpired(activeTechByEmail);
+        if (purged) activeTechByEmail = null;
+      }
+
       if (
         existingTechByPhone &&
-        techByEmail &&
-        existingTechByPhone.userId !== techByEmail.userId
+        activeTechByEmail &&
+        existingTechByPhone.userId !== activeTechByEmail.userId
       ) {
         throw new ConflictException(
           'This email address is already linked to a different technician account. Please sign in or use a different email.',
         );
       }
-      if (techByEmail && (!userByPhone || techByEmail.userId !== userByPhone.id)) {
+      if (activeTechByEmail && (!userByPhone || activeTechByEmail.userId !== userByPhone.id)) {
         throw new ConflictException(
           'This email address is already registered on the Technician portal. Please switch to Sign In.',
         );
@@ -563,9 +719,24 @@ export class TechniciansService {
       });
     }
 
-    let profile = await this.prisma.technicianProfile.findUnique({
+    let profile: any = await this.prisma.technicianProfile.findUnique({
       where: { userId: user.id },
+      include: {
+        documents: true,
+        experiences: true,
+        skills: true,
+        bankDetails: true,
+      },
     });
+
+    // If an unsubmitted DRAFT onboarding profile is older than 30 days, purge it
+    // cleanly so the technician starts fresh from Step 1 instead of seeing stale drafts.
+    if (profile && isExpiredDraftProfile(profile)) {
+      const purged = await this.purgeDraftIfExpired(profile);
+      if (purged) {
+        profile = null;
+      }
+    }
 
     if (!profile) {
       try {
@@ -581,6 +752,12 @@ export class TechniciansService {
                 availableBalance: 0.0,
               },
             },
+          },
+          include: {
+            documents: true,
+            experiences: true,
+            skills: true,
+            bankDetails: true,
           },
         });
       } catch (err: any) {
@@ -598,6 +775,12 @@ export class TechniciansService {
           data: {
             email: verifiedEmailToSet,
             isEmailVerified: true,
+          },
+          include: {
+            documents: true,
+            experiences: true,
+            skills: true,
+            bankDetails: true,
           },
         });
       } catch (err: any) {
@@ -635,13 +818,13 @@ export class TechniciansService {
         role: 'TECHNICIAN',
         roles: ['TECHNICIAN'],
         isPhoneVerified: smsDelivered,
-        isEmailVerified: Boolean(
-          profile.email && (emailDelivered || !emailToAttach || profile.isEmailVerified),
-        ),
+        isEmailVerified: Boolean(profile.email && (emailDelivered || profile.isEmailVerified)),
       },
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       onboardingStatus: profile.onboardingStatus,
+      resumeStep: computeTechnicianResumeStep(profile),
+      draftExpiresAt: getDraftExpiresAt(profile),
       emailPendingVerification: Boolean(emailToAttach && !emailDelivered),
     };
   }
@@ -677,6 +860,13 @@ export class TechniciansService {
         user: { select: { phone: true, email: true, createdAt: true } },
       },
     });
+
+    if (profile && isExpiredDraftProfile(profile)) {
+      const purged = await this.purgeDraftIfExpired(profile);
+      if (purged) {
+        profile = null;
+      }
+    }
 
     if (!profile) {
       const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -803,6 +993,9 @@ export class TechniciansService {
 
     const result = {
       ...profile,
+      totalExperience: profile.experiences?.[0]?.totalExperience ?? null,
+      resumeStep: computeTechnicianResumeStep(profile),
+      draftExpiresAt: getDraftExpiresAt(profile),
       profilePhoto: signedProfilePhoto,
       bankDetails: enrichedBankDetails,
       passbookDocument,
@@ -1161,6 +1354,18 @@ export class TechniciansService {
       include: { user: true },
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
+
+    const canEditBasicInfo =
+      profile.onboardingStatus === OnboardingStatus.DRAFT ||
+      profile.onboardingStatus === OnboardingStatus.REJECTED ||
+      profile.onboardingStatus === OnboardingStatus.SUBMITTED ||
+      profile.onboardingStatus === OnboardingStatus.UNDER_REVIEW ||
+      profile.allowDocumentReupload === true;
+    if (!canEditBasicInfo) {
+      throw new ForbiddenException(
+        'Basic onboarding details cannot be modified while your account is approved or suspended. Use Edit Profile to update your name, city, or email.',
+      );
+    }
 
     const cleanFullName = dto.fullName?.trim();
     if (cleanFullName) {
@@ -1642,6 +1847,7 @@ export class TechniciansService {
       select: {
         id: true,
         userId: true,
+        onboardingStatus: true,
         user: { select: { phone: true } },
         bankDetails: true,
         documents: {
@@ -1697,6 +1903,13 @@ export class TechniciansService {
       },
     });
 
+    if (profile.onboardingStatus === OnboardingStatus.DRAFT) {
+      await this.prisma.technicianProfile.updateMany({
+        where: { id: profile.id, onboardingStatus: OnboardingStatus.DRAFT },
+        data: { updatedAt: new Date() },
+      });
+    }
+
     try {
       await this.prisma.auditLog.create({
         data: {
@@ -1735,6 +1948,7 @@ export class TechniciansService {
       select: {
         id: true,
         userId: true,
+        onboardingStatus: true,
         user: { select: { phone: true } },
         bankDetails: { select: { id: true, isVerified: true } },
       },
@@ -1745,35 +1959,18 @@ export class TechniciansService {
       throw new BadRequestException('File payload is missing');
     }
 
-    const allowedMimeTypes = [
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-      'application/pdf',
-    ];
-    if (!allowedMimeTypes.includes(fileData.mimetype)) {
-      throw new BadRequestException(
-        'Invalid passbook file type. Allowed formats: JPEG, PNG, WEBP, PDF.',
-      );
-    }
-
+    const { mime: validatedMime, ext } = this.normalizeAndValidateUpload(fileData, true);
     const MAX_DOC_SIZE = 5 * 1024 * 1024;
     if (fileData.buffer.length > MAX_DOC_SIZE) {
       throw new BadRequestException('Passbook file size exceeds the 5MB limit.');
     }
 
-    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
-    const ext = ['jpeg', 'jpg', 'png', 'webp', 'pdf'].includes(rawExt)
-      ? rawExt
-      : fileData.mimetype === 'application/pdf'
-      ? 'pdf'
-      : 'png';
     const objectKey = `technicians/${profile.id}/documents/PASSBOOK_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
 
     await this.storageProvider.upload({
       key: objectKey,
       buffer: fileData.buffer,
-      mimeType: fileData.mimetype,
+      mimeType: validatedMime,
       isPrivate: true,
     });
 
@@ -1814,6 +2011,13 @@ export class TechniciansService {
         if (existingDocs.length > 0) {
           await tx.technicianDocument.deleteMany({
             where: { id: { in: existingDocs.map((d) => d.id) } },
+          });
+        }
+
+        if (profile.onboardingStatus === OnboardingStatus.DRAFT) {
+          await tx.technicianProfile.updateMany({
+            where: { id: profile.id, onboardingStatus: OnboardingStatus.DRAFT },
+            data: { updatedAt: new Date() },
           });
         }
 
@@ -1895,35 +2099,18 @@ export class TechniciansService {
     if (!fileData || !fileData.buffer)
       throw new BadRequestException('File payload is missing');
 
-    const allowedMimeTypes = [
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-      'application/pdf',
-    ];
-    if (!allowedMimeTypes.includes(fileData.mimetype)) {
-      throw new BadRequestException(
-        'Invalid document file type. Allowed formats: JPEG, PNG, WEBP, PDF.',
-      );
-    }
-
+    const { mime: validatedMime, ext } = this.normalizeAndValidateUpload(fileData, true);
     const MAX_DOC_SIZE = 5 * 1024 * 1024; // 5MB
     if (fileData.buffer.length > MAX_DOC_SIZE) {
       throw new BadRequestException('Document file size exceeds the 5MB limit.');
     }
 
-    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
-    const ext = ['jpeg', 'jpg', 'png', 'webp', 'pdf'].includes(rawExt)
-      ? rawExt
-      : fileData.mimetype === 'application/pdf'
-      ? 'pdf'
-      : 'png';
     const objectKey = `technicians/${profile.id}/documents/${documentType}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
 
     await this.storageProvider.upload({
       key: objectKey,
       buffer: fileData.buffer,
-      mimeType: fileData.mimetype,
+      mimeType: validatedMime,
       isPrivate: true,
     });
 
@@ -1942,7 +2129,7 @@ export class TechniciansService {
           });
         }
 
-        return tx.technicianDocument.create({
+        const createdDoc = await tx.technicianDocument.create({
           data: {
             technicianId: profile.id,
             type: documentType,
@@ -1952,6 +2139,15 @@ export class TechniciansService {
             status: 'PENDING',
           },
         });
+
+        if (profile.onboardingStatus === OnboardingStatus.DRAFT) {
+          await tx.technicianProfile.updateMany({
+            where: { id: profile.id, onboardingStatus: OnboardingStatus.DRAFT },
+            data: { updatedAt: new Date() },
+          });
+        }
+
+        return createdDoc;
       });
     } catch (err) {
       await this.storageProvider.delete(objectKey).catch(() => null);
@@ -2002,26 +2198,18 @@ export class TechniciansService {
     if (!fileData || !fileData.buffer)
       throw new BadRequestException('File payload is missing');
 
-    const allowedPhotoMimes = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowedPhotoMimes.includes(fileData.mimetype)) {
-      throw new BadRequestException(
-        'Invalid profile photo type. Allowed formats: JPEG, PNG, WEBP.',
-      );
-    }
-
+    const { mime: validatedMime, ext } = this.normalizeAndValidateUpload(fileData, false);
     const MAX_PHOTO_SIZE = 3 * 1024 * 1024; // 3MB
     if (fileData.buffer.length > MAX_PHOTO_SIZE) {
       throw new BadRequestException('Profile photo size exceeds the 3MB limit.');
     }
 
-    const rawExt = fileData.filename.split('.').pop()?.toLowerCase() || 'png';
-    const ext = ['jpeg', 'jpg', 'png', 'webp'].includes(rawExt) ? rawExt : 'png';
     const objectKey = `technicians/${profile.id}/photo_${Date.now()}_${crypto.randomUUID().slice(0, 6)}.${ext}`;
 
     const uploadedRef = await this.storageProvider.upload({
       key: objectKey,
       buffer: fileData.buffer,
-      mimeType: fileData.mimetype,
+      mimeType: validatedMime,
     });
 
     let previousPhoto: string | null = null;
@@ -2450,6 +2638,18 @@ export class TechniciansService {
     });
     if (!profile) throw new BadRequestException('Technician profile not found');
 
+    const canEditExp =
+      profile.onboardingStatus === OnboardingStatus.DRAFT ||
+      profile.onboardingStatus === OnboardingStatus.REJECTED ||
+      profile.onboardingStatus === OnboardingStatus.SUBMITTED ||
+      profile.onboardingStatus === OnboardingStatus.UNDER_REVIEW ||
+      profile.allowDocumentReupload === true;
+    if (!canEditExp) {
+      throw new ForbiddenException(
+        'Experience details cannot be modified while your account is approved or suspended.',
+      );
+    }
+
     await this.prisma.$transaction(async (tx) => {
       await tx.technicianExperience.deleteMany({
         where: { technicianId: profile.id },
@@ -2478,6 +2678,13 @@ export class TechniciansService {
             startDate: 'N/A',
             endDate: 'N/A',
           },
+        });
+      }
+
+      if (profile.onboardingStatus === OnboardingStatus.DRAFT) {
+        await tx.technicianProfile.updateMany({
+          where: { id: profile.id, onboardingStatus: OnboardingStatus.DRAFT },
+          data: { updatedAt: new Date() },
         });
       }
     });
@@ -2681,6 +2888,7 @@ export class TechniciansService {
       if (!todayAttendance?.checkInPhotoKey) {
         throw new ConflictException({
           code: 'CHECKIN_PHOTO_REQUIRED',
+          errorCode: 'CHECKIN_PHOTO_REQUIRED',
           message:
             'Please take your live selfie wearing the Mubryx T-shirt to check in and go online.',
         });

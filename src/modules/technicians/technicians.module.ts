@@ -3,6 +3,7 @@ import { TechniciansService } from './technicians.service';
 import { TechniciansController } from './technicians.controller';
 import { TechnicianBookingController } from './technician-booking.controller';
 import { TechnicianBookingService } from './technician-booking.service';
+import { TechnicianDraftCleanupService } from './technician-draft-cleanup.service';
 import { AuthModule } from '../auth/auth.module';
 import { StorageModule } from '../../infrastructure/storage/storage.module';
 import { WalletModule } from '../wallet/wallet.module';
@@ -23,8 +24,8 @@ import { PartsCatalogModule } from '../parts-catalog/parts-catalog.module';
     PartsCatalogModule,
   ],
   controllers: [TechniciansController, TechnicianBookingController],
-  providers: [TechniciansService, TechnicianBookingService],
-  exports: [TechniciansService],
+  providers: [TechniciansService, TechnicianBookingService, TechnicianDraftCleanupService],
+  exports: [TechniciansService, TechnicianDraftCleanupService],
 })
 export class TechniciansModule {}
 

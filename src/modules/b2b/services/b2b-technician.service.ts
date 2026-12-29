@@ -749,6 +749,19 @@ export class B2bTechnicianService {
         workforceMode: mode,
         reason: 'MODE_CHANGED',
       });
+      if ((result as any).forceOfflineForSelfie && (result as any).userId) {
+        this.realtime?.emitToRooms(
+          [`technician:${technicianId}`, `technician:${(result as any).userId}`],
+          'technician:status_updated',
+          {
+            technicianId,
+            userId: (result as any).userId,
+            isOnline: false,
+            reason: 'SELFIE_CHECKIN_REQUIRED',
+            updatedAt: new Date().toISOString(),
+          },
+        );
+      }
       void this.audit.log({
         userId: adminId,
         action: 'TECHNICIAN_WORKFORCE_MODE_CHANGED',
@@ -830,17 +843,44 @@ export class B2bTechnicianService {
       }
     }
     let withdrawn = 0;
+    let forceOfflineForSelfie = false;
     // Online JOB_BASED engineers remain eligible for nearby retail task-based jobs;
     // only clear unaccepted retail offers if they are currently offline.
-    if (mode === 'JOB_BASED' && !t.isOnline) {
-      const res = await tx.bookingDispatch.updateMany({
-        where: {
-          technicianId,
-          status: { in: ['OFFERED', 'VIEWED', 'REJECTED', 'EXPIRED'] },
-        },
-        data: { status: 'CANCELLED' },
-      });
-      withdrawn = res.count;
+    // Also require selfie check-in on today's shift when switching TASK_BASED -> JOB_BASED while online.
+    if (mode === 'JOB_BASED') {
+      if (t.isOnline) {
+        const now = new Date();
+        const istNow = new Date(now.getTime() + 330 * 60_000);
+        const totalMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+        const todayIst = new Date(
+          Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()),
+        );
+        const inShiftWindow = totalMin >= 9 * 60 && totalMin < 20 * 60;
+        const todayAtt = tx.technicianAttendance?.findUnique
+          ? await tx.technicianAttendance.findUnique({
+              where: {
+                technicianId_attendanceDate: {
+                  technicianId,
+                  attendanceDate: todayIst,
+                },
+              },
+              select: { status: true, checkInPhotoKey: true },
+            })
+          : null;
+        if (!inShiftWindow || !todayAtt?.checkInPhotoKey || todayAtt?.status === 'ON_LEAVE') {
+          forceOfflineForSelfie = true;
+        }
+      }
+      if (!t.isOnline || forceOfflineForSelfie) {
+        const res = await tx.bookingDispatch.updateMany({
+          where: {
+            technicianId,
+            status: { in: ['OFFERED', 'VIEWED', 'REJECTED', 'EXPIRED'] },
+          },
+          data: { status: 'CANCELLED' },
+        });
+        withdrawn = res.count;
+      }
     }
     const updated = await tx.technicianProfile.update({
       where: { id: technicianId },
@@ -848,6 +888,7 @@ export class B2bTechnicianService {
         workforceMode: mode,
         workforceModeVersion: { increment: 1 },
         workforceModeChangedAt: new Date(),
+        ...(forceOfflineForSelfie ? { isOnline: false } : {}),
       },
       select: { workforceModeVersion: true },
     });
@@ -856,6 +897,7 @@ export class B2bTechnicianService {
       withdrawnOffers: withdrawn,
       endedOrganizationIds,
       cancelledLeaveCount,
+      forceOfflineForSelfie,
       mode,
       version: updated.workforceModeVersion,
       from: t.workforceMode,

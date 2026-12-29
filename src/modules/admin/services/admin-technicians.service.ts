@@ -473,11 +473,6 @@ export class AdminTechniciansService {
       REALTIME_EVENTS.TECHNICIAN.STATUS_UPDATED,
       socketPayload,
     );
-    this.realtimeService.emitToTechnician(
-      technicianId,
-      REALTIME_EVENTS.TECHNICIAN.STATUS_UPDATED,
-      socketPayload,
-    );
 
     if (technician.userId) {
       // Send push notification
