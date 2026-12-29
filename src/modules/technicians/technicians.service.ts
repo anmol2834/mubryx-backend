@@ -1876,10 +1876,13 @@ export class TechniciansService {
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     // Document Re-upload Permission Guard:
-    // Allow uploads during DRAFT or REJECTED resubmission, or when Admin enabled allowDocumentReupload.
+    // Allow edits during onboarding (DRAFT, REJECTED, SUBMITTED, UNDER_REVIEW),
+    // or after approval/suspension only when Admin enabled allowDocumentReupload.
     const canUpload =
       profile.onboardingStatus === OnboardingStatus.DRAFT ||
       profile.onboardingStatus === OnboardingStatus.REJECTED ||
+      profile.onboardingStatus === OnboardingStatus.SUBMITTED ||
+      profile.onboardingStatus === OnboardingStatus.UNDER_REVIEW ||
       profile.allowDocumentReupload === true;
     if (!canUpload) {
       throw new ForbiddenException(
@@ -1980,11 +1983,14 @@ export class TechniciansService {
     if (!profile) throw new BadRequestException('Technician profile not found');
 
     // Document Re-upload Permission Guard:
-    // During onboarding, gate uploads behind DRAFT || allowDocumentReupload.
+    // During onboarding / under-review (before approval), allow self-service updates.
     // Verified self-service profile photo updates use POST /technicians/profile/photo.
     if (!options?.allowSelfServiceUpdate) {
       const canUpload =
-        profile.onboardingStatus === 'DRAFT' ||
+        profile.onboardingStatus === OnboardingStatus.DRAFT ||
+        profile.onboardingStatus === OnboardingStatus.REJECTED ||
+        profile.onboardingStatus === OnboardingStatus.SUBMITTED ||
+        profile.onboardingStatus === OnboardingStatus.UNDER_REVIEW ||
         profile.allowDocumentReupload === true;
       if (!canUpload) {
         throw new ForbiddenException(
