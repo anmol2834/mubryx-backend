@@ -38,14 +38,15 @@ const DAY_MS = 86_400_000;
 const IST_OFFSET_MS = 330 * 60_000;
 const SWEEP_INTERVAL_MS = 60_000;
 const SHIFT_OPEN_MINUTES_IST = 9 * 60; // 9:00 AM IST (earliest check-in / go-online)
-const SHIFT_START_MINUTES_IST = 10 * 60; // 10:00 AM IST (on-time mark)
-const ON_TIME_GRACE_MINUTES_IST = 10 * 60 + 10; // 10:10 AM IST
-const HALF_DAY_START_MINUTES_IST = 12 * 60; // 12:00 PM IST
-const HALF_DAY_GRACE_MINUTES_IST = 12 * 60 + 10; // 12:10 PM IST
-const SHIFT_END_MINUTES_IST = 20 * 60; // 8:00 PM IST
+const ON_TIME_DEADLINE_MINUTES_IST = 10 * 60 + 30; // 10:30 AM IST (on-time cutoff)
+const HALF_DAY_START_MINUTES_IST = 12 * 60; // 12:00 PM IST (half-day starts)
+const HALF_DAY_DEADLINE_MINUTES_IST = 12 * 60 + 30; // 12:30 PM IST (half-day cutoff; >12:30 = absent)
+const SHIFT_END_MINUTES_IST = 20 * 60; // 8:00 PM IST (shift end, auto-offline, selfie deletion)
 const MAX_LEAVE_DAYS = 30;
 const ALLOWED_SELFIE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_SELFIE_BYTES = 5 * 1024 * 1024;
+const PHOTO_CLEANUP_BATCH_LIMIT = 200;
+const PHOTO_CLEANUP_MAX_BATCHES = 5;
 
 export interface CheckInClassification {
   status: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'ABSENT';
@@ -59,31 +60,29 @@ export interface CheckInClassification {
 /**
  * Pure IST attendance classification helper.
  *  - < 09:00 IST       -> before shift opens (check-in / going online blocked)
- *  - 09:00 - 10:10 IST -> PRESENT  (10-min grace window after 10:00 AM)
- *  - 10:11 - 11:59 IST -> LATE
- *  - 12:00 - 12:10 IST -> HALF_DAY
- *  - > 12:10 IST       -> ABSENT
+ *  - 09:00 - 10:30 IST -> PRESENT  (on time)
+ *  - 10:31 - 11:59 IST -> LATE     (lateMinutes counted after 10:30 AM IST)
+ *  - 12:00 - 12:30 IST -> HALF_DAY
+ *  - > 12:30 IST       -> ABSENT
  *  - >= 20:00 IST      -> shift ended (check-in / going online blocked until 9:00 AM tomorrow)
  */
 export function classifyIstCheckIn(now = new Date()): CheckInClassification {
   const local = new Date(now.getTime() + IST_OFFSET_MS);
   const istMinutesOfDay = local.getUTCHours() * 60 + local.getUTCMinutes();
-  const lateMinutes = Math.max(0, istMinutesOfDay - SHIFT_START_MINUTES_IST);
+  const lateMinutes = Math.max(0, istMinutesOfDay - ON_TIME_DEADLINE_MINUTES_IST);
   const isBeforeShiftStart = istMinutesOfDay < SHIFT_OPEN_MINUTES_IST;
   const isShiftEnded = istMinutesOfDay >= SHIFT_END_MINUTES_IST;
 
-  if (istMinutesOfDay <= ON_TIME_GRACE_MINUTES_IST) {
+  if (istMinutesOfDay <= ON_TIME_DEADLINE_MINUTES_IST) {
     return {
       status: 'PRESENT',
-      lateMinutes,
+      lateMinutes: 0,
       istMinutesOfDay,
       isBeforeShiftStart,
       isShiftEnded,
       label: isBeforeShiftStart
         ? 'Check-in opens at 9:00 AM IST'
-        : lateMinutes > 0
-          ? `Present (${lateMinutes}m grace)`
-          : 'On Time',
+        : 'On Time (9:00–10:30 AM)',
     };
   }
   if (istMinutesOfDay < HALF_DAY_START_MINUTES_IST) {
@@ -96,14 +95,14 @@ export function classifyIstCheckIn(now = new Date()): CheckInClassification {
       label: `Late (+${lateMinutes}m)`,
     };
   }
-  if (istMinutesOfDay <= HALF_DAY_GRACE_MINUTES_IST) {
+  if (istMinutesOfDay <= HALF_DAY_DEADLINE_MINUTES_IST) {
     return {
       status: 'HALF_DAY',
       lateMinutes,
       istMinutesOfDay,
       isBeforeShiftStart,
       isShiftEnded,
-      label: 'Half-Day (12:00 PM window)',
+      label: 'Half-Day (12:00–12:30 PM)',
     };
   }
   return {
@@ -112,7 +111,7 @@ export function classifyIstCheckIn(now = new Date()): CheckInClassification {
     istMinutesOfDay,
     isBeforeShiftStart,
     isShiftEnded,
-    label: 'Absent (after 12:10 PM)',
+    label: 'Absent (after 12:30 PM)',
   };
 }
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -442,18 +441,61 @@ export class B2bAttendanceService
   ) {}
 
   private bootTimer: NodeJS.Timeout | null = null;
+  private readonly inFlightSweeps = new Set<string>();
 
   onApplicationBootstrap() {
     this.sweepTimer = setInterval(() => {
       void this.runScheduledSweeps();
     }, SWEEP_INTERVAL_MS);
     this.sweepTimer.unref?.();
-    // Run one non-blocking safety check shortly after boot (catches restarts after 12:10 / 20:00 IST).
+    // Run one non-blocking safety check shortly after boot (catches restarts after 12:30 / 20:00 IST).
     this.bootTimer = setTimeout(() => {
       this.bootTimer = null;
       void this.runScheduledSweeps();
     }, 5_000);
     this.bootTimer.unref?.();
+  }
+
+  /**
+   * Acquires a distributed Redis lock when Redis is ready, or falls back to an
+   * in-process mutex during transient Redis outages so critical attendance sweeps
+   * (auto-absent, 8 PM auto-offline, S3 selfie deletion) never silently stop.
+   */
+  private async acquireSweepLock(
+    lockKey: string,
+    lockToken: string,
+    ttlSeconds: number,
+  ): Promise<{ acquired: boolean; viaRedis: boolean }> {
+    if (this.inFlightSweeps.has(lockKey)) {
+      return { acquired: false, viaRedis: false };
+    }
+    const redisReady =
+      this.redis &&
+      (typeof (this.redis as any).isReady === 'function'
+        ? (this.redis as any).isReady()
+        : true);
+    if (redisReady && this.redis) {
+      const ok = await this.redis.tryAcquireLock(lockKey, lockToken, ttlSeconds);
+      if (!ok) return { acquired: false, viaRedis: false };
+      this.inFlightSweeps.add(lockKey);
+      return { acquired: true, viaRedis: true };
+    }
+    this.inFlightSweeps.add(lockKey);
+    return { acquired: true, viaRedis: false };
+  }
+
+  private async releaseSweepLock(
+    lockKey: string,
+    lockToken: string,
+    viaRedis: boolean,
+    keepRedisCooldown = false,
+  ): Promise<void> {
+    this.inFlightSweeps.delete(lockKey);
+    if (!viaRedis || !this.redis || keepRedisCooldown) return;
+    await (typeof (this.redis as any).releaseLock === 'function'
+      ? (this.redis as any).releaseLock(lockKey, lockToken)
+      : this.redis.del(lockKey)
+    ).catch(() => null);
   }
 
   onModuleDestroy() {
@@ -503,10 +545,86 @@ export class B2bAttendanceService
       await Promise.allSettled([
         this.runAutoAbsentSweep(now),
         this.runAutoOfflineAtShiftEnd(now),
+        this.runStaleOnlineGuard(now),
         this.cleanupExpiredCheckInPhotos(now),
       ]);
     } catch (err: any) {
       this.logger.warn(`Attendance sweep warning: ${err?.message}`);
+    }
+  }
+
+  /**
+   * Safety guard during shift hours (09:00–19:59 IST): forces offline any
+   * JOB_BASED technician left stuck online from a prior day (e.g. downtime
+   * across 8 PM–9 AM) or currently marked ON_LEAVE without a live selfie today.
+   */
+  async runStaleOnlineGuard(now = new Date()): Promise<{ forcedOffline: number }> {
+    const cls = classifyIstCheckIn(now);
+    if (cls.isShiftEnded || cls.isBeforeShiftStart) {
+      return { forcedOffline: 0 };
+    }
+    const today = istDay(now);
+    const lockKey = 'b2b:att:stale-online-guard';
+    const lockToken = crypto.randomUUID();
+    const lock = await this.acquireSweepLock(lockKey, lockToken, 55);
+    if (!lock.acquired) return { forcedOffline: 0 };
+
+    try {
+      const onlineTechs = await this.prisma.technicianProfile.findMany({
+        where: {
+          workforceMode: 'JOB_BASED',
+          isOnline: true,
+        },
+        select: { id: true, userId: true },
+      });
+      if (onlineTechs.length === 0) return { forcedOffline: 0 };
+
+      const todayRows = await this.prisma.technicianAttendance.findMany({
+        where: {
+          attendanceDate: today,
+          technicianId: { in: onlineTechs.map((t) => t.id) },
+        },
+        select: { technicianId: true, status: true, checkInPhotoKey: true },
+      });
+      const rowMap = new Map(todayRows.map((r) => [r.technicianId, r]));
+      const invalidTechs = onlineTechs.filter((t) => {
+        const row = rowMap.get(t.id);
+        return !row || row.status === 'ON_LEAVE' || !row.checkInPhotoKey;
+      });
+      if (invalidTechs.length === 0) return { forcedOffline: 0 };
+
+      await this.prisma.technicianProfile.updateMany({
+        where: { id: { in: invalidTechs.map((t) => t.id) }, isOnline: true },
+        data: { isOnline: false },
+      });
+      await this.redis?.delByPattern('cache:admin:technicians:*').catch(() => null);
+      await Promise.allSettled(
+        invalidTechs.map(async (t) => {
+          await this.invalidateTechCaches(t.userId, t.id, false);
+          const row = rowMap.get(t.id);
+          const isLeave = row?.status === 'ON_LEAVE';
+          this.realtimeService?.emitToRooms(
+            [`technician:${t.id}`, `technician:${t.userId}`],
+            'technician:status_updated',
+            {
+              technicianId: t.id,
+              userId: t.userId,
+              isOnline: false,
+              reason: isLeave ? 'ON_LEAVE' : 'CHECKIN_REQUIRED',
+              message: isLeave
+                ? 'Your approved leave is active today. You have been marked offline.'
+                : 'Please take your daily Mubryx T-shirt selfie to check in for today’s shift.',
+              updatedAt: now.toISOString(),
+            },
+          );
+        }),
+      );
+      this.logger.log(
+        `[StaleOnlineGuard] Marked ${invalidTechs.length} job-based technician(s) offline without a valid shift selfie.`,
+      );
+      return { forcedOffline: invalidTechs.length };
+    } finally {
+      await this.releaseSweepLock(lockKey, lockToken, lock.viaRedis, false);
     }
   }
 
@@ -527,141 +645,153 @@ export class B2bAttendanceService
     const today = istDay(now);
     const lockKey = 'b2b:att:photo-cleanup:lock';
     const lockToken = crypto.randomUUID();
-    let acquired = false;
-
-    if (this.redis) {
-      acquired = await this.redis.tryAcquireLock(lockKey, lockToken, 55);
-      if (!acquired) return { deletedPhotos: 0, failedPhotos: 0 };
-    }
+    const lock = await this.acquireSweepLock(lockKey, lockToken, 55);
+    if (!lock.acquired) return { deletedPhotos: 0, failedPhotos: 0 };
 
     try {
-      const rows = await this.prisma.technicianAttendance.findMany({
-        where: {
-          checkInPhotoKey: { not: null },
-          attendanceDate: cls.isShiftEnded ? { lte: today } : { lt: today },
-        },
-        select: {
-          id: true,
-          checkInPhotoKey: true,
-          attendanceDate: true,
-        },
-        orderBy: { attendanceDate: 'asc' },
-        take: 200,
-      });
-
-      if (rows.length === 0) {
-        return { deletedPhotos: 0, failedPhotos: 0 };
-      }
-
-      const deletedIds: string[] = [];
-      let failedPhotos = 0;
+      let totalDeleted = 0;
+      let totalFailed = 0;
       const BATCH_SIZE = 10;
 
-      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-        const chunk = rows.slice(i, i + BATCH_SIZE);
-        const results = await Promise.allSettled(
-          chunk.map(async (row) => {
-            await this.storageProvider!.delete(row.checkInPhotoKey!);
-            return row.id;
-          }),
-        );
-        for (const r of results) {
-          if (r.status === 'fulfilled') {
-            deletedIds.push(r.value);
-          } else {
-            failedPhotos += 1;
-            this.logger.warn(
-              `[PhotoCleanup] Failed deleting expired attendance selfie (will retry): ${r.reason?.message || r.reason}`,
-            );
+      for (let batch = 0; batch < PHOTO_CLEANUP_MAX_BATCHES; batch++) {
+        const rows = await this.prisma.technicianAttendance.findMany({
+          where: {
+            checkInPhotoKey: { not: null },
+            attendanceDate: cls.isShiftEnded ? { lte: today } : { lt: today },
+          },
+          select: {
+            id: true,
+            checkInPhotoKey: true,
+            attendanceDate: true,
+          },
+          orderBy: { attendanceDate: 'asc' },
+          take: PHOTO_CLEANUP_BATCH_LIMIT,
+        });
+
+        if (rows.length === 0) break;
+
+        const deletedIds: string[] = [];
+        let batchFailed = 0;
+
+        for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+          const chunk = rows.slice(i, i + BATCH_SIZE);
+          const results = await Promise.allSettled(
+            chunk.map(async (row) => {
+              await this.storageProvider!.delete(row.checkInPhotoKey!);
+              return row.id;
+            }),
+          );
+          for (const r of results) {
+            if (r.status === 'fulfilled') {
+              deletedIds.push(r.value);
+            } else {
+              batchFailed += 1;
+              this.logger.warn(
+                `[PhotoCleanup] Failed deleting expired attendance selfie (will retry): ${r.reason?.message || r.reason}`,
+              );
+            }
           }
+        }
+
+        totalDeleted += deletedIds.length;
+        totalFailed += batchFailed;
+
+        if (deletedIds.length > 0) {
+          await this.prisma.technicianAttendance.updateMany({
+            where: { id: { in: deletedIds } },
+            data: { checkInPhotoKey: null },
+          });
+        }
+
+        // Stop draining if we hit the tail or if an entire batch failed (avoid tight S3 outage loop).
+        if (rows.length < PHOTO_CLEANUP_BATCH_LIMIT || deletedIds.length === 0) {
+          break;
         }
       }
 
-      if (deletedIds.length > 0) {
-        await this.prisma.technicianAttendance.updateMany({
-          where: { id: { in: deletedIds } },
-          data: { checkInPhotoKey: null },
-        });
+      if (totalDeleted > 0) {
         this.logger.log(
-          `[PhotoCleanup] Deleted ${deletedIds.length} expired check-in selfie(s) from cloud storage${failedPhotos ? ` (${failedPhotos} failed, will retry)` : ''}.`,
+          `[PhotoCleanup] Deleted ${totalDeleted} expired check-in selfie(s) from cloud storage${totalFailed ? ` (${totalFailed} failed, will retry)` : ''}.`,
         );
       }
 
-      return { deletedPhotos: deletedIds.length, failedPhotos };
+      return { deletedPhotos: totalDeleted, failedPhotos: totalFailed };
     } finally {
-      if (this.redis && acquired) {
-        await (typeof (this.redis as any).releaseLock === 'function'
-          ? (this.redis as any).releaseLock(lockKey, lockToken)
-          : this.redis.del(lockKey)
-        ).catch(() => null);
-      }
+      await this.releaseSweepLock(lockKey, lockToken, lock.viaRedis, false);
     }
   }
 
   /**
-   * Automatically marks active JOB_BASED technicians ABSENT after 12:10 PM IST
+   * Automatically marks active JOB_BASED technicians ABSENT after 12:30 PM IST
    * if they have not checked in and are not on approved leave / manually overridden.
    */
   async runAutoAbsentSweep(now = new Date()): Promise<{ markedAbsent: number }> {
     const cls = classifyIstCheckIn(now);
-    if (cls.istMinutesOfDay <= HALF_DAY_GRACE_MINUTES_IST) {
+    if (cls.istMinutesOfDay <= HALF_DAY_DEADLINE_MINUTES_IST) {
       return { markedAbsent: 0 };
     }
     const today = istDay(now);
     const dateKey = dayKeyOf(today);
+    const lockKey = `b2b:att:auto-absent:${dateKey}`;
+    const lockToken = crypto.randomUUID();
+    const lock = await this.acquireSweepLock(lockKey, lockToken, 180);
+    if (!lock.acquired) return { markedAbsent: 0 };
 
-    if (this.redis) {
-      const acquired = await this.redis.tryAcquireLock(
-        `b2b:att:auto-absent:${dateKey}`,
-        crypto.randomUUID(),
-        180,
-      );
-      if (!acquired) return { markedAbsent: 0 };
+    let succeeded = false;
+    try {
+      const activeTechs = await this.prisma.technicianProfile.findMany({
+        where: {
+          workforceMode: 'JOB_BASED',
+          onboardingStatus: 'APPROVED',
+          user: { isActive: true },
+        },
+        select: { id: true },
+      });
+      if (activeTechs.length === 0) {
+        succeeded = true;
+        return { markedAbsent: 0 };
+      }
+
+      const existing = await this.prisma.technicianAttendance.findMany({
+        where: {
+          attendanceDate: today,
+          technicianId: { in: activeTechs.map((t) => t.id) },
+        },
+        select: { technicianId: true },
+      });
+      const existingSet = new Set(existing.map((e) => e.technicianId));
+      const missingIds = activeTechs
+        .map((t) => t.id)
+        .filter((id) => !existingSet.has(id));
+
+      if (missingIds.length === 0) {
+        succeeded = true;
+        return { markedAbsent: 0 };
+      }
+
+      const created = await this.prisma.technicianAttendance.createMany({
+        data: missingIds.map((technicianId) => ({
+          technicianId,
+          attendanceDate: today,
+          status: 'ABSENT' as TechnicianAttendanceStatus,
+          source: 'AUTO_ABSENT',
+          isManualOverride: false,
+          markedByAdminId: 'system',
+          markedByAdminName: 'Auto Attendance',
+        })),
+        skipDuplicates: true,
+      });
+
+      if (created.count > 0) {
+        this.logger.log(
+          `[AutoAbsent] Marked ${created.count} job-based technician(s) ABSENT for ${dateKey}.`,
+        );
+      }
+      succeeded = true;
+      return { markedAbsent: created.count };
+    } finally {
+      await this.releaseSweepLock(lockKey, lockToken, lock.viaRedis, succeeded);
     }
-
-    const activeTechs = await this.prisma.technicianProfile.findMany({
-      where: {
-        workforceMode: 'JOB_BASED',
-        onboardingStatus: 'APPROVED',
-        user: { isActive: true },
-      },
-      select: { id: true },
-    });
-    if (activeTechs.length === 0) return { markedAbsent: 0 };
-
-    const existing = await this.prisma.technicianAttendance.findMany({
-      where: {
-        attendanceDate: today,
-        technicianId: { in: activeTechs.map((t) => t.id) },
-      },
-      select: { technicianId: true },
-    });
-    const existingSet = new Set(existing.map((e) => e.technicianId));
-    const missingIds = activeTechs
-      .map((t) => t.id)
-      .filter((id) => !existingSet.has(id));
-
-    if (missingIds.length === 0) return { markedAbsent: 0 };
-
-    const created = await this.prisma.technicianAttendance.createMany({
-      data: missingIds.map((technicianId) => ({
-        technicianId,
-        attendanceDate: today,
-        status: 'ABSENT' as TechnicianAttendanceStatus,
-        source: 'AUTO_ABSENT',
-        isManualOverride: false,
-        markedByAdminId: 'system',
-        markedByAdminName: 'Auto Attendance',
-      })),
-      skipDuplicates: true,
-    });
-
-    if (created.count > 0) {
-      this.logger.log(
-        `[AutoAbsent] Marked ${created.count} job-based technician(s) ABSENT for ${dateKey}.`,
-      );
-    }
-    return { markedAbsent: created.count };
   }
 
   /**
@@ -677,76 +807,80 @@ export class B2bAttendanceService
     }
     const today = istDay(now);
     const dateKey = dayKeyOf(today);
+    const lockKey = `b2b:att:auto-offline:${dateKey}`;
+    const lockToken = crypto.randomUUID();
+    const lock = await this.acquireSweepLock(lockKey, lockToken, 120);
+    if (!lock.acquired) return { forcedOffline: 0 };
 
-    if (this.redis) {
-      const acquired = await this.redis.tryAcquireLock(
-        `b2b:att:auto-offline:${dateKey}`,
-        crypto.randomUUID(),
-        120,
-      );
-      if (!acquired) return { forcedOffline: 0 };
-    }
-
-    const onlineTechs = await this.prisma.technicianProfile.findMany({
-      where: {
-        workforceMode: 'JOB_BASED',
-        isOnline: true,
-      },
-      select: { id: true, userId: true },
-    });
-    if (onlineTechs.length === 0) return { forcedOffline: 0 };
-
-    const techIds = onlineTechs.map((t) => t.id);
-    await this.prisma.$transaction([
-      this.prisma.technicianProfile.updateMany({
-        where: { id: { in: techIds }, isOnline: true },
-        data: { isOnline: false },
-      }),
-      this.prisma.technicianAttendance.updateMany({
+    let succeeded = false;
+    try {
+      const onlineTechs = await this.prisma.technicianProfile.findMany({
         where: {
-          technicianId: { in: techIds },
-          attendanceDate: today,
-          autoOfflineAt: null,
+          workforceMode: 'JOB_BASED',
+          isOnline: true,
         },
-        data: { autoOfflineAt: now },
-      }),
-    ]);
+        select: { id: true, userId: true },
+      });
+      if (onlineTechs.length === 0) {
+        succeeded = true;
+        return { forcedOffline: 0 };
+      }
 
-    // Invalidate the shared admin technicians list cache ONCE (not N times inside map).
-    await this.redis?.delByPattern('cache:admin:technicians:*').catch(() => null);
-
-    await Promise.allSettled(
-      onlineTechs.map(async (t) => {
-        await this.invalidateTechCaches(t.userId, t.id, false);
-        const rooms = [`technician:${t.id}`, `technician:${t.userId}`];
-        this.realtimeService?.emitToRooms(
-          rooms,
-          'technician:status_updated',
-          {
-            technicianId: t.id,
-            userId: t.userId,
-            isOnline: false,
-            reason: 'SHIFT_ENDED_8PM',
-            message: 'Your shift ended at 8:00 PM IST. You are now offline.',
-            updatedAt: now.toISOString(),
+      const techIds = onlineTechs.map((t) => t.id);
+      await this.prisma.$transaction([
+        this.prisma.technicianProfile.updateMany({
+          where: { id: { in: techIds }, isOnline: true },
+          data: { isOnline: false },
+        }),
+        this.prisma.technicianAttendance.updateMany({
+          where: {
+            technicianId: { in: techIds },
+            attendanceDate: today,
+            autoOfflineAt: null,
           },
-        );
-        await this.notificationsService
-          ?.sendBookingUpdate(
-            t.userId,
-            'Shift Ended (8:00 PM IST)',
-            'Your job-based shift has ended automatically. You have been marked offline until tomorrow.',
-            { type: 'SHIFT_ENDED_8PM' },
-            'TECHNICIAN',
-          )
-          .catch(() => null);
-      }),
-    );
+          data: { autoOfflineAt: now },
+        }),
+      ]);
 
-    this.logger.log(
-      `[AutoOffline] Marked ${onlineTechs.length} job-based technician(s) offline at shift end (${dateKey}).`,
-    );
-    return { forcedOffline: onlineTechs.length };
+      // Invalidate the shared admin technicians list cache ONCE (not N times inside map).
+      await this.redis?.delByPattern('cache:admin:technicians:*').catch(() => null);
+
+      await Promise.allSettled(
+        onlineTechs.map(async (t) => {
+          await this.invalidateTechCaches(t.userId, t.id, false);
+          const rooms = [`technician:${t.id}`, `technician:${t.userId}`];
+          this.realtimeService?.emitToRooms(
+            rooms,
+            'technician:status_updated',
+            {
+              technicianId: t.id,
+              userId: t.userId,
+              isOnline: false,
+              reason: 'SHIFT_ENDED_8PM',
+              message: 'Your shift ended at 8:00 PM IST. You are now offline.',
+              updatedAt: now.toISOString(),
+            },
+          );
+          await this.notificationsService
+            ?.sendBookingUpdate(
+              t.userId,
+              'Shift Ended (8:00 PM IST)',
+              'Your job-based shift has ended automatically. You have been marked offline until tomorrow.',
+              { type: 'SHIFT_ENDED_8PM' },
+              'TECHNICIAN',
+            )
+            .catch(() => null);
+        }),
+      );
+
+      this.logger.log(
+        `[AutoOffline] Marked ${onlineTechs.length} job-based technician(s) offline at shift end (${dateKey}).`,
+      );
+      succeeded = true;
+      return { forcedOffline: onlineTechs.length };
+    } finally {
+      await this.releaseSweepLock(lockKey, lockToken, lock.viaRedis, succeeded);
+    }
   }
 
   // ── 0. Technician Self Check-In & Today Status ──────────────────────────
@@ -931,10 +1065,8 @@ export class B2bAttendanceService
     });
 
     const hhmm = formatIstTimeHHmm(now);
-    let saved: any;
-    let racedExisting: any = null;
-    try {
-      saved = await this.prisma.$transaction(async (tx) => {
+    const runCheckInTx = () =>
+      this.prisma.$transaction(async (tx) => {
         // Lock technician row to serialize concurrent check-ins and approved leave reviews.
         if (tx.$queryRaw) {
           await tx.$queryRaw`SELECT id FROM "technician_profiles" WHERE id = ${profile.id} FOR UPDATE`;
@@ -999,6 +1131,21 @@ export class B2bAttendanceService
         });
         return row;
       });
+
+    let saved: any;
+    let racedExisting: any = null;
+    try {
+      try {
+        saved = await runCheckInTx();
+      } catch (txErr: any) {
+        // Concurrent AUTO_ABSENT createMany can race past the profile row lock on P2002; retry once.
+        if (txErr?.code === 'P2002') {
+          racedExisting = null;
+          saved = await runCheckInTx();
+        } else {
+          throw txErr;
+        }
+      }
     } catch (err) {
       await this.storageProvider.delete(objectKey).catch(() => null);
       throw err;
@@ -1033,10 +1180,10 @@ export class B2bAttendanceService
     });
 
     const msgMap: Record<string, string> = {
-      PRESENT: 'Checked in on time — Present marked.',
+      PRESENT: 'Checked in on time (9:00–10:30 AM) — Present marked.',
       LATE: `Checked in ${saved.lateMinutes ?? cls.lateMinutes} min late — Late attendance marked.`,
-      HALF_DAY: 'Checked in during 12:00 PM window — Half-Day marked.',
-      ABSENT: 'Checked in after 12:10 PM IST — Absent marked per shift policy.',
+      HALF_DAY: 'Checked in during 12:00–12:30 PM window — Half-Day marked.',
+      ABSENT: 'Checked in after 12:30 PM IST — Absent marked per shift policy.',
     };
 
     return {
@@ -2055,6 +2202,12 @@ export class B2bAttendanceService
     const adminName = await this.resolveAdminName(adminId);
 
     let saved;
+    const manualLateUpdate =
+      dto.status === 'PRESENT'
+        ? { lateMinutes: 0 }
+        : dto.status === 'ON_LEAVE'
+          ? { lateMinutes: null }
+          : {};
     if (existing) {
       saved = await this.prisma.technicianAttendance.update({
         where: { id: existing.id },
@@ -2064,6 +2217,7 @@ export class B2bAttendanceService
           checkOutTime: shift.checkOutTime,
           workHours: shift.workHours,
           notes,
+          ...manualLateUpdate,
           source: 'ADMIN',
           isManualOverride: true,
           updatedByAdminId: adminId,
@@ -2081,6 +2235,7 @@ export class B2bAttendanceService
             checkOutTime: shift.checkOutTime,
             workHours: shift.workHours,
             notes,
+            ...manualLateUpdate,
             source: 'ADMIN',
             isManualOverride: true,
             markedByAdminId: adminId,
@@ -2107,6 +2262,7 @@ export class B2bAttendanceService
               checkOutTime: shift.checkOutTime,
               workHours: shift.workHours,
               notes,
+              ...manualLateUpdate,
               source: 'ADMIN',
               isManualOverride: true,
               updatedByAdminId: adminId,

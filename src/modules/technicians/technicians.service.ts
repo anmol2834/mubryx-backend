@@ -2903,7 +2903,7 @@ export class TechniciansService {
       const now = new Date();
       const istNow = new Date(now.getTime() + 330 * 60_000);
       const totalMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
-      if (totalMin < 20 * 60) {
+      if (totalMin >= 9 * 60 && totalMin < 20 * 60) {
         const todayIst = new Date(
           Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()),
         );

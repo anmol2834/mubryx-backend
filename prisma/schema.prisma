@@ -2930,7 +2930,7 @@ model TechnicianAttendance {
   checkInAt          DateTime?
   /// Exact UTC timestamp when the 8:00 PM IST shift-end sweep marked them offline.
   autoOfflineAt      DateTime?
-  /// Minutes after 10:00 AM IST on first check-in (0 if on time).
+  /// Minutes after 10:30 AM IST on first check-in (0 if on time).
   lateMinutes        Int?
   /// SELF_CHECKIN | AUTO_ABSENT | LEAVE_APPROVAL | ADMIN
   source             String                     @default("ADMIN") @db.VarChar(32)
